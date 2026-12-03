@@ -1,0 +1,5 @@
+    Checking syle_stdlib v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_stdlib)
+    Checking syle_codegen v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_codegen)
+    Checking syle_vm v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_vm)
+    Checking syle_cli v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.49s

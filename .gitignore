@@ -17,3 +17,6 @@ syle_out.*
 Thumbs.db
 desktop.ini
 *.log
+
+# SYLA-002 verification evidence is intentionally tracked
+!docs/reviews/logs/*.log

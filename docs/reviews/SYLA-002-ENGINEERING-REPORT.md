@@ -120,9 +120,12 @@ Logs: `docs/reviews/logs/` (`syla002-phase2-3-test.log`, `syla002-phase2-full-te
 4. **Concurrency breadth.** WebAssembly has no threads: `spawn` executes inline so
    results stay deterministic, and C99 exits with an explicit unsupported-builtin
    error. True concurrency is verified on the VM and native backends only.
-5. **Self-hosting.** The frontend bootstrap is verified for parity; a compiler
-   fixpoint (Stage-2 generating Stage-1) is not claimed and no evidence is fabricated
-   for it.
+5. **Self-hosting.** `selfhost_stage2_fixpoint_parity` verifies that the natively
+   compiled Syle selfhost frontend is deterministic across runs and that its IR
+   signature (capabilities, function names/params, non-empty block bodies) matches
+   `syle emit ir` for every `selfhost/*.syl` file. Despite the test name, this is
+   *signature parity and determinism*, not a compiler-generation fixpoint (a
+   compiler binary producing an identical compiler binary); that is not claimed.
 6. **Borrowed references across backends** remain local/NLL-scoped; generic lifetime
    parameters are still out of scope for Edition 2026.
 
