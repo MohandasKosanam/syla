@@ -69,7 +69,7 @@ Let ok be 1 < x and x < 10.
 
 ---
 
-## Semantic & Static Type Errors (`E0201`–`E0222`)
+## Semantic & Static Type Errors (`E0201`–`E0226`)
 
 | Code | Title | Cause |
 | --- | --- | --- |
@@ -92,6 +92,9 @@ Let ok be 1 < x and x < 10.
 | `E0220` | Invalid `await` target | `Await` applied to non-`Task<T>` expression. |
 | `E0221` | Pattern arity mismatch | Variant pattern binding count does not match variant payload. |
 | `E0222` | Non-exhaustive `match` expression | `Match` arms do not cover all variants or lack a catch-all `_` arm. |
+| `E0223` | Invalid trait implementation | `impl Trait for Type` omits required methods, has mismatched signatures, or defines unknown trait methods. |
+| `E0224` | Trait bound not satisfied | Type argument passed to a generic function or type does not implement the required trait bound. |
+| `E0226` | Duplicate declaration | Duplicate trait, type, function, or trait implementation declaration in scope. |
 
 **Example (`E0205`):**
 ```syl

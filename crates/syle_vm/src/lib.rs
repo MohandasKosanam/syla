@@ -500,8 +500,13 @@ impl Vm {
         depth: usize,
     ) -> Result<Value, String> {
         let inner = receiver.deref_inner();
-        if let Value::Record { type_name, .. } = &inner {
-            let mangled = format!("{}::{}", type_name, method);
+        let user_type = match &inner {
+            Value::Record { type_name, .. } => Some(type_name.as_str()),
+            Value::Variant { choice, .. } => Some(choice.as_str()),
+            _ => None,
+        };
+        if let Some(tname) = user_type {
+            let mangled = format!("{}::{}", tname, method);
             if let Some(func) = self.module.get_fn(&mangled) {
                 let mut full_args = vec![inner];
                 full_args.extend(args);

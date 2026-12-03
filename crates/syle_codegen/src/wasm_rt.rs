@@ -6078,14 +6078,35 @@ fn build_call_method(
     load_aux(&mut b, 0);
     b.emit(WInstr::LocalSet(aux));
 
-    // User Record methods
+    // User Record and Choice methods
     if !record_methods.is_empty() {
+        b.emit(WInstr::I32Const(-1));
+        b.emit(WInstr::LocalSet(tmp_i));
         b.emit(WInstr::LocalGet(tag));
         b.emit(WInstr::I32Const(TAG_RECORD));
         b.emit(WInstr::I32Eq);
         b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::LocalGet(aux));
+        b.emit(WInstr::LocalSet(tmp_i));
+        b.emit(WInstr::Else);
+        b.emit(WInstr::LocalGet(tag));
+        b.emit(WInstr::I32Const(TAG_VARIANT));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        load_pb(&mut b, 0);
+        b.emit(WInstr::I64Const(32));
+        b.emit(WInstr::I64ShrU);
+        b.emit(WInstr::I32WrapI64);
+        b.emit(WInstr::LocalSet(tmp_i));
+        b.emit(WInstr::End);
+        b.emit(WInstr::End);
+
+        b.emit(WInstr::LocalGet(tmp_i));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::I32GeS);
+        b.emit(WInstr::If(BlockType::Void));
         for &(type_id, meth_id, table_idx) in record_methods {
-            b.emit(WInstr::LocalGet(aux));
+            b.emit(WInstr::LocalGet(tmp_i));
             b.emit(WInstr::I32Const(type_id));
             b.emit(WInstr::I32Eq);
             b.emit(WInstr::LocalGet(1));

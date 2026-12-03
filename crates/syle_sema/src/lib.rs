@@ -27,6 +27,17 @@ pub struct FnSig {
     pub span: Span,
 }
 
+/// Resolved trait metadata stored in semantic analysis.
+#[derive(Debug, Clone)]
+pub struct TraitDef {
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub generic_bounds: GenericBounds,
+    pub methods: HashMap<String, FnSig>,
+    pub default_bodies: HashMap<String, Vec<Stmt>>,
+    pub span: Span,
+}
+
 /// Output of semantic analysis for a single Syle program.
 #[derive(Debug, Clone)]
 pub struct CheckedProgram {
@@ -34,6 +45,8 @@ pub struct CheckedProgram {
     pub declared_capabilities: HashSet<Capability>,
     pub records: HashMap<String, RecordDef>,
     pub choices: HashMap<String, ChoiceDef>,
+    pub traits: HashMap<String, TraitDef>,
+    pub trait_impls: HashSet<(String, String)>,
     pub functions: HashMap<String, FnSig>,
     pub extern_functions: HashMap<String, FnSig>,
     pub extern_libraries: HashMap<String, (String, Option<String>)>,
@@ -69,6 +82,8 @@ pub fn analyze(program: &Program) -> CheckedProgram {
         declared_capabilities: analyzer.declared_capabilities,
         records: analyzer.records,
         choices: analyzer.choices,
+        traits: analyzer.traits,
+        trait_impls: analyzer.trait_impls,
         functions: analyzer.functions,
         extern_functions: analyzer.extern_functions,
         extern_libraries: analyzer.extern_libraries,
@@ -86,6 +101,12 @@ struct SemanticAnalyzer {
     declared_capabilities: HashSet<Capability>,
     records: HashMap<String, RecordDef>,
     choices: HashMap<String, ChoiceDef>,
+    traits: HashMap<String, TraitDef>,
+    trait_impls: HashSet<(String, String)>,
+    record_bounds: HashMap<String, GenericBounds>,
+    choice_bounds: HashMap<String, GenericBounds>,
+    fn_bounds: HashMap<String, GenericBounds>,
+    method_bounds: HashMap<(String, String), GenericBounds>,
     functions: HashMap<String, FnSig>,
     extern_functions: HashMap<String, FnSig>,
     extern_libraries: HashMap<String, (String, Option<String>)>,
@@ -94,6 +115,8 @@ struct SemanticAnalyzer {
     reassignments: HashSet<(usize, usize)>,
     diagnostics: Vec<Diagnostic>,
     current_return_type: Option<Type>,
+    current_generic_bounds: HashMap<String, Vec<String>>,
+    current_self_type: Option<Type>,
     loop_depth: usize,
     lambda_counter: usize,
 }
@@ -107,6 +130,12 @@ impl SemanticAnalyzer {
             declared_capabilities: HashSet::from([Capability::Console]),
             records: HashMap::new(),
             choices: HashMap::new(),
+            traits: HashMap::new(),
+            trait_impls: HashSet::new(),
+            record_bounds: HashMap::new(),
+            choice_bounds: HashMap::new(),
+            fn_bounds: HashMap::new(),
+            method_bounds: HashMap::new(),
             functions: HashMap::new(),
             extern_functions: HashMap::new(),
             extern_libraries: HashMap::new(),
@@ -115,6 +144,8 @@ impl SemanticAnalyzer {
             reassignments: HashSet::new(),
             diagnostics: Vec::new(),
             current_return_type: None,
+            current_generic_bounds: HashMap::new(),
+            current_self_type: None,
             loop_depth: 0,
             lambda_counter: 0,
         };
@@ -355,7 +386,12 @@ impl SemanticAnalyzer {
                         }
                     }
                 }
-                StmtKind::RecordDecl { name, type_params, fields } => {
+                StmtKind::RecordDecl {
+                    name,
+                    type_params,
+                    generic_bounds,
+                    fields,
+                } => {
                     if is_reserved_builtin_type_name(name) {
                         self.error(
                             "E0210",
@@ -366,6 +402,20 @@ impl SemanticAnalyzer {
                         );
                         continue;
                     }
+                    if self.records.contains_key(name)
+                        || self.choices.contains_key(name)
+                        || self.traits.contains_key(name)
+                    {
+                        self.error(
+                            "E0226",
+                            "Duplicate type or trait declaration",
+                            format!("Type or trait `{}` is already declared in this program.", name),
+                            stmt.span,
+                            None,
+                        );
+                        continue;
+                    }
+                    self.record_bounds.insert(name.clone(), generic_bounds.clone());
                     let mut resolved_fields = Vec::new();
                     for f in fields {
                         let fty = self.resolve_type_expr(&f.ty, type_params);
@@ -380,7 +430,12 @@ impl SemanticAnalyzer {
                         },
                     );
                 }
-                StmtKind::ChoiceDecl { name, type_params, variants } => {
+                StmtKind::ChoiceDecl {
+                    name,
+                    type_params,
+                    generic_bounds,
+                    variants,
+                } => {
                     if is_reserved_builtin_type_name(name) {
                         self.error(
                             "E0210",
@@ -391,6 +446,20 @@ impl SemanticAnalyzer {
                         );
                         continue;
                     }
+                    if self.records.contains_key(name)
+                        || self.choices.contains_key(name)
+                        || self.traits.contains_key(name)
+                    {
+                        self.error(
+                            "E0226",
+                            "Duplicate type or trait declaration",
+                            format!("Type or trait `{}` is already declared in this program.", name),
+                            stmt.span,
+                            None,
+                        );
+                        continue;
+                    }
+                    self.choice_bounds.insert(name.clone(), generic_bounds.clone());
                     let mut resolved_variants = Vec::new();
                     for v in variants {
                         let payload = v
@@ -412,7 +481,86 @@ impl SemanticAnalyzer {
                         },
                     );
                 }
+                StmtKind::TraitDecl {
+                    name,
+                    type_params,
+                    generic_bounds: _,
+                    methods,
+                } => {
+                    if is_reserved_builtin_type_name(name) {
+                        self.error(
+                            "E0210",
+                            "Reserved built-in trait name",
+                            format!("Cannot declare trait `{}` because `{}` is a built-in type.", name, name),
+                            stmt.span,
+                            None,
+                        );
+                        continue;
+                    }
+                    if self.traits.contains_key(name)
+                        || self.records.contains_key(name)
+                        || self.choices.contains_key(name)
+                    {
+                        self.error(
+                            "E0226",
+                            "Duplicate trait or type declaration",
+                            format!("Trait or type `{}` is already declared in this program.", name),
+                            stmt.span,
+                            None,
+                        );
+                        continue;
+                    }
+                    let prev_self = self.current_self_type.replace(Type::GenericParam("Self".to_string()));
+                    let mut tp_with_self = type_params.clone();
+                    if !tp_with_self.iter().any(|p| p == "Self") {
+                        tp_with_self.push("Self".to_string());
+                    }
+                    let mut trait_methods = HashMap::new();
+                    let mut default_bodies = HashMap::new();
+                    for tm in methods {
+                        let temp_fn = FnDecl {
+                            name: tm.name.clone(),
+                            type_params: {
+                                let mut all = tp_with_self.clone();
+                                for tp in &tm.type_params {
+                                    if !all.contains(tp) {
+                                        all.push(tp.clone());
+                                    }
+                                }
+                                all
+                            },
+                            generic_bounds: tm.generic_bounds.clone(),
+                            params: tm.params.clone(),
+                            return_type: tm.return_type.clone(),
+                            body: tm.default_body.clone().unwrap_or_default(),
+                            span: tm.span,
+                        };
+                        let mut sig = self.build_fn_sig(&temp_fn, None);
+                        for (pn, _, pty) in &mut sig.params {
+                            if pn == "self" {
+                                *pty = Type::GenericParam("Self".to_string());
+                            }
+                        }
+                        trait_methods.insert(tm.name.clone(), sig);
+                        if let Some(body) = &tm.default_body {
+                            default_bodies.insert(tm.name.clone(), body.clone());
+                        }
+                    }
+                    self.current_self_type = prev_self;
+                    self.traits.insert(
+                        name.clone(),
+                        TraitDef {
+                            name: name.clone(),
+                            type_params: type_params.clone(),
+                            generic_bounds: Vec::new(),
+                            methods: trait_methods,
+                            default_bodies,
+                            span: stmt.span,
+                        },
+                    );
+                }
                 StmtKind::FnDecl(f) => {
+                    self.fn_bounds.insert(f.name.clone(), f.generic_bounds.clone());
                     let sig = self.build_fn_sig(f, None);
                     self.functions.insert(f.name.clone(), sig);
                 }
@@ -444,11 +592,80 @@ impl SemanticAnalyzer {
                     self.extern_functions.insert(name.clone(), sig.clone());
                     self.functions.insert(name.clone(), sig);
                 }
-                StmtKind::ImplBlock { target, methods } => {
+                StmtKind::ImplBlock {
+                    trait_name,
+                    target,
+                    methods,
+                } => {
+                    let target_self = self.make_self_type_for_target(target);
+                    let prev_self = self.current_self_type.replace(target_self);
+                    let owner_bounds = self
+                        .record_bounds
+                        .get(target)
+                        .or_else(|| self.choice_bounds.get(target))
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut seen_methods = HashSet::new();
                     for m in methods {
+                        seen_methods.insert(m.name.clone());
+                        let mut mbounds = owner_bounds.clone();
+                        for (tp, bs) in &m.generic_bounds {
+                            mbounds.push((tp.clone(), bs.clone()));
+                        }
+                        self.method_bounds
+                            .insert((target.clone(), m.name.clone()), mbounds);
                         let sig = self.build_fn_sig(m, Some(target));
                         self.methods.insert((target.clone(), m.name.clone()), sig);
                     }
+                    if let Some(tr_name) = trait_name {
+                        if !self.trait_impls.insert((target.clone(), tr_name.clone())) {
+                            self.error(
+                                "E0226",
+                                "Duplicate trait implementation",
+                                format!("Trait `{}` is already implemented for `{}`.", tr_name, target),
+                                stmt.span,
+                                None,
+                            );
+                        }
+                        if let Some(tr_def) = self.traits.get(tr_name).cloned() {
+                            for (dm_name, def_body) in &tr_def.default_bodies {
+                                if !seen_methods.contains(dm_name)
+                                    && let Some(req_sig) = tr_def.methods.get(dm_name)
+                                {
+                                    let self_concrete = self.make_self_type_for_target(target);
+                                    let subst = HashMap::from([("Self".to_string(), self_concrete.clone())]);
+                                    let def_fn = FnDecl {
+                                        name: dm_name.clone(),
+                                        type_params: req_sig.type_params.clone(),
+                                        generic_bounds: Vec::new(),
+                                        params: req_sig
+                                            .params
+                                            .iter()
+                                            .map(|(pn, own, _)| Param {
+                                                name: pn.clone(),
+                                                ownership: *own,
+                                                ty: None,
+                                                span: req_sig.span,
+                                            })
+                                            .collect(),
+                                        return_type: None,
+                                        body: def_body.clone(),
+                                        span: stmt.span,
+                                    };
+                                    let mut concrete_sig = req_sig.clone();
+                                    concrete_sig.params = req_sig
+                                        .params
+                                        .iter()
+                                        .map(|(pn, own, pty)| (pn.clone(), *own, pty.substitute(&subst)))
+                                        .collect();
+                                    concrete_sig.ret = req_sig.ret.substitute(&subst);
+                                    let _ = def_fn;
+                                    self.methods.insert((target.clone(), dm_name.clone()), concrete_sig);
+                                }
+                            }
+                        }
+                    }
+                    self.current_self_type = prev_self;
                 }
                 _ => {}
             }
@@ -543,6 +760,11 @@ impl SemanticAnalyzer {
                 ret: Box::new(self.resolve_type_expr(ret, type_params)),
             },
             TypeExpr::Named { name, generics, span } => {
+                if name == "Self"
+                    && let Some(self_ty) = &self.current_self_type
+                {
+                    return self_ty.clone();
+                }
                 if type_params.iter().any(|tp| tp == name) {
                     return Type::GenericParam(name.clone());
                 }
@@ -652,7 +874,8 @@ impl SemanticAnalyzer {
             | StmtKind::GrammarRule { .. }
             | StmtKind::ExternFn { .. }
             | StmtKind::RecordDecl { .. }
-            | StmtKind::ChoiceDecl { .. } => {}
+            | StmtKind::ChoiceDecl { .. }
+            | StmtKind::TraitDecl { .. } => {}
 
             StmtKind::ConstDecl { name, ty, value } => {
                 let val_ty = self.check_expr(value);
@@ -717,7 +940,9 @@ impl SemanticAnalyzer {
 
                 let final_ty = if let Some(ann) = ty {
                     let ann_ty = self.resolve_type_expr(ann, &[]);
-                    self.expect_type(&val_ty, &ann_ty, value.span, "variable declaration")
+                    let unified = self.expect_type(&val_ty, &ann_ty, value.span, "variable declaration");
+                    self.verify_resolved_type_bounds(&unified, stmt.span);
+                    unified
                 } else {
                     val_ty
                 };
@@ -820,10 +1045,15 @@ impl SemanticAnalyzer {
 
             StmtKind::FnDecl(f) => {
                 let sig = self.functions.get(&f.name).cloned().unwrap();
-                self.check_fn_body(f, &sig);
+                let bounds = f.generic_bounds.clone();
+                self.check_fn_body(f, &sig, &bounds);
             }
 
-            StmtKind::ImplBlock { target, methods } => {
+            StmtKind::ImplBlock {
+                trait_name,
+                target,
+                methods,
+            } => {
                 if !self.records.contains_key(target) && !self.choices.contains_key(target) {
                     self.error(
                         "E0210",
@@ -833,11 +1063,160 @@ impl SemanticAnalyzer {
                         None,
                     );
                 }
-                for m in methods {
-                    if let Some(sig) = self.methods.get(&(target.clone(), m.name.clone())).cloned() {
-                        self.check_fn_body(m, &sig);
+                let self_concrete = self.make_self_type_for_target(target);
+                let prev_self = self.current_self_type.replace(self_concrete.clone());
+                let owner_bounds = self
+                    .record_bounds
+                    .get(target)
+                    .or_else(|| self.choice_bounds.get(target))
+                    .cloned()
+                    .unwrap_or_default();
+
+                if let Some(tr_name) = trait_name {
+                    if let Some(tr_def) = self.traits.get(tr_name).cloned() {
+                        let impl_names: HashSet<&str> =
+                            methods.iter().map(|m| m.name.as_str()).collect();
+                        let self_subst =
+                            HashMap::from([("Self".to_string(), self_concrete.clone())]);
+
+                        for req_name in tr_def.methods.keys() {
+                            if !impl_names.contains(req_name.as_str()) {
+                                if let Some(def_body) = tr_def.default_bodies.get(req_name) {
+                                    if let Some(sig) =
+                                        self.methods.get(&(target.clone(), req_name.clone())).cloned()
+                                    {
+                                        let def_fn = FnDecl {
+                                            name: req_name.clone(),
+                                            type_params: sig.type_params.clone(),
+                                            generic_bounds: Vec::new(),
+                                            params: sig
+                                                .params
+                                                .iter()
+                                                .map(|(pn, own, _)| Param {
+                                                    name: pn.clone(),
+                                                    ownership: *own,
+                                                    ty: None,
+                                                    span: stmt.span,
+                                                })
+                                                .collect(),
+                                            return_type: None,
+                                            body: def_body.clone(),
+                                            span: stmt.span,
+                                        };
+                                        self.check_fn_body(&def_fn, &sig, &owner_bounds);
+                                    }
+                                } else {
+                                    self.error(
+                                        "E0223",
+                                        "Missing required trait method",
+                                        format!(
+                                            "Implementation of trait `{}` for `{}` is missing required method `{}`.",
+                                            tr_name, target, req_name
+                                        ),
+                                        stmt.span,
+                                        Some(&format!("Implement `fn {}(...)` inside `impl {} for {}`.", req_name, tr_name, target)),
+                                    );
+                                }
+                            }
+                        }
+
+                        for m in methods {
+                            let Some(req_sig) = tr_def.methods.get(&m.name) else {
+                                self.error(
+                                    "E0223",
+                                    "Method is not a member of trait",
+                                    format!("Method `{}` is not declared in trait `{}`.", m.name, tr_name),
+                                    m.span,
+                                    None,
+                                );
+                                continue;
+                            };
+                            let Some(impl_sig) =
+                                self.methods.get(&(target.clone(), m.name.clone())).cloned()
+                            else {
+                                continue;
+                            };
+                            if impl_sig.params.len() != req_sig.params.len() {
+                                self.error(
+                                    "E0223",
+                                    "Incompatible trait method arity",
+                                    format!(
+                                        "Method `{}` in `impl {} for {}` has {} parameter(s), expected {}.",
+                                        m.name,
+                                        tr_name,
+                                        target,
+                                        impl_sig.params.len(),
+                                        req_sig.params.len()
+                                    ),
+                                    m.span,
+                                    None,
+                                );
+                                continue;
+                            }
+                            for ((_, im_own, im_ty), (_, rq_own, rq_ty)) in
+                                impl_sig.params.iter().zip(req_sig.params.iter())
+                            {
+                                if im_own != rq_own {
+                                    self.error(
+                                        "E0223",
+                                        "Incompatible parameter ownership in trait method",
+                                        format!(
+                                            "Parameter ownership mismatch for method `{}` in `impl {} for {}`.",
+                                            m.name, tr_name, target
+                                        ),
+                                        m.span,
+                                        None,
+                                    );
+                                }
+                                let req_sub = rq_ty.substitute(&self_subst);
+                                if !types_signature_compatible(&self.tctx, im_ty, &req_sub) {
+                                    self.error(
+                                        "E0223",
+                                        "Incompatible parameter type in trait method",
+                                        format!(
+                                            "Method `{}` in `impl {} for {}` has parameter type `{}`, expected `{}`.",
+                                            m.name, tr_name, target, im_ty, req_sub
+                                        ),
+                                        m.span,
+                                        None,
+                                    );
+                                }
+                            }
+                            let req_ret = req_sig.ret.substitute(&self_subst);
+                            if !types_signature_compatible(&self.tctx, &impl_sig.ret, &req_ret) {
+                                self.error(
+                                    "E0223",
+                                    "Incompatible return type in trait method",
+                                    format!(
+                                        "Method `{}` in `impl {} for {}` returns `{}`, expected `{}`.",
+                                        m.name, tr_name, target, impl_sig.ret, req_ret
+                                    ),
+                                    m.span,
+                                    None,
+                                );
+                            }
+                        }
+                    } else {
+                        self.error(
+                            "E0210",
+                            "Unknown trait",
+                            format!("Trait `{}` is not defined.", tr_name),
+                            stmt.span,
+                            None,
+                        );
                     }
                 }
+
+                for m in methods {
+                    if let Some(sig) = self.methods.get(&(target.clone(), m.name.clone())).cloned() {
+                        let mut combined_bounds = owner_bounds.clone();
+                        for (tp, bs) in &m.generic_bounds {
+                            combined_bounds.push((tp.clone(), bs.clone()));
+                        }
+                        self.check_fn_body(m, &sig, &combined_bounds);
+                    }
+                }
+                self.current_self_type = prev_self;
             }
 
             StmtKind::Yield(expr) => {
@@ -1008,9 +1387,20 @@ impl SemanticAnalyzer {
         }
     }
 
-    fn check_fn_body(&mut self, f: &FnDecl, sig: &FnSig) {
+    fn check_fn_body(&mut self, f: &FnDecl, sig: &FnSig, generic_bounds: &[(String, Vec<String>)]) {
         let prev_ret = self.current_return_type.clone();
+        let prev_bounds = self.current_generic_bounds.clone();
         self.current_return_type = Some(sig.ret.clone());
+        let mut active_bounds = HashMap::new();
+        for (tp, bs) in generic_bounds {
+            let entry: &mut Vec<String> = active_bounds.entry(tp.clone()).or_default();
+            for b in bs {
+                if !entry.contains(b) {
+                    entry.push(b.clone());
+                }
+            }
+        }
+        self.current_generic_bounds = active_bounds;
         self.push_scope();
         for (pname, ownership, pty) in &sig.params {
             let final_pty = match ownership {
@@ -1039,6 +1429,7 @@ impl SemanticAnalyzer {
         }
         self.pop_scope();
         self.current_return_type = prev_ret;
+        self.current_generic_bounds = prev_bounds;
     }
 
     fn check_expr(&mut self, expr: &Expr) -> Type {
@@ -1350,14 +1741,16 @@ impl SemanticAnalyzer {
                             );
                         }
                     }
-                    Type::Record {
+                    let rec_ty = Type::Record {
                         name: name.clone(),
                         type_args: rec
                             .type_params
                             .iter()
                             .map(|tp| self.tctx.resolve(&subst[tp]))
                             .collect(),
-                    }
+                    };
+                    self.verify_resolved_type_bounds(&rec_ty, expr.span);
+                    rec_ty
                 } else {
                     self.error(
                         "E0210",
@@ -1671,6 +2064,9 @@ impl SemanticAnalyzer {
                         subst.insert(gp.clone(), unified);
                     }
                 }
+                if let Some(bounds) = self.fn_bounds.get(&fname).cloned() {
+                    self.verify_generic_bounds(&bounds, &subst, span);
+                }
                 // Handle special polymorphic builtins accurately
                 return match fname.as_str() {
                     "Some" | "Option::Some" if !arg_types.is_empty() => {
@@ -1714,7 +2110,9 @@ impl SemanticAnalyzer {
                 for (exp, (aexpr, aty)) in params.iter().zip(args.iter().zip(arg_types.iter())) {
                     self.expect_type(aty, exp, aexpr.span, "function argument");
                 }
-                *ret
+                let resolved_ret = self.tctx.resolve(&ret);
+                self.verify_resolved_type_bounds(&resolved_ret, span);
+                resolved_ret
             }
             Type::Error => Type::Error,
             other => {
@@ -1837,6 +2235,78 @@ impl SemanticAnalyzer {
                 self.check_expr(a)
             })
             .collect();
+
+        if let Type::GenericParam(gp) = &inner
+            && let Some(bound_traits) = self.current_generic_bounds.get(gp).cloned()
+        {
+            for tr in &bound_traits {
+                if let Some(tr_sig) = self
+                    .traits
+                    .get(tr)
+                    .and_then(|td| td.methods.get(method))
+                    .cloned()
+                {
+                    let mut subst = HashMap::from([("Self".to_string(), inner.clone())]);
+                    for tp in &tr_sig.type_params {
+                        subst
+                            .entry(tp.clone())
+                            .or_insert_with(|| self.tctx.fresh_var());
+                    }
+                    let explicit_params: Vec<_> =
+                        tr_sig.params.iter().filter(|(n, _, _)| n != "self").collect();
+                    if explicit_params.len() != arg_types.len() {
+                        self.error(
+                            "E0208",
+                            "Wrong number of method arguments",
+                            format!(
+                                "Trait method `{}.{}` expects {} argument(s), got {}.",
+                                tr,
+                                method,
+                                explicit_params.len(),
+                                arg_types.len()
+                            ),
+                            span,
+                            None,
+                        );
+                        return self.tctx.resolve(&tr_sig.ret.substitute(&subst));
+                    }
+                    for ((_, param_mode, exp), (aexpr, aty)) in
+                        explicit_params.iter().zip(args.iter().zip(arg_types.iter()))
+                    {
+                        let resolved_arg = self.tctx.resolve(aty);
+                        let exp_sub = exp.substitute(&subst);
+                        let effective_arg = match (param_mode, &resolved_arg) {
+                            (OwnershipMode::Borrow, Type::Reference { inner, .. })
+                                if !matches!(exp_sub, Type::Reference { .. }) =>
+                            {
+                                inner.as_ref().clone()
+                            }
+                            (OwnershipMode::BorrowMut, Type::Reference { mutable: true, inner })
+                                if !matches!(exp_sub, Type::Reference { .. }) =>
+                            {
+                                inner.as_ref().clone()
+                            }
+                            _ => resolved_arg,
+                        };
+                        self.expect_type(&effective_arg, &exp_sub, aexpr.span, "trait method argument");
+                    }
+                    return self.tctx.resolve(&tr_sig.ret.substitute(&subst));
+                }
+            }
+            self.error(
+                "E0211",
+                "Unknown method on generic type parameter",
+                format!(
+                    "Type parameter `{}` with trait bound(s) `{}` has no method `{}`.",
+                    gp,
+                    bound_traits.join(" + "),
+                    method
+                ),
+                span,
+                None,
+            );
+            return Type::Error;
+        }
 
         if let Type::Record { name, type_args } | Type::Choice { name, type_args } = &inner
             && let Some(sig) = self.methods.get(&(name.clone(), method.to_string())).cloned() {
@@ -2409,11 +2879,195 @@ impl SemanticAnalyzer {
         }
     }
 
+    fn make_self_type_for_target(&self, target: &str) -> Type {
+        let owner_tp: Vec<Type> = self
+            .records
+            .get(target)
+            .map(|r| r.type_params.clone())
+            .or_else(|| self.choices.get(target).map(|c| c.type_params.clone()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(Type::GenericParam)
+            .collect();
+        if self.choices.contains_key(target) {
+            Type::Choice {
+                name: target.to_string(),
+                type_args: owner_tp,
+            }
+        } else {
+            Type::Record {
+                name: target.to_string(),
+                type_args: owner_tp,
+            }
+        }
+    }
+
+    fn verify_generic_bounds(
+        &mut self,
+        bounds: &[(String, Vec<String>)],
+        subst: &HashMap<String, Type>,
+        span: Span,
+    ) {
+        for (tp, req_traits) in bounds {
+            let Some(bound_ty) = subst.get(tp) else {
+                continue;
+            };
+            let resolved = self.deref_type(bound_ty);
+            match &resolved {
+                Type::Error | Type::TypeVar(_) | Type::Any => continue,
+                Type::GenericParam(gp) => {
+                    let avail = self
+                        .current_generic_bounds
+                        .get(gp)
+                        .cloned()
+                        .unwrap_or_default();
+                    for tr in req_traits {
+                        if !avail.contains(tr) {
+                            self.error(
+                                "E0224",
+                                "Trait bound not satisfied",
+                                format!(
+                                    "Type parameter `{}` does not satisfy required trait bound `{}` for `{}`.",
+                                    gp, tr, tp
+                                ),
+                                span,
+                                Some(&format!("Add `: {}` bound to type parameter `{}`.", tr, gp)),
+                            );
+                        }
+                    }
+                }
+                Type::Record { name, .. } | Type::Choice { name, .. } => {
+                    for tr in req_traits {
+                        if !self.trait_impls.contains(&(name.clone(), tr.clone())) {
+                            self.error(
+                                "E0224",
+                                "Trait bound not satisfied",
+                                format!(
+                                    "Type `{}` does not implement trait `{}` required by type parameter `{}`.",
+                                    name, tr, tp
+                                ),
+                                span,
+                                Some(&format!("Implement `{}` via `impl {} for {} {{ ... }}`.", tr, tr, name)),
+                            );
+                        }
+                    }
+                }
+                other => {
+                    for tr in req_traits {
+                        self.error(
+                            "E0224",
+                            "Trait bound not satisfied",
+                            format!(
+                                "Type `{}` does not implement trait `{}` required by type parameter `{}`.",
+                                other, tr, tp
+                            ),
+                            span,
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn verify_resolved_type_bounds(&mut self, ty: &Type, span: Span) {
+        match self.tctx.resolve(ty) {
+            Type::Record { name, type_args } => {
+                if let (Some(rec), Some(bounds)) = (
+                    self.records.get(&name).cloned(),
+                    self.record_bounds.get(&name).cloned(),
+                ) && !bounds.is_empty()
+                {
+                    let subst: HashMap<String, Type> = rec
+                        .type_params
+                        .into_iter()
+                        .zip(type_args.iter().cloned())
+                        .collect();
+                    self.verify_generic_bounds(&bounds, &subst, span);
+                }
+                for a in &type_args {
+                    self.verify_resolved_type_bounds(a, span);
+                }
+            }
+            Type::Choice { name, type_args } => {
+                if let (Some(ch), Some(bounds)) = (
+                    self.choices.get(&name).cloned(),
+                    self.choice_bounds.get(&name).cloned(),
+                ) && !bounds.is_empty()
+                {
+                    let subst: HashMap<String, Type> = ch
+                        .type_params
+                        .into_iter()
+                        .zip(type_args.iter().cloned())
+                        .collect();
+                    self.verify_generic_bounds(&bounds, &subst, span);
+                }
+                for a in &type_args {
+                    self.verify_resolved_type_bounds(a, span);
+                }
+            }
+            Type::List(inner) | Type::Set(inner) | Type::Option(inner) | Type::Task(inner) | Type::Channel(inner) => {
+                self.verify_resolved_type_bounds(&inner, span);
+            }
+            Type::Map(k, v) | Type::Result(k, v) => {
+                self.verify_resolved_type_bounds(&k, span);
+                self.verify_resolved_type_bounds(&v, span);
+            }
+            Type::Tuple(elems) => {
+                for e in &elems {
+                    self.verify_resolved_type_bounds(e, span);
+                }
+            }
+            Type::Reference { inner, .. } => {
+                self.verify_resolved_type_bounds(&inner, span);
+            }
+            _ => {}
+        }
+    }
+
     fn deref_type(&self, ty: &Type) -> Type {
         match self.tctx.resolve(ty) {
             Type::Reference { inner, .. } => self.deref_type(&inner),
             other => other,
         }
+    }
+}
+
+fn types_signature_compatible(ctx: &TypeCtx, a: &Type, b: &Type) -> bool {
+    let ra = ctx.resolve(a);
+    let rb = ctx.resolve(b);
+    if ra == rb || matches!(ra, Type::Error | Type::Any) || matches!(rb, Type::Error | Type::Any) {
+        return true;
+    }
+    match (&ra, &rb) {
+        (Type::Reference { mutable: m1, inner: i1 }, Type::Reference { mutable: m2, inner: i2 }) => {
+            m1 == m2 && types_signature_compatible(ctx, i1, i2)
+        }
+        (Type::List(x), Type::List(y))
+        | (Type::Set(x), Type::Set(y))
+        | (Type::Option(x), Type::Option(y))
+        | (Type::Task(x), Type::Task(y))
+        | (Type::Channel(x), Type::Channel(y)) => types_signature_compatible(ctx, x, y),
+        (Type::Map(k1, v1), Type::Map(k2, v2)) | (Type::Result(k1, v1), Type::Result(k2, v2)) => {
+            types_signature_compatible(ctx, k1, k2) && types_signature_compatible(ctx, v1, v2)
+        }
+        (Type::Record { name: n1, type_args: a1 }, Type::Record { name: n2, type_args: a2 })
+        | (Type::Choice { name: n1, type_args: a1 }, Type::Choice { name: n2, type_args: a2 }) => {
+            n1 == n2
+                && a1.len() == a2.len()
+                && a1
+                    .iter()
+                    .zip(a2.iter())
+                    .all(|(x, y)| types_signature_compatible(ctx, x, y))
+        }
+        (Type::Tuple(xs), Type::Tuple(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys.iter())
+                    .all(|(x, y)| types_signature_compatible(ctx, x, y))
+        }
+        _ => false,
     }
 }
 
@@ -2624,5 +3278,61 @@ let _v = r3.unwrap_or(0).
              let v: String = b.get().\n",
         );
         assert_eq!(bad_gen_impl.diagnostics[0].code, "E0202");
+    }
+
+    #[test]
+    fn enforces_traits_impls_and_bounded_generics() {
+        // Valid trait, impl, default method, choice impl, and bounded generic function
+        let ok = check_src(
+            "trait Printable {\n\
+                 fn label(self) -> String.\n\
+                 fn banner(self) -> String { return \"[\" + self.label() + \"]\". }\n\
+             }\n\
+             Define record User with name: String End.\n\
+             impl Printable for User {\n\
+                 fn label(self) -> String { return self.name. }\n\
+             }\n\
+             Define choice Status with OkStatus, WarnStatus(String) End.\n\
+             impl Printable for Status {\n\
+                 fn label(self) -> String {\n\
+                     return match self {\n\
+                         OkStatus => \"OK\",\n\
+                         WarnStatus(m) => m,\n\
+                     }.\n\
+                 }\n\
+             }\n\
+             fn format_it<T: Printable>(item: T) -> String { return item.banner(). }\n\
+             u = User { name: \"Ada\" }.\n\
+             s = Status::WarnStatus(\"low\").\n\
+             let a: String = format_it(u).\n\
+             let b: String = format_it(s).\n",
+        );
+        assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
+
+        // Missing required trait method -> E0223
+        let missing_method = check_src(
+            "Define trait Measurable with fn measure(self) -> Integer End.\n\
+             Define record Item with n: Integer End.\n\
+             impl Measurable for Item { }\n",
+        );
+        assert_eq!(missing_method.diagnostics[0].code, "E0223");
+
+        // Incompatible return type -> E0223
+        let bad_sig = check_src(
+            "trait Measurable { fn measure(self) -> Integer. }\n\
+             Define record Item with n: Integer End.\n\
+             impl Measurable for Item { fn measure(self) -> String { return \"bad\". } }\n",
+        );
+        assert_eq!(bad_sig.diagnostics[0].code, "E0223");
+
+        // Generic bound not satisfied -> E0224
+        let bad_bound = check_src(
+            "trait Printable { fn show(self) -> String. }\n\
+             Define record Plain with x: Integer End.\n\
+             fn render<T: Printable>(v: T) -> String { return v.show(). }\n\
+             p = Plain { x: 1 }.\n\
+             _s = render(p).\n",
+        );
+        assert_eq!(bad_bound.diagnostics[0].code, "E0224");
     }
 }

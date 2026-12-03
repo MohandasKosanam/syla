@@ -1250,11 +1250,20 @@ fn pad_str(s: &str, width: usize, pad: &str, left: bool) -> String {
 }
 
 fn syle_method(recv: &SyleVal, method: &str, args: Vec<SyleVal>) -> SyleVal {
-    if let SyleVal::Record(tname, _) = recv {
-        let mangled = format!("{}::{}", tname, method);
-        let mut full = vec![recv.clone()];
-        full.extend(args);
-        return syle_dispatch(&mangled, full);
+    match recv {
+        SyleVal::Record(tname, _) => {
+            let mangled = format!("{}::{}", tname, method);
+            let mut full = vec![recv.clone()];
+            full.extend(args);
+            return syle_dispatch(&mangled, full);
+        }
+        SyleVal::Variant(choice, _, _) if choice != "Option" && choice != "Result" => {
+            let mangled = format!("{}::{}", choice, method);
+            let mut full = vec![recv.clone()];
+            full.extend(args);
+            return syle_dispatch(&mangled, full);
+        }
+        _ => {}
     }
     match recv {
         SyleVal::Str(s) => match method {

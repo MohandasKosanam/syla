@@ -425,7 +425,7 @@ impl<'a> SafetyAnalyzer<'a> {
                 self.in_function = prev_in_fn;
             }
 
-            StmtKind::ImplBlock { target, methods } => {
+            StmtKind::ImplBlock { target, methods, .. } => {
                 for m in methods {
                     let prev = self.in_function;
                     self.in_function = true;

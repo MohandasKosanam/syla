@@ -313,6 +313,61 @@ Yield [1, 2, 3].reverse().
                 "[3, 2, 1]",
             ],
         ),
+        (
+            "traits_bounded_generics_and_choice_methods",
+            r#"
+Edition 2026.
+
+trait Printable {
+    fn label(self) -> String.
+    fn badge(self) -> String {
+        return "[" + self.label() + "]".
+    }
+}
+
+Define record Item<T> with
+    tag: String,
+    value: T
+End.
+
+impl Item {
+    fn get(self) -> T {
+        return self.value.
+    }
+}
+
+impl Printable for Item {
+    fn label(self) -> String {
+        return self.tag.
+    }
+}
+
+Define choice State with
+    Ready(Integer),
+    Failed(String)
+End.
+
+impl Printable for State {
+    fn label(self) -> String {
+        return match self {
+            Ready(n) => "ready:" + to_string(n),
+            Failed(e) => "err:" + e,
+        }.
+    }
+}
+
+fn render<T: Printable>(v: T) -> String {
+    return v.badge().
+}
+
+Let boxed be Item { tag: "alpha", value: 99 }.
+Let st be State::Ready(7).
+Yield boxed.get().
+Yield render(boxed).
+Yield render(st).
+"#,
+            &["99", "[alpha]", "[ready:7]"],
+        ),
     ];
 
     for (name, src, expected) in cases {

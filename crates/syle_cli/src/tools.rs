@@ -229,6 +229,7 @@ pub fn generate_docs(target: Option<&str>) -> Result<String, String> {
                     name,
                     type_params,
                     fields,
+                    ..
                 } => {
                     records.push((name, type_params, fields, doc));
                 }
@@ -236,6 +237,7 @@ pub fn generate_docs(target: Option<&str>) -> Result<String, String> {
                     name,
                     type_params,
                     variants,
+                    ..
                 } => {
                     choices.push((name, type_params, variants, doc));
                 }
@@ -255,7 +257,7 @@ pub fn generate_docs(target: Option<&str>) -> Result<String, String> {
                         doc,
                     ));
                 }
-                StmtKind::ImplBlock { target, methods: ms } => {
+                StmtKind::ImplBlock { target, methods: ms, .. } => {
                     for m in ms {
                         let mdoc = extract_leading_doc(&src, m.span.start);
                         methods.push((target.as_str(), m, mdoc));

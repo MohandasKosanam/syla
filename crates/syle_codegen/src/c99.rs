@@ -1242,10 +1242,14 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
 }
 
 static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args, size_t nargs) {
-    if (recv.tag == SYLE_T_RECORD) {
-        size_t nl = strlen(recv.u.rec->type_name) + strlen(method) + 3;
+    if (recv.tag == SYLE_T_RECORD
+        || (recv.tag == SYLE_T_VARIANT
+            && strcmp(recv.u.var->choice, "Option") != 0
+            && strcmp(recv.u.var->choice, "Result") != 0)) {
+        const char *tname = recv.tag == SYLE_T_RECORD ? recv.u.rec->type_name : recv.u.var->choice;
+        size_t nl = strlen(tname) + strlen(method) + 3;
         char *mangled = (char *)syle_xalloc(nl);
-        snprintf(mangled, nl, "%s::%s", recv.u.rec->type_name, method);
+        snprintf(mangled, nl, "%s::%s", tname, method);
         SyleVal *full = (SyleVal *)syle_xalloc(sizeof(SyleVal) * (nargs + 1));
         full[0] = recv;
         for (size_t i = 0; i < nargs; i++) full[i + 1] = args[i];

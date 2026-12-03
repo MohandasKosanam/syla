@@ -878,6 +878,7 @@ impl SymbolIndex {
                     name,
                     type_params,
                     fields,
+                    ..
                 } => {
                     let name_span = find_decl_name_span(tokens, stmt.span, name, &["define", "record", "struct"])
                         .unwrap_or(stmt.span);
@@ -939,6 +940,7 @@ impl SymbolIndex {
                     name,
                     type_params,
                     variants,
+                    ..
                 } => {
                     let name_span = find_decl_name_span(tokens, stmt.span, name, &["define", "choice", "enum"])
                         .unwrap_or(stmt.span);
@@ -1005,7 +1007,39 @@ impl SymbolIndex {
                         self.variants_by_key.insert((name.clone(), v.name.clone()), vid);
                     }
                 }
-                StmtKind::ImplBlock { target, methods } => {
+                StmtKind::TraitDecl {
+                    name,
+                    type_params,
+                    methods,
+                    ..
+                } => {
+                    let name_span = find_decl_name_span(tokens, stmt.span, name, &["define", "trait"])
+                        .unwrap_or(stmt.span);
+                    let tp_str = if type_params.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<{}>", type_params.join(", "))
+                    };
+                    let msig: Vec<String> = methods.iter().map(|m| m.name.clone()).collect();
+                    let tid = self.push_decl(DeclEntry {
+                        name: name.clone(),
+                        kind: DeclKind::Record,
+                        uri: uri.to_string(),
+                        name_span,
+                        ty: None,
+                        mutable: false,
+                        is_const: false,
+                        ownership: OwnershipMode::Default,
+                        signature: Some(format!("trait {}{} {{ {} }}", name, tp_str, msig.join(", "))),
+                        required_caps: vec![],
+                        aliases: module_aliases.to_vec(),
+                    });
+                    self.types_by_name.insert(name.clone(), tid);
+                    for a in module_aliases {
+                        self.types_by_name.insert(format!("{}::{}", a, name), tid);
+                    }
+                }
+                StmtKind::ImplBlock { target, methods, .. } => {
                     for m in methods {
                         let mspan =
                             find_decl_name_span(tokens, m.span, &m.name, &["define", "function", "to", "fn"])
@@ -1807,9 +1841,41 @@ impl<'a> ResolveCtx<'a> {
                 }
                 None
             }
-            StmtKind::ImplBlock { target, methods } => {
+            StmtKind::TraitDecl { name, methods, .. } => {
                 if let Some(tspan) =
-                    find_decl_name_span(&self.analysis.primary_tokens, stmt.span, target, &["impl"])
+                    find_decl_name_span(&self.analysis.primary_tokens, stmt.span, name, &["define", "trait"])
+                    && span_contains(tspan, self.cursor_pos)
+                    && let Some(&id) = self.analysis.index.types_by_name.get(name)
+                {
+                    return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
+                }
+                for m in methods {
+                    for p in &m.params {
+                        if let Some(pty) = &p.ty
+                            && let Some(hit) = self.resolve_type_expr(pty)
+                        {
+                            return Some(hit);
+                        }
+                    }
+                    if let Some(rt) = &m.return_type
+                        && let Some(hit) = self.resolve_type_expr(rt)
+                    {
+                        return Some(hit);
+                    }
+                }
+                None
+            }
+            StmtKind::ImplBlock { trait_name, target, methods } => {
+                if let Some(tr) = trait_name
+                    && let Some(tspan) =
+                        find_decl_name_span(&self.analysis.primary_tokens, stmt.span, tr, &["impl", "implement", "trait"])
+                    && span_contains(tspan, self.cursor_pos)
+                    && let Some(&id) = self.analysis.index.types_by_name.get(tr)
+                {
+                    return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
+                }
+                if let Some(tspan) =
+                    find_decl_name_span(&self.analysis.primary_tokens, stmt.span, target, &["impl", "for"])
                     && span_contains(tspan, self.cursor_pos)
                         && let Some(&id) = self.analysis.index.types_by_name.get(target) {
                             return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
@@ -3145,7 +3211,7 @@ fn compute_transitive_caps(stmts: &[Stmt]) -> HashMap<String, Vec<Capability>> {
                 direct_caps.insert(f.name.clone(), caps);
                 call_graph.insert(f.name.clone(), callees);
             }
-            StmtKind::ImplBlock { target, methods } => {
+            StmtKind::ImplBlock { target, methods, .. } => {
                 for m in methods {
                     let key = format!("{}::{}", target, m.name);
                     let mut caps = HashSet::new();

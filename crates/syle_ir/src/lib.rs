@@ -166,6 +166,28 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
         lambda_counter: 0,
     };
 
+    // Collect trait default method implementations keyed by trait name
+    let mut trait_defaults: HashMap<String, Vec<FnDecl>> = HashMap::new();
+    for stmt in &checked.program.statements {
+        if let StmtKind::TraitDecl { name, methods, .. } = &stmt.kind {
+            let defaults: Vec<FnDecl> = methods
+                .iter()
+                .filter_map(|m| {
+                    m.default_body.as_ref().map(|body| FnDecl {
+                        name: m.name.clone(),
+                        type_params: m.type_params.clone(),
+                        generic_bounds: m.generic_bounds.clone(),
+                        params: m.params.clone(),
+                        return_type: m.return_type.clone(),
+                        body: body.clone(),
+                        span: m.span,
+                    })
+                })
+                .collect();
+            trait_defaults.insert(name.clone(), defaults);
+        }
+    }
+
     // Lower user-defined functions
     for stmt in &checked.program.statements {
         match &stmt.kind {
@@ -173,11 +195,28 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                 let ir_fn = builder.lower_function(&f.name, &f.params, &[], &f.body);
                 builder.functions.push(ir_fn);
             }
-            StmtKind::ImplBlock { target, methods } => {
+            StmtKind::ImplBlock {
+                trait_name,
+                target,
+                methods,
+            } => {
+                let mut seen_methods = HashSet::new();
                 for m in methods {
+                    seen_methods.insert(m.name.clone());
                     let mangled = format!("{}::{}", target, m.name);
                     let ir_fn = builder.lower_function(&mangled, &m.params, &[], &m.body);
                     builder.functions.push(ir_fn);
+                }
+                if let Some(tr) = trait_name
+                    && let Some(defaults) = trait_defaults.get(tr)
+                {
+                    for dm in defaults {
+                        if !seen_methods.contains(&dm.name) {
+                            let mangled = format!("{}::{}", target, dm.name);
+                            let ir_fn = builder.lower_function(&mangled, &dm.params, &[], &dm.body);
+                            builder.functions.push(ir_fn);
+                        }
+                    }
                 }
             }
             StmtKind::TestBlock { name, body } => {
@@ -202,6 +241,7 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
             !matches!(
                 s.kind,
                 StmtKind::FnDecl(_)
+                    | StmtKind::TraitDecl { .. }
                     | StmtKind::ImplBlock { .. }
                     | StmtKind::TestBlock { .. }
                     | StmtKind::RecordDecl { .. }

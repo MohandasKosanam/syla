@@ -379,6 +379,17 @@ impl<'a> Parser<'a> {
             TokenKind::KwStruct => self.parse_struct_decl(start),
             TokenKind::KwEnum => self.parse_enum_decl(start),
             TokenKind::KwImpl => self.parse_impl_block(start),
+            TokenKind::Ident(ref s)
+                if s == "trait" && self.looks_like_trait_decl_start() =>
+            {
+                self.advance(); // trait
+                self.parse_trait_decl(start)
+            }
+            TokenKind::Ident(ref s)
+                if s.eq_ignore_ascii_case("implement") && self.looks_like_english_impl_start() =>
+            {
+                self.parse_english_impl_block(start)
+            }
             TokenKind::KwTest => self.parse_test_block(start),
             TokenKind::KwAssert => self.parse_assert_stmt(start),
             TokenKind::Ident(ref s) if s.eq_ignore_ascii_case("ask") => {
@@ -1391,7 +1402,7 @@ impl<'a> Parser<'a> {
 
         if self.eat_ident_ci("function") {
             let name = self.expect_ident("function name")?;
-            let type_params = self.parse_type_params();
+            let (type_params, mut generic_bounds) = self.parse_type_params_with_bounds();
             let params = if matches!(self.peek(), TokenKind::LParen) {
                 self.parse_param_list()?
             } else if self.eat_ident_ci("given") {
@@ -1404,6 +1415,7 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
+            self.parse_where_bounds(&mut generic_bounds);
             let body = if self.eat(&TokenKind::LBrace) {
                 self.parse_brace_block_stmts()?
             } else {
@@ -1415,6 +1427,7 @@ impl<'a> Parser<'a> {
                 kind: StmtKind::FnDecl(FnDecl {
                     name,
                     type_params,
+                    generic_bounds,
                     params,
                     return_type,
                     body,
@@ -1432,10 +1445,14 @@ impl<'a> Parser<'a> {
             return self.parse_choice_body(start);
         }
 
+        if self.eat_ident_ci("trait") {
+            return self.parse_trait_decl(start);
+        }
+
         self.error(
             "E0104",
             "Expected declaration kind after `Define`",
-            "Expected `function`, `record`, `choice`, or `constant` after `Define`.",
+            "Expected `function`, `record`, `choice`, `trait`, or `constant` after `Define`.",
             self.peek_span(),
             Some("Example: `Define function add(a: Integer, b: Integer) returning Integer: ... End.`"),
         );
@@ -1446,7 +1463,7 @@ impl<'a> Parser<'a> {
     fn parse_english_to_fn(&mut self, start: Span) -> Option<Stmt> {
         self.advance(); // To
         let name = self.expect_ident("function name")?;
-        let type_params = self.parse_type_params();
+        let (type_params, mut generic_bounds) = self.parse_type_params_with_bounds();
         let params = if self.eat_ident_ci("given") {
             self.parse_english_param_list()?
         } else if matches!(self.peek(), TokenKind::LParen) {
@@ -1459,6 +1476,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        self.parse_where_bounds(&mut generic_bounds);
         let _ = self.eat(&TokenKind::Colon);
         let body = self.parse_end_block_stmts("function")?;
         let end = self.peek_span();
@@ -1466,6 +1484,7 @@ impl<'a> Parser<'a> {
             kind: StmtKind::FnDecl(FnDecl {
                 name,
                 type_params,
+                generic_bounds,
                 params,
                 return_type,
                 body,
@@ -1478,13 +1497,14 @@ impl<'a> Parser<'a> {
     fn parse_fn_decl(&mut self, start: Span) -> Option<Stmt> {
         self.advance(); // fn
         let name = self.expect_ident("function name")?;
-        let type_params = self.parse_type_params();
+        let (type_params, mut generic_bounds) = self.parse_type_params_with_bounds();
         let params = self.parse_param_list()?;
         let return_type = if self.eat(&TokenKind::Arrow) || self.eat_ident_ci("returning") {
             Some(self.parse_type_expr()?)
         } else {
             None
         };
+        self.parse_where_bounds(&mut generic_bounds);
         let body = if self.eat(&TokenKind::LBrace) {
             self.parse_brace_block_stmts()?
         } else {
@@ -1496,6 +1516,7 @@ impl<'a> Parser<'a> {
             kind: StmtKind::FnDecl(FnDecl {
                 name,
                 type_params,
+                generic_bounds,
                 params,
                 return_type,
                 body,
@@ -1512,7 +1533,8 @@ impl<'a> Parser<'a> {
 
     fn parse_record_body(&mut self, start: Span) -> Option<Stmt> {
         let name = self.expect_ident("record name")?;
-        let type_params = self.parse_type_params();
+        let (type_params, mut generic_bounds) = self.parse_type_params_with_bounds();
+        self.parse_where_bounds(&mut generic_bounds);
         let use_braces = self.eat(&TokenKind::LBrace);
         if !use_braces {
             let _ = self.eat_ident_ci("with") || self.eat(&TokenKind::Colon);
@@ -1547,6 +1569,7 @@ impl<'a> Parser<'a> {
             kind: StmtKind::RecordDecl {
                 name,
                 type_params,
+                generic_bounds,
                 fields,
             },
             span: start.merge(end),
@@ -1560,7 +1583,8 @@ impl<'a> Parser<'a> {
 
     fn parse_choice_body(&mut self, start: Span) -> Option<Stmt> {
         let name = self.expect_ident("choice name")?;
-        let type_params = self.parse_type_params();
+        let (type_params, mut generic_bounds) = self.parse_type_params_with_bounds();
+        self.parse_where_bounds(&mut generic_bounds);
         let use_braces = self.eat(&TokenKind::LBrace);
         if !use_braces {
             let _ = self.eat_ident_ci("with") || self.eat(&TokenKind::Colon);
@@ -1603,18 +1627,178 @@ impl<'a> Parser<'a> {
             kind: StmtKind::ChoiceDecl {
                 name,
                 type_params,
+                generic_bounds,
                 variants,
             },
             span: start.merge(end),
         })
     }
 
+    fn looks_like_trait_decl_start(&self) -> bool {
+        let Some(t1) = self.tokens.get(self.pos + 1) else {
+            return false;
+        };
+        if !matches!(t1.kind, TokenKind::Ident(_)) {
+            return false;
+        }
+        let mut i = self.pos + 2;
+        while let Some(tok) = self.tokens.get(i) {
+            if matches!(
+                tok.kind,
+                TokenKind::LBrace | TokenKind::Lt | TokenKind::Colon
+            ) {
+                return true;
+            }
+            if let TokenKind::Ident(w) = &tok.kind
+                && (w.eq_ignore_ascii_case("with") || w.eq_ignore_ascii_case("where"))
+            {
+                return true;
+            }
+            if matches!(tok.kind, TokenKind::Newline | TokenKind::Eof | TokenKind::Eq) {
+                return false;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    fn looks_like_english_impl_start(&self) -> bool {
+        let Some(t1) = self.tokens.get(self.pos + 1) else {
+            return false;
+        };
+        if matches!(&t1.kind, TokenKind::Ident(w) if w.eq_ignore_ascii_case("trait")) {
+            return true;
+        }
+        for i in 1..=5 {
+            if let Some(tok) = self.tokens.get(self.pos + i) {
+                if matches!(tok.kind, TokenKind::KwFor) {
+                    return true;
+                }
+                if matches!(tok.kind, TokenKind::Newline | TokenKind::Eof | TokenKind::Dot | TokenKind::Eq) {
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    fn parse_trait_decl(&mut self, start: Span) -> Option<Stmt> {
+        let name = self.expect_ident("trait name")?;
+        let (type_params, mut generic_bounds) = self.parse_type_params_with_bounds();
+        self.parse_where_bounds(&mut generic_bounds);
+        let use_braces = self.eat(&TokenKind::LBrace);
+        if !use_braces {
+            let _ = self.eat_ident_ci("with") || self.eat(&TokenKind::Colon);
+        }
+        let mut methods = Vec::new();
+        while !self.is_eof() {
+            self.skip_newlines();
+            if use_braces && matches!(self.peek(), TokenKind::RBrace) {
+                break;
+            }
+            if !use_braces && matches!(self.peek(), TokenKind::KwEnd) {
+                break;
+            }
+            let mstart = self.peek_span();
+            let has_header_kw = self.eat(&TokenKind::KwFn)
+                || self.eat_ident_ci("to")
+                || (self.eat(&TokenKind::KwDefine) && self.eat_ident_ci("function"));
+            if !has_header_kw && !matches!(self.peek(), TokenKind::Ident(_)) {
+                self.error(
+                    "E0104",
+                    "Expected method signature inside `trait` block",
+                    "Expected `fn <name>(...)` or `To <name> ...` inside `trait`.",
+                    self.peek_span(),
+                    None,
+                );
+                self.synchronize_to_next_stmt();
+                break;
+            }
+            let mname = self.expect_ident("trait method name")?;
+            let (mtp, mut mbounds) = self.parse_type_params_with_bounds();
+            let params = if matches!(self.peek(), TokenKind::LParen) {
+                self.parse_param_list()?
+            } else if self.eat_ident_ci("given") {
+                self.parse_english_param_list()?
+            } else {
+                Vec::new()
+            };
+            let return_type = if self.eat(&TokenKind::Arrow) || self.eat_ident_ci("returning") {
+                Some(self.parse_type_expr()?)
+            } else {
+                None
+            };
+            self.parse_where_bounds(&mut mbounds);
+            let default_body = if self.eat(&TokenKind::LBrace) {
+                Some(self.parse_brace_block_stmts()?)
+            } else if !use_braces && self.eat(&TokenKind::Colon) {
+                Some(self.parse_end_block_stmts("function")?)
+            } else {
+                let _ = self.eat(&TokenKind::Dot)
+                    || self.eat(&TokenKind::Semicolon)
+                    || self.eat(&TokenKind::Comma);
+                None
+            };
+            let mend = self.peek_span();
+            methods.push(TraitMethodSig {
+                name: mname,
+                type_params: mtp,
+                generic_bounds: mbounds,
+                params,
+                return_type,
+                default_body,
+                span: mstart.merge(mend),
+            });
+        }
+        if use_braces {
+            self.expect_token(TokenKind::RBrace, "`}`")?;
+        } else {
+            self.consume_end_block("trait")?;
+        }
+        let end = self.peek_span();
+        Some(Stmt {
+            kind: StmtKind::TraitDecl {
+                name,
+                type_params,
+                generic_bounds,
+                methods,
+            },
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_english_impl_block(&mut self, start: Span) -> Option<Stmt> {
+        self.advance(); // Implement
+        let _ = self.eat_ident_ci("trait");
+        self.parse_impl_body(start)
+    }
+
     fn parse_impl_block(&mut self, start: Span) -> Option<Stmt> {
         self.advance(); // impl
-        let target = self.expect_ident("type name")?;
-        self.expect_token(TokenKind::LBrace, "`{`")?;
+        self.parse_impl_body(start)
+    }
+
+    fn parse_impl_body(&mut self, start: Span) -> Option<Stmt> {
+        let first = self.expect_ident("trait or type name")?;
+        let (trait_name, target) = if self.eat(&TokenKind::KwFor) {
+            let tgt = self.expect_ident("target type name")?;
+            (Some(first), tgt)
+        } else {
+            (None, first)
+        };
+        let use_braces = self.eat(&TokenKind::LBrace);
+        if !use_braces {
+            let _ = self.eat_ident_ci("with") || self.eat(&TokenKind::Colon);
+        }
         let mut methods = Vec::new();
-        while !self.is_eof() && !matches!(self.peek(), TokenKind::RBrace) {
+        while !self.is_eof() {
+            self.skip_newlines();
+            if use_braces && matches!(self.peek(), TokenKind::RBrace) {
+                break;
+            }
+            if !use_braces && matches!(self.peek(), TokenKind::KwEnd) {
+                break;
+            }
             if let Some(Stmt {
                 kind: StmtKind::FnDecl(f),
                 ..
@@ -1632,9 +1816,17 @@ impl<'a> Parser<'a> {
                 self.synchronize_to_next_stmt();
             }
         }
-        self.expect_token(TokenKind::RBrace, "`}`")?;
+        if use_braces {
+            self.expect_token(TokenKind::RBrace, "`}`")?;
+        } else {
+            self.consume_end_block("impl")?;
+        }
         Some(Stmt {
-            kind: StmtKind::ImplBlock { target, methods },
+            kind: StmtKind::ImplBlock {
+                trait_name,
+                target,
+                methods,
+            },
             span: start.merge(self.peek_span()),
         })
     }
@@ -1859,11 +2051,24 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_type_params(&mut self) -> Vec<String> {
+    fn parse_type_params_with_bounds(&mut self) -> (Vec<String>, GenericBounds) {
         let mut params = Vec::new();
+        let mut bounds = Vec::new();
         if self.eat(&TokenKind::Lt) {
             while !self.is_eof() && !matches!(self.peek(), TokenKind::Gt) {
                 if let Some(p) = self.expect_ident("type parameter") {
+                    if self.eat(&TokenKind::Colon) {
+                        let mut pbounds = Vec::new();
+                        while let Some(b) = self.expect_ident("trait bound") {
+                            pbounds.push(b);
+                            if !self.eat(&TokenKind::Plus) {
+                                break;
+                            }
+                        }
+                        if !pbounds.is_empty() {
+                            bounds.push((p.clone(), pbounds));
+                        }
+                    }
                     params.push(p);
                 } else {
                     break;
@@ -1874,7 +2079,46 @@ impl<'a> Parser<'a> {
             }
             let _ = self.expect_token(TokenKind::Gt, "`>`");
         }
-        params
+        (params, bounds)
+    }
+
+    fn parse_where_bounds(&mut self, bounds: &mut GenericBounds) {
+        if !self.check_ident_ci("where") {
+            return;
+        }
+        let Some(next) = self.tokens.get(self.pos + 1) else {
+            return;
+        };
+        if !matches!(next.kind, TokenKind::Ident(_)) {
+            return;
+        }
+        self.advance(); // where
+        while let Some(tp) = self.expect_ident("type parameter in `where` clause") {
+            if !self.eat(&TokenKind::Colon) {
+                break;
+            }
+            let mut tbounds = Vec::new();
+            while let Some(b) = self.expect_ident("trait bound") {
+                tbounds.push(b);
+                if !self.eat(&TokenKind::Plus) {
+                    break;
+                }
+            }
+            if !tbounds.is_empty() {
+                if let Some((_, existing)) = bounds.iter_mut().find(|(p, _)| p == &tp) {
+                    for tb in tbounds {
+                        if !existing.contains(&tb) {
+                            existing.push(tb);
+                        }
+                    }
+                } else {
+                    bounds.push((tp, tbounds));
+                }
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
     }
 
     fn parse_param_list(&mut self) -> Option<Vec<Param>> {

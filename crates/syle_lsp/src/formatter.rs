@@ -26,6 +26,7 @@ fn needs_blank_line(prev: &Stmt, cur: &Stmt) -> bool {
             StmtKind::FnDecl(_)
                 | StmtKind::RecordDecl { .. }
                 | StmtKind::ChoiceDecl { .. }
+                | StmtKind::TraitDecl { .. }
                 | StmtKind::ImplBlock { .. }
                 | StmtKind::TestBlock { .. }
         )
@@ -210,6 +211,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, indent_unit: &str, out: &mut String) 
             name,
             type_params,
             fields,
+            ..
         } => {
             let tp = format_type_params(type_params);
             if fields.is_empty() {
@@ -234,6 +236,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, indent_unit: &str, out: &mut String) 
             name,
             type_params,
             variants,
+            ..
         } => {
             let tp = format_type_params(type_params);
             if variants.is_empty() {
@@ -253,8 +256,45 @@ fn format_stmt(stmt: &Stmt, indent: usize, indent_unit: &str, out: &mut String) 
                 out.push_str(&format!("{}End.\n", pad));
             }
         }
-        StmtKind::ImplBlock { target, methods } => {
-            out.push_str(&format!("{}impl {} {{\n", pad, target));
+        StmtKind::TraitDecl {
+            name,
+            type_params,
+            methods,
+            ..
+        } => {
+            let tp = format_type_params(type_params);
+            out.push_str(&format!("{}trait {}{} {{\n", pad, name, tp));
+            let m_pad = indent_unit.repeat(indent + 1);
+            for m in methods {
+                let mtp = format_type_params(&m.type_params);
+                let ps = format_params(&m.params);
+                let ret = m
+                    .return_type
+                    .as_ref()
+                    .map(|t| format!(" -> {}", format_type(t)))
+                    .unwrap_or_default();
+                if let Some(body) = &m.default_body {
+                    out.push_str(&format!("{}fn {}{}({}){} {{\n", m_pad, m.name, mtp, ps, ret));
+                    for s in body {
+                        format_stmt(s, indent + 2, indent_unit, out);
+                    }
+                    out.push_str(&format!("{}}}\n", m_pad));
+                } else {
+                    out.push_str(&format!("{}fn {}{}({}){}.\n", m_pad, m.name, mtp, ps, ret));
+                }
+            }
+            out.push_str(&format!("{}}}\n", pad));
+        }
+        StmtKind::ImplBlock {
+            trait_name,
+            target,
+            methods,
+        } => {
+            if let Some(tr) = trait_name {
+                out.push_str(&format!("{}impl {} for {} {{\n", pad, tr, target));
+            } else {
+                out.push_str(&format!("{}impl {} {{\n", pad, target));
+            }
             for (i, m) in methods.iter().enumerate() {
                 if i > 0 {
                     out.push('\n');

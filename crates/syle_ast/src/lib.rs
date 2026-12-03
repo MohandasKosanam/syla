@@ -46,6 +46,21 @@ pub struct ChoiceVariant {
     pub span: Span,
 }
 
+/// Optional per-type-parameter trait bounds: `(type_param, [TraitA, TraitB])`.
+pub type GenericBounds = Vec<(String, Vec<String>)>;
+
+/// Method signature or default implementation declared inside a `trait` / `Define trait` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitMethodSig {
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub generic_bounds: GenericBounds,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeExpr>,
+    pub default_body: Option<Vec<Stmt>>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeExpr {
     Named {
@@ -136,14 +151,23 @@ pub enum StmtKind {
     RecordDecl {
         name: String,
         type_params: Vec<String>,
+        generic_bounds: GenericBounds,
         fields: Vec<RecordField>,
     },
     ChoiceDecl {
         name: String,
         type_params: Vec<String>,
+        generic_bounds: GenericBounds,
         variants: Vec<ChoiceVariant>,
     },
+    TraitDecl {
+        name: String,
+        type_params: Vec<String>,
+        generic_bounds: GenericBounds,
+        methods: Vec<TraitMethodSig>,
+    },
     ImplBlock {
+        trait_name: Option<String>,
         target: String,
         methods: Vec<FnDecl>,
     },
@@ -192,6 +216,7 @@ pub enum StmtKind {
 pub struct FnDecl {
     pub name: String,
     pub type_params: Vec<String>,
+    pub generic_bounds: GenericBounds,
     pub params: Vec<Param>,
     pub return_type: Option<TypeExpr>,
     pub body: Vec<Stmt>,
