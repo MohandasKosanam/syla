@@ -1,0 +1,1683 @@
+//! Common Intermediate Representation (IR) unifying all Syle syntax styles.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use syle_ast::*;
+use syle_sema::CheckedProgram;
+use syle_types::{Capability, Type};
+
+pub type Reg = usize;
+pub type BlockId = usize;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrConst {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Char(char),
+    String(String),
+    Nothing,
+}
+
+impl fmt::Display for IrConst {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IrConst::Int(v) => write!(f, "{}", v),
+            IrConst::Float(v) => write!(f, "{:?}", v),
+            IrConst::Bool(v) => write!(f, "{}", v),
+            IrConst::Char(v) => write!(f, "{:?}", v),
+            IrConst::String(s) => write!(f, "{:?}", s),
+            IrConst::Nothing => f.write_str("nothing"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CastKind {
+    Int,
+    Float,
+    Bool,
+    String,
+    Char,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallTarget {
+    Named(String),
+    Dynamic(Reg),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrInstr {
+    LoadConst { dst: Reg, value: IrConst },
+    Copy { dst: Reg, src: Reg },
+    Move { dst: Reg, src: Reg },
+    Borrow { dst: Reg, src: Reg, mutable: bool },
+    Clone { dst: Reg, src: Reg },
+    BinOp { dst: Reg, op: BinaryOp, left: Reg, right: Reg },
+    UnaryOp { dst: Reg, op: UnaryOp, src: Reg },
+    Cast { dst: Reg, src: Reg, target: CastKind },
+    MakeList { dst: Reg, items: Vec<Reg> },
+    MakeMap { dst: Reg, pairs: Vec<(Reg, Reg)> },
+    MakeTuple { dst: Reg, items: Vec<Reg> },
+    MakeRecord { dst: Reg, name: String, fields: Vec<(String, Reg)> },
+    MakeVariant { dst: Reg, choice: String, variant: String, payload: Vec<Reg> },
+    MakeClosure { dst: Reg, fn_name: String, captures: Vec<Reg> },
+    GetField { dst: Reg, obj: Reg, field: String },
+    SetField { obj: Reg, field: String, value: Reg },
+    GetIndex { dst: Reg, obj: Reg, index: Reg },
+    SetIndex { obj: Reg, index: Reg, value: Reg },
+    IsVariant { dst: Reg, src: Reg, variant: String },
+    UnwrapVariantField { dst: Reg, src: Reg, index: usize },
+    UnwrapOrReturn { dst: Reg, src: Reg },
+    Call { dst: Reg, callee: CallTarget, args: Vec<Reg> },
+    CallMethod { dst: Reg, receiver: Reg, method: String, args: Vec<Reg> },
+    Spawn { dst: Reg, fn_name: String, captures: Vec<Reg> },
+    Await { dst: Reg, task: Reg },
+    Yield { src: Reg },
+    Assert { cond: Reg, message: Option<String> },
+    Drop { reg: Reg },
+    Nop,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Terminator {
+    Jump(BlockId),
+    Branch { cond: Reg, then_bb: BlockId, else_bb: BlockId },
+    Return(Option<Reg>),
+}
+
+#[derive(Debug, Clone)]
+pub struct BasicBlock {
+    pub id: BlockId,
+    pub instrs: Vec<IrInstr>,
+    pub terminator: Terminator,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrFunction {
+    pub name: String,
+    pub params: Vec<String>,
+    pub num_captures: usize,
+    pub num_regs: usize,
+    pub blocks: Vec<BasicBlock>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrTest {
+    pub name: String,
+    pub fn_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrExternFn {
+    pub name: String,
+    pub abi: String,
+    pub library: Option<String>,
+    pub params: Vec<String>,
+    pub ret: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrModule {
+    pub functions: Vec<IrFunction>,
+    pub main_fn: usize,
+    pub capabilities: HashSet<Capability>,
+    pub extern_fns: Vec<String>,
+    pub extern_sigs: Vec<IrExternFn>,
+    pub tests: Vec<IrTest>,
+}
+
+impl IrModule {
+    pub fn get_fn(&self, name: &str) -> Option<&IrFunction> {
+        self.functions.iter().find(|f| f.name == name)
+    }
+
+    pub fn pretty_print(&self) -> String {
+        let mut out = String::new();
+        let mut caps: Vec<&str> = self.capabilities.iter().map(|c| c.canonical_name()).collect();
+        caps.sort();
+        out.push_str(&format!("; capabilities: [{}]\n", caps.join(", ")));
+        for func in &self.functions {
+            out.push_str(&format!(
+                "fn {}({}) [regs={}]:\n",
+                func.name,
+                func.params.join(", "),
+                func.num_regs
+            ));
+            for bb in &func.blocks {
+                out.push_str(&format!("  bb{}:\n", bb.id));
+                for instr in &bb.instrs {
+                    out.push_str(&format!("    {:?}\n", instr));
+                }
+                out.push_str(&format!("    {:?}\n", bb.terminator));
+            }
+        }
+        out
+    }
+}
+
+/// Lowers a semantically checked Syle program into the normalized common IR.
+pub fn lower(checked: &CheckedProgram) -> IrModule {
+    let mut builder = ModuleBuilder {
+        checked,
+        functions: Vec::new(),
+        tests: Vec::new(),
+        lambda_counter: 0,
+    };
+
+    // Lower user-defined functions
+    for stmt in &checked.program.statements {
+        match &stmt.kind {
+            StmtKind::FnDecl(f) => {
+                let ir_fn = builder.lower_function(&f.name, &f.params, &[], &f.body);
+                builder.functions.push(ir_fn);
+            }
+            StmtKind::ImplBlock { target, methods } => {
+                for m in methods {
+                    let mangled = format!("{}::{}", target, m.name);
+                    let ir_fn = builder.lower_function(&mangled, &m.params, &[], &m.body);
+                    builder.functions.push(ir_fn);
+                }
+            }
+            StmtKind::TestBlock { name, body } => {
+                let fn_name = format!("__test_{}", builder.tests.len());
+                let ir_fn = builder.lower_function(&fn_name, &[], &[], body);
+                builder.functions.push(ir_fn);
+                builder.tests.push(IrTest {
+                    name: name.clone(),
+                    fn_name,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // Lower top-level executable statements into `__main`
+    let top_stmts: Vec<Stmt> = checked
+        .program
+        .statements
+        .iter()
+        .filter(|s| {
+            !matches!(
+                s.kind,
+                StmtKind::FnDecl(_)
+                    | StmtKind::ImplBlock { .. }
+                    | StmtKind::TestBlock { .. }
+                    | StmtKind::RecordDecl { .. }
+                    | StmtKind::ChoiceDecl { .. }
+                    | StmtKind::EditionDecl(_)
+                    | StmtKind::ModuleDecl(_)
+                    | StmtKind::UseModule { .. }
+                    | StmtKind::RequireCapability { .. }
+                    | StmtKind::UseExtension { .. }
+                    | StmtKind::GrammarRule { .. }
+                    | StmtKind::ExternFn { .. }
+            )
+        })
+        .cloned()
+        .collect();
+
+    let main_fn_ir = builder.lower_function("__main", &[], &[], &top_stmts);
+    let main_fn = builder.functions.len();
+    builder.functions.push(main_fn_ir);
+
+    let mut extern_sigs = Vec::new();
+    let mut extern_names: Vec<String> = checked.extern_functions.keys().cloned().collect();
+    extern_names.sort();
+    for name in &extern_names {
+        if let Some(sig) = checked.extern_functions.get(name) {
+            let (abi, library) = checked
+                .extern_libraries
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| ("C".to_string(), None));
+            let ffi_ty = |ty: &syle_types::Type| -> String {
+                match ty {
+                    syle_types::Type::Integer => "Integer".to_string(),
+                    syle_types::Type::Float => "Float".to_string(),
+                    syle_types::Type::Boolean => "Boolean".to_string(),
+                    syle_types::Type::String => "String".to_string(),
+                    syle_types::Type::Unit => "Unit".to_string(),
+                    other => other.to_string(),
+                }
+            };
+            extern_sigs.push(IrExternFn {
+                name: name.clone(),
+                abi,
+                library,
+                params: sig.params.iter().map(|(_, _, ty)| ffi_ty(ty)).collect(),
+                ret: ffi_ty(&sig.ret),
+            });
+        }
+    }
+
+    IrModule {
+        functions: builder.functions,
+        main_fn,
+        capabilities: checked.declared_capabilities.clone(),
+        extern_fns: extern_names,
+        extern_sigs,
+        tests: builder.tests,
+    }
+}
+
+struct ModuleBuilder<'a> {
+    checked: &'a CheckedProgram,
+    functions: Vec<IrFunction>,
+    tests: Vec<IrTest>,
+    lambda_counter: usize,
+}
+
+impl<'a> ModuleBuilder<'a> {
+    fn next_lambda_name(&mut self, prefix: &str) -> String {
+        let id = self.lambda_counter;
+        self.lambda_counter += 1;
+        format!("__{}_{}", prefix, id)
+    }
+
+    fn lower_function(
+        &mut self,
+        name: &str,
+        params: &[Param],
+        captures: &[String],
+        body: &[Stmt],
+    ) -> IrFunction {
+        let mut fb = FnBuilder {
+            mod_builder: self,
+            next_reg: 0,
+            blocks: vec![BasicBlock {
+                id: 0,
+                instrs: Vec::new(),
+                terminator: Terminator::Return(None),
+            }],
+            cur_bb: 0,
+            scopes: vec![HashMap::new()],
+            owned_regs_stack: vec![Vec::new()],
+            loop_stack: Vec::new(),
+        };
+
+        let mut all_param_names = Vec::new();
+        for cap in captures {
+            let r = fb.alloc_reg();
+            fb.bind_var(cap.clone(), r, false);
+            all_param_names.push(cap.clone());
+        }
+        for p in params {
+            let r = fb.alloc_reg();
+            fb.bind_var(p.name.clone(), r, false);
+            all_param_names.push(p.name.clone());
+        }
+
+        // Pre-bind builtins / top-level constants used as values
+        fb.bind_builtin_consts();
+
+        for stmt in body {
+            fb.lower_stmt(stmt);
+        }
+
+        // Ensure deterministic drop of top-level owned regs on natural fallthrough return
+        fb.emit_scope_drops();
+        if matches!(fb.blocks[fb.cur_bb].terminator, Terminator::Return(None)) && fb.blocks[fb.cur_bb].instrs.is_empty() && fb.cur_bb > 0 {
+            // Keep clean return(None)
+        }
+
+        IrFunction {
+            name: name.to_string(),
+            params: all_param_names,
+            num_captures: captures.len(),
+            num_regs: fb.next_reg,
+            blocks: fb.blocks,
+        }
+    }
+}
+
+struct LoopCtx {
+    break_bb: BlockId,
+    continue_bb: BlockId,
+}
+
+struct FnBuilder<'a, 'b> {
+    mod_builder: &'b mut ModuleBuilder<'a>,
+    next_reg: usize,
+    blocks: Vec<BasicBlock>,
+    cur_bb: BlockId,
+    scopes: Vec<HashMap<String, Reg>>,
+    owned_regs_stack: Vec<Vec<(Reg, bool)>>, // (reg, is_copy)
+    loop_stack: Vec<LoopCtx>,
+}
+
+impl<'a, 'b> FnBuilder<'a, 'b> {
+    fn alloc_reg(&mut self) -> Reg {
+        let r = self.next_reg;
+        self.next_reg += 1;
+        r
+    }
+
+    fn new_block(&mut self) -> BlockId {
+        let id = self.blocks.len();
+        self.blocks.push(BasicBlock {
+            id,
+            instrs: Vec::new(),
+            terminator: Terminator::Return(None),
+        });
+        id
+    }
+
+    fn emit(&mut self, instr: IrInstr) {
+        self.blocks[self.cur_bb].instrs.push(instr);
+    }
+
+    fn terminate(&mut self, term: Terminator) {
+        self.blocks[self.cur_bb].terminator = term;
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+        self.owned_regs_stack.push(Vec::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.emit_scope_drops();
+        self.scopes.pop();
+        self.owned_regs_stack.pop();
+    }
+
+    fn emit_scope_drops(&mut self) {
+        if let Some(regs) = self.owned_regs_stack.last().cloned() {
+            for (r, is_copy) in regs.into_iter().rev() {
+                if !is_copy {
+                    self.emit(IrInstr::Drop { reg: r });
+                }
+            }
+        }
+    }
+
+    fn bind_var(&mut self, name: String, reg: Reg, track_drop: bool) {
+        if let Some(top) = self.scopes.last_mut() {
+            top.insert(name, reg);
+        }
+        if track_drop
+            && let Some(drops) = self.owned_regs_stack.last_mut() {
+                drops.push((reg, false));
+            }
+    }
+
+    fn lookup_var(&self, name: &str) -> Option<Reg> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(&r) = scope.get(name) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    fn bind_builtin_consts(&mut self) {
+        let pi = self.alloc_reg();
+        self.emit(IrInstr::LoadConst {
+            dst: pi,
+            value: IrConst::Float(std::f64::consts::PI),
+        });
+        self.bind_var("math::PI".into(), pi, false);
+
+        let e = self.alloc_reg();
+        self.emit(IrInstr::LoadConst {
+            dst: e,
+            value: IrConst::Float(std::f64::consts::E),
+        });
+        self.bind_var("math::E".into(), e, false);
+
+        let none1 = self.alloc_reg();
+        self.emit(IrInstr::MakeVariant {
+            dst: none1,
+            choice: "Option".into(),
+            variant: "None".into(),
+            payload: vec![],
+        });
+        self.bind_var("None".into(), none1, false);
+        self.bind_var("Option::None".into(), none1, false);
+    }
+
+    fn expr_is_copy(&self, expr: &Expr) -> bool {
+        self.mod_builder
+            .checked
+            .expr_types
+            .get(&(expr.span.start, expr.span.end))
+            .is_some_and(|t| t.is_copy())
+    }
+
+    fn lower_stmt(&mut self, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::ConstDecl { name, value, .. }
+            | StmtKind::VarDecl { name, value, .. } => {
+                // Conventional reassignment to existing mutable variable
+                if self
+                    .mod_builder
+                    .checked
+                    .reassignments
+                    .contains(&(stmt.span.start, stmt.span.end))
+                {
+                    let val_reg = self.lower_expr(value);
+                    if let Some(existing_reg) = self.lookup_var(name) {
+                        self.emit(IrInstr::Copy {
+                            dst: existing_reg,
+                            src: val_reg,
+                        });
+                    }
+                    return;
+                }
+                let val_reg = self.lower_expr(value);
+                let dst = self.alloc_reg();
+                self.emit(IrInstr::Move {
+                    dst,
+                    src: val_reg,
+                });
+                let track = !self.expr_is_copy(value);
+                self.bind_var(name.clone(), dst, track);
+            }
+
+            StmtKind::Assign { target, op, value } => {
+                let rhs = self.lower_expr(value);
+                match target {
+                    AssignTarget::Ident(name, _) => {
+                        if let Some(reg) = self.lookup_var(name) {
+                            if let Some(bop) = op {
+                                let tmp = self.alloc_reg();
+                                self.emit(IrInstr::BinOp {
+                                    dst: tmp,
+                                    op: *bop,
+                                    left: reg,
+                                    right: rhs,
+                                });
+                                self.emit(IrInstr::Copy { dst: reg, src: tmp });
+                            } else {
+                                self.emit(IrInstr::Copy { dst: reg, src: rhs });
+                            }
+                        }
+                    }
+                    AssignTarget::Field { object, field, .. } => {
+                        let obj = self.lower_expr(object);
+                        if let Some(bop) = op {
+                            let cur = self.alloc_reg();
+                            self.emit(IrInstr::GetField {
+                                dst: cur,
+                                obj,
+                                field: field.clone(),
+                            });
+                            let tmp = self.alloc_reg();
+                            self.emit(IrInstr::BinOp {
+                                dst: tmp,
+                                op: *bop,
+                                left: cur,
+                                right: rhs,
+                            });
+                            self.emit(IrInstr::SetField {
+                                obj,
+                                field: field.clone(),
+                                value: tmp,
+                            });
+                        } else {
+                            self.emit(IrInstr::SetField {
+                                obj,
+                                field: field.clone(),
+                                value: rhs,
+                            });
+                        }
+                    }
+                    AssignTarget::Index { object, index, .. } => {
+                        let obj = self.lower_expr(object);
+                        let idx = self.lower_expr(index);
+                        if let Some(bop) = op {
+                            let cur = self.alloc_reg();
+                            self.emit(IrInstr::GetIndex {
+                                dst: cur,
+                                obj,
+                                index: idx,
+                            });
+                            let tmp = self.alloc_reg();
+                            self.emit(IrInstr::BinOp {
+                                dst: tmp,
+                                op: *bop,
+                                left: cur,
+                                right: rhs,
+                            });
+                            self.emit(IrInstr::SetIndex {
+                                obj,
+                                index: idx,
+                                value: tmp,
+                            });
+                        } else {
+                            self.emit(IrInstr::SetIndex {
+                                obj,
+                                index: idx,
+                                value: rhs,
+                            });
+                        }
+                    }
+                }
+            }
+
+            StmtKind::Yield(expr) => {
+                let src = self.lower_expr(expr);
+                self.emit(IrInstr::Yield { src });
+            }
+
+            StmtKind::Return(opt_expr) => {
+                let r = opt_expr.as_ref().map(|e| self.lower_expr(e));
+                self.terminate(Terminator::Return(r));
+                let dead_bb = self.new_block();
+                self.cur_bb = dead_bb;
+            }
+
+            StmtKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let cond_reg = self.lower_expr(cond);
+                let then_bb = self.new_block();
+                let else_bb = self.new_block();
+                let merge_bb = self.new_block();
+
+                self.terminate(Terminator::Branch {
+                    cond: cond_reg,
+                    then_bb,
+                    else_bb,
+                });
+
+                self.cur_bb = then_bb;
+                self.push_scope();
+                for s in then_branch {
+                    self.lower_stmt(s);
+                }
+                self.pop_scope();
+                self.terminate(Terminator::Jump(merge_bb));
+
+                self.cur_bb = else_bb;
+                if let Some(eb) = else_branch {
+                    self.push_scope();
+                    for s in eb {
+                        self.lower_stmt(s);
+                    }
+                    self.pop_scope();
+                }
+                self.terminate(Terminator::Jump(merge_bb));
+
+                self.cur_bb = merge_bb;
+            }
+
+            StmtKind::While { cond, body } => {
+                let head_bb = self.new_block();
+                let body_bb = self.new_block();
+                let exit_bb = self.new_block();
+
+                self.terminate(Terminator::Jump(head_bb));
+                self.cur_bb = head_bb;
+                let cond_reg = self.lower_expr(cond);
+                self.terminate(Terminator::Branch {
+                    cond: cond_reg,
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.loop_stack.push(LoopCtx {
+                    break_bb: exit_bb,
+                    continue_bb: head_bb,
+                });
+                self.cur_bb = body_bb;
+                self.push_scope();
+                for s in body {
+                    self.lower_stmt(s);
+                }
+                self.pop_scope();
+                self.terminate(Terminator::Jump(head_bb));
+                self.loop_stack.pop();
+
+                self.cur_bb = exit_bb;
+            }
+
+            StmtKind::Repeat { count, body } => {
+                let limit_reg = self.lower_expr(count);
+                let idx_reg = self.alloc_reg();
+                let zero = self.alloc_reg();
+                let one = self.alloc_reg();
+                self.emit(IrInstr::LoadConst {
+                    dst: zero,
+                    value: IrConst::Int(0),
+                });
+                self.emit(IrInstr::LoadConst {
+                    dst: one,
+                    value: IrConst::Int(1),
+                });
+                self.emit(IrInstr::Copy {
+                    dst: idx_reg,
+                    src: zero,
+                });
+
+                let head_bb = self.new_block();
+                let body_bb = self.new_block();
+                let step_bb = self.new_block();
+                let exit_bb = self.new_block();
+
+                self.terminate(Terminator::Jump(head_bb));
+                self.cur_bb = head_bb;
+                let cond = self.alloc_reg();
+                self.emit(IrInstr::BinOp {
+                    dst: cond,
+                    op: BinaryOp::Lt,
+                    left: idx_reg,
+                    right: limit_reg,
+                });
+                self.terminate(Terminator::Branch {
+                    cond,
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.loop_stack.push(LoopCtx {
+                    break_bb: exit_bb,
+                    continue_bb: step_bb,
+                });
+                self.cur_bb = body_bb;
+                self.push_scope();
+                for s in body {
+                    self.lower_stmt(s);
+                }
+                self.pop_scope();
+                self.terminate(Terminator::Jump(step_bb));
+
+                self.cur_bb = step_bb;
+                let next_idx = self.alloc_reg();
+                self.emit(IrInstr::BinOp {
+                    dst: next_idx,
+                    op: BinaryOp::Add,
+                    left: idx_reg,
+                    right: one,
+                });
+                self.emit(IrInstr::Copy {
+                    dst: idx_reg,
+                    src: next_idx,
+                });
+                self.terminate(Terminator::Jump(head_bb));
+                self.loop_stack.pop();
+
+                self.cur_bb = exit_bb;
+            }
+
+            StmtKind::ForRange {
+                var,
+                start,
+                end,
+                inclusive,
+                body,
+            } => {
+                let start_r = self.lower_expr(start);
+                let end_r = self.lower_expr(end);
+                let idx_reg = self.alloc_reg();
+                let one = self.alloc_reg();
+                self.emit(IrInstr::LoadConst {
+                    dst: one,
+                    value: IrConst::Int(1),
+                });
+                self.emit(IrInstr::Copy {
+                    dst: idx_reg,
+                    src: start_r,
+                });
+
+                let head_bb = self.new_block();
+                let body_bb = self.new_block();
+                let step_bb = self.new_block();
+                let exit_bb = self.new_block();
+
+                self.terminate(Terminator::Jump(head_bb));
+                self.cur_bb = head_bb;
+                let cond = self.alloc_reg();
+                let cmp_op = if *inclusive {
+                    BinaryOp::LtEq
+                } else {
+                    BinaryOp::Lt
+                };
+                self.emit(IrInstr::BinOp {
+                    dst: cond,
+                    op: cmp_op,
+                    left: idx_reg,
+                    right: end_r,
+                });
+                self.terminate(Terminator::Branch {
+                    cond,
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.loop_stack.push(LoopCtx {
+                    break_bb: exit_bb,
+                    continue_bb: step_bb,
+                });
+                self.cur_bb = body_bb;
+                self.push_scope();
+                let var_reg = self.alloc_reg();
+                self.emit(IrInstr::Copy {
+                    dst: var_reg,
+                    src: idx_reg,
+                });
+                self.bind_var(var.clone(), var_reg, false);
+                for s in body {
+                    self.lower_stmt(s);
+                }
+                self.pop_scope();
+                self.terminate(Terminator::Jump(step_bb));
+
+                self.cur_bb = step_bb;
+                let next_idx = self.alloc_reg();
+                self.emit(IrInstr::BinOp {
+                    dst: next_idx,
+                    op: BinaryOp::Add,
+                    left: idx_reg,
+                    right: one,
+                });
+                self.emit(IrInstr::Copy {
+                    dst: idx_reg,
+                    src: next_idx,
+                });
+                self.terminate(Terminator::Jump(head_bb));
+                self.loop_stack.pop();
+
+                self.cur_bb = exit_bb;
+            }
+
+            StmtKind::ForEach {
+                var,
+                iterable,
+                body,
+            } => {
+                let raw_iter_reg = self.lower_expr(iterable);
+                let is_set = self
+                    .mod_builder
+                    .checked
+                    .expr_types
+                    .get(&(iterable.span.start, iterable.span.end))
+                    .is_some_and(is_set_type);
+                let iter_reg = if is_set {
+                    let list_reg = self.alloc_reg();
+                    self.emit(IrInstr::CallMethod {
+                        dst: list_reg,
+                        receiver: raw_iter_reg,
+                        method: "to_list".into(),
+                        args: vec![],
+                    });
+                    list_reg
+                } else {
+                    raw_iter_reg
+                };
+                let len_reg = self.alloc_reg();
+                self.emit(IrInstr::Call {
+                    dst: len_reg,
+                    callee: CallTarget::Named("len".into()),
+                    args: vec![iter_reg],
+                });
+                let idx_reg = self.alloc_reg();
+                let zero = self.alloc_reg();
+                let one = self.alloc_reg();
+                self.emit(IrInstr::LoadConst {
+                    dst: zero,
+                    value: IrConst::Int(0),
+                });
+                self.emit(IrInstr::LoadConst {
+                    dst: one,
+                    value: IrConst::Int(1),
+                });
+                self.emit(IrInstr::Copy {
+                    dst: idx_reg,
+                    src: zero,
+                });
+
+                let head_bb = self.new_block();
+                let body_bb = self.new_block();
+                let step_bb = self.new_block();
+                let exit_bb = self.new_block();
+
+                self.terminate(Terminator::Jump(head_bb));
+                self.cur_bb = head_bb;
+                let cond = self.alloc_reg();
+                self.emit(IrInstr::BinOp {
+                    dst: cond,
+                    op: BinaryOp::Lt,
+                    left: idx_reg,
+                    right: len_reg,
+                });
+                self.terminate(Terminator::Branch {
+                    cond,
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.loop_stack.push(LoopCtx {
+                    break_bb: exit_bb,
+                    continue_bb: step_bb,
+                });
+                self.cur_bb = body_bb;
+                self.push_scope();
+                let elem_reg = self.alloc_reg();
+                self.emit(IrInstr::GetIndex {
+                    dst: elem_reg,
+                    obj: iter_reg,
+                    index: idx_reg,
+                });
+                self.bind_var(var.clone(), elem_reg, false);
+                for s in body {
+                    self.lower_stmt(s);
+                }
+                self.pop_scope();
+                self.terminate(Terminator::Jump(step_bb));
+
+                self.cur_bb = step_bb;
+                let next_idx = self.alloc_reg();
+                self.emit(IrInstr::BinOp {
+                    dst: next_idx,
+                    op: BinaryOp::Add,
+                    left: idx_reg,
+                    right: one,
+                });
+                self.emit(IrInstr::Copy {
+                    dst: idx_reg,
+                    src: next_idx,
+                });
+                self.terminate(Terminator::Jump(head_bb));
+                self.loop_stack.pop();
+
+                self.cur_bb = exit_bb;
+            }
+
+            StmtKind::Break => {
+                if let Some(ctx) = self.loop_stack.last() {
+                    let target = ctx.break_bb;
+                    self.terminate(Terminator::Jump(target));
+                    let dead_bb = self.new_block();
+                    self.cur_bb = dead_bb;
+                }
+            }
+
+            StmtKind::Continue => {
+                if let Some(ctx) = self.loop_stack.last() {
+                    let target = ctx.continue_bb;
+                    self.terminate(Terminator::Jump(target));
+                    let dead_bb = self.new_block();
+                    self.cur_bb = dead_bb;
+                }
+            }
+
+            StmtKind::Assert { cond, message, .. } => {
+                let r = self.lower_expr(cond);
+                self.emit(IrInstr::Assert {
+                    cond: r,
+                    message: message.clone(),
+                });
+            }
+
+            StmtKind::Expr(expr) => {
+                let _ = self.lower_expr(expr);
+            }
+
+            _ => {}
+        }
+    }
+
+    fn lower_expr(&mut self, expr: &Expr) -> Reg {
+        let dst = self.alloc_reg();
+        match &expr.kind {
+            ExprKind::Literal(lit) => {
+                let val = match lit {
+                    Literal::Int(v) => IrConst::Int(*v),
+                    Literal::Float(v) => IrConst::Float(*v),
+                    Literal::String(s) => IrConst::String(s.clone()),
+                    Literal::Char(c) => IrConst::Char(*c),
+                    Literal::Bool(b) => IrConst::Bool(*b),
+                    Literal::Nothing => IrConst::Nothing,
+                };
+                self.emit(IrInstr::LoadConst { dst, value: val });
+                dst
+            }
+            ExprKind::Ident(name) => {
+                if let Some(r) = self.lookup_var(name) {
+                    return r;
+                }
+                // Function reference used as value
+                self.emit(IrInstr::MakeClosure {
+                    dst,
+                    fn_name: name.clone(),
+                    captures: vec![],
+                });
+                dst
+            }
+            ExprKind::Path(segments) => {
+                let joined = segments.join("::");
+                if let Some(r) = self.lookup_var(&joined) {
+                    return r;
+                }
+                if segments.len() == 2 && self.mod_builder.checked.choices.contains_key(&segments[0]) {
+                    self.emit(IrInstr::MakeVariant {
+                        dst,
+                        choice: segments[0].clone(),
+                        variant: segments[1].clone(),
+                        payload: vec![],
+                    });
+                    return dst;
+                }
+                self.emit(IrInstr::MakeClosure {
+                    dst,
+                    fn_name: joined,
+                    captures: vec![],
+                });
+                dst
+            }
+            ExprKind::Binary {
+                op: BinaryOp::And,
+                left,
+                right,
+            } => {
+                let l = self.lower_expr(left);
+                let rhs_bb = self.new_block();
+                let false_bb = self.new_block();
+                let merge_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: l,
+                    then_bb: rhs_bb,
+                    else_bb: false_bb,
+                });
+
+                self.cur_bb = rhs_bb;
+                let r = self.lower_expr(right);
+                self.emit(IrInstr::Copy { dst, src: r });
+                self.terminate(Terminator::Jump(merge_bb));
+
+                self.cur_bb = false_bb;
+                self.emit(IrInstr::LoadConst {
+                    dst,
+                    value: IrConst::Bool(false),
+                });
+                self.terminate(Terminator::Jump(merge_bb));
+
+                self.cur_bb = merge_bb;
+                dst
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Or,
+                left,
+                right,
+            } => {
+                let l = self.lower_expr(left);
+                let true_bb = self.new_block();
+                let rhs_bb = self.new_block();
+                let merge_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: l,
+                    then_bb: true_bb,
+                    else_bb: rhs_bb,
+                });
+
+                self.cur_bb = true_bb;
+                self.emit(IrInstr::LoadConst {
+                    dst,
+                    value: IrConst::Bool(true),
+                });
+                self.terminate(Terminator::Jump(merge_bb));
+
+                self.cur_bb = rhs_bb;
+                let r = self.lower_expr(right);
+                self.emit(IrInstr::Copy { dst, src: r });
+                self.terminate(Terminator::Jump(merge_bb));
+
+                self.cur_bb = merge_bb;
+                dst
+            }
+            ExprKind::Binary { op, left, right } => {
+                let l = self.lower_expr(left);
+                let r = self.lower_expr(right);
+                self.emit(IrInstr::BinOp {
+                    dst,
+                    op: *op,
+                    left: l,
+                    right: r,
+                });
+                dst
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let s = self.lower_expr(inner);
+                self.emit(IrInstr::UnaryOp {
+                    dst,
+                    op: *op,
+                    src: s,
+                });
+                dst
+            }
+            ExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let c = self.lower_expr(cond);
+                let then_bb = self.new_block();
+                let else_bb = self.new_block();
+                let merge_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: c,
+                    then_bb,
+                    else_bb,
+                });
+
+                self.cur_bb = then_bb;
+                let tv = self.lower_expr(then_expr);
+                self.emit(IrInstr::Copy { dst, src: tv });
+                self.terminate(Terminator::Jump(merge_bb));
+
+                self.cur_bb = else_bb;
+                let ev = self.lower_expr(else_expr);
+                self.emit(IrInstr::Copy { dst, src: ev });
+                self.terminate(Terminator::Jump(merge_bb));
+
+                self.cur_bb = merge_bb;
+                dst
+            }
+            ExprKind::Call { callee, args } => {
+                let arg_regs: Vec<Reg> = args.iter().map(|a| self.lower_expr(a)).collect();
+                match &callee.kind {
+                    ExprKind::Ident(n) if self.lookup_var(n).is_none() => {
+                        if n == "Some" || n == "Ok" || n == "Err" {
+                            let choice = if n == "Some" { "Option" } else { "Result" };
+                            self.emit(IrInstr::MakeVariant {
+                                dst,
+                                choice: choice.into(),
+                                variant: n.clone(),
+                                payload: arg_regs,
+                            });
+                            return dst;
+                        }
+                        self.emit(IrInstr::Call {
+                            dst,
+                            callee: CallTarget::Named(n.clone()),
+                            args: arg_regs,
+                        });
+                    }
+                    ExprKind::Path(p) => {
+                        if p.len() == 2 && self.mod_builder.checked.choices.contains_key(&p[0]) {
+                            self.emit(IrInstr::MakeVariant {
+                                dst,
+                                choice: p[0].clone(),
+                                variant: p[1].clone(),
+                                payload: arg_regs,
+                            });
+                            return dst;
+                        }
+                        self.emit(IrInstr::Call {
+                            dst,
+                            callee: CallTarget::Named(p.join("::")),
+                            args: arg_regs,
+                        });
+                    }
+                    _ => {
+                        let c_reg = self.lower_expr(callee);
+                        self.emit(IrInstr::Call {
+                            dst,
+                            callee: CallTarget::Dynamic(c_reg),
+                            args: arg_regs,
+                        });
+                    }
+                }
+                dst
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                let rec = self.lower_expr(receiver);
+                let arg_regs: Vec<Reg> = args.iter().map(|a| self.lower_expr(a)).collect();
+                self.emit(IrInstr::CallMethod {
+                    dst,
+                    receiver: rec,
+                    method: method.clone(),
+                    args: arg_regs,
+                });
+                dst
+            }
+            ExprKind::FieldAccess { object, field } => {
+                let obj = self.lower_expr(object);
+                self.emit(IrInstr::GetField {
+                    dst,
+                    obj,
+                    field: field.clone(),
+                });
+                dst
+            }
+            ExprKind::Index { object, index } => {
+                let obj = self.lower_expr(object);
+                let idx = self.lower_expr(index);
+                self.emit(IrInstr::GetIndex {
+                    dst,
+                    obj,
+                    index: idx,
+                });
+                dst
+            }
+            ExprKind::List(items) => {
+                let regs: Vec<Reg> = items.iter().map(|i| self.lower_expr(i)).collect();
+                self.emit(IrInstr::MakeList { dst, items: regs });
+                dst
+            }
+            ExprKind::Map(pairs) => {
+                let regs: Vec<(Reg, Reg)> = pairs
+                    .iter()
+                    .map(|(k, v)| (self.lower_expr(k), self.lower_expr(v)))
+                    .collect();
+                self.emit(IrInstr::MakeMap { dst, pairs: regs });
+                dst
+            }
+            ExprKind::Tuple(items) => {
+                let regs: Vec<Reg> = items.iter().map(|i| self.lower_expr(i)).collect();
+                self.emit(IrInstr::MakeTuple { dst, items: regs });
+                dst
+            }
+            ExprKind::RecordLit { name, fields } => {
+                let regs: Vec<(String, Reg)> = fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), self.lower_expr(v)))
+                    .collect();
+                self.emit(IrInstr::MakeRecord {
+                    dst,
+                    name: name.clone(),
+                    fields: regs,
+                });
+                dst
+            }
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let s = self.lower_expr(start);
+                let mut e = self.lower_expr(end);
+                if *inclusive {
+                    let one = self.alloc_reg();
+                    let adjusted = self.alloc_reg();
+                    self.emit(IrInstr::LoadConst {
+                        dst: one,
+                        value: IrConst::Int(1),
+                    });
+                    self.emit(IrInstr::BinOp {
+                        dst: adjusted,
+                        op: BinaryOp::Add,
+                        left: e,
+                        right: one,
+                    });
+                    e = adjusted;
+                }
+                self.emit(IrInstr::Call {
+                    dst,
+                    callee: CallTarget::Named("range".into()),
+                    args: vec![s, e],
+                });
+                dst
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let param_names: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+                let captures = self.collect_captures_in_expr(body, &param_names);
+                let cap_regs: Vec<Reg> = captures
+                    .iter()
+                    .filter_map(|c| self.lookup_var(c))
+                    .collect();
+                let fn_name = self.mod_builder.next_lambda_name("lambda");
+                let body_stmts = vec![Stmt {
+                    kind: StmtKind::Return(Some((**body).clone())),
+                    span: body.span,
+                }];
+                let ir_fn = self
+                    .mod_builder
+                    .lower_function(&fn_name, params, &captures, &body_stmts);
+                self.mod_builder.functions.push(ir_fn);
+                self.emit(IrInstr::MakeClosure {
+                    dst,
+                    fn_name,
+                    captures: cap_regs,
+                });
+                dst
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let scr = self.lower_expr(scrutinee);
+                let merge_bb = self.new_block();
+
+                for arm in arms {
+                    let body_bb = self.new_block();
+                    let next_arm_bb = self.new_block();
+                    let cond = self.lower_pattern_cond(scr, &arm.pattern);
+                    self.terminate(Terminator::Branch {
+                        cond,
+                        then_bb: body_bb,
+                        else_bb: next_arm_bb,
+                    });
+
+                    self.cur_bb = body_bb;
+                    self.push_scope();
+                    self.bind_pattern_vars(scr, &arm.pattern);
+                    let arm_val = self.lower_expr(&arm.body);
+                    self.emit(IrInstr::Copy { dst, src: arm_val });
+                    self.pop_scope();
+                    self.terminate(Terminator::Jump(merge_bb));
+
+                    self.cur_bb = next_arm_bb;
+                }
+                self.terminate(Terminator::Jump(merge_bb));
+                self.cur_bb = merge_bb;
+                dst
+            }
+            ExprKind::Block { stmts, tail } => {
+                self.push_scope();
+                for s in stmts {
+                    self.lower_stmt(s);
+                }
+                if let Some(t) = tail {
+                    let tr = self.lower_expr(t);
+                    self.emit(IrInstr::Copy { dst, src: tr });
+                } else {
+                    self.emit(IrInstr::LoadConst {
+                        dst,
+                        value: IrConst::Nothing,
+                    });
+                }
+                self.pop_scope();
+                dst
+            }
+            ExprKind::Borrow {
+                expr: inner,
+                mutable,
+            } => {
+                let s = self.lower_expr(inner);
+                self.emit(IrInstr::Borrow {
+                    dst,
+                    src: s,
+                    mutable: *mutable,
+                });
+                dst
+            }
+            ExprKind::Move(inner) => {
+                let s = self.lower_expr(inner);
+                self.emit(IrInstr::Move { dst, src: s });
+                dst
+            }
+            ExprKind::Clone(inner) => {
+                let s = self.lower_expr(inner);
+                self.emit(IrInstr::Clone { dst, src: s });
+                dst
+            }
+            ExprKind::Try(inner) => {
+                let s = self.lower_expr(inner);
+                self.emit(IrInstr::UnwrapOrReturn { dst, src: s });
+                dst
+            }
+            ExprKind::Spawn(stmts) => {
+                let captures = self.collect_captures_in_stmts(stmts);
+                let cap_regs: Vec<Reg> = captures
+                    .iter()
+                    .filter_map(|c| self.lookup_var(c))
+                    .collect();
+                let fn_name = self.mod_builder.next_lambda_name("task");
+                let mut wrapped = stmts.clone();
+                if !matches!(wrapped.last().map(|s| &s.kind), Some(StmtKind::Return(_)))
+                    && let Some(last_expr) = wrapped.last().and_then(|s| match &s.kind {
+                        StmtKind::Expr(e) => Some(e.clone()),
+                        _ => None,
+                    }) {
+                        wrapped.pop();
+                        wrapped.push(Stmt {
+                            kind: StmtKind::Return(Some(last_expr)),
+                            span: expr.span,
+                        });
+                    }
+                let ir_fn = self
+                    .mod_builder
+                    .lower_function(&fn_name, &[], &captures, &wrapped);
+                self.mod_builder.functions.push(ir_fn);
+                self.emit(IrInstr::Spawn {
+                    dst,
+                    fn_name,
+                    captures: cap_regs,
+                });
+                dst
+            }
+            ExprKind::Await(inner) => {
+                let t = self.lower_expr(inner);
+                self.emit(IrInstr::Await { dst, task: t });
+                dst
+            }
+            ExprKind::Cast {
+                expr: inner,
+                target_type,
+            } => {
+                let s = self.lower_expr(inner);
+                let target = match target_type {
+                    TypeExpr::Named { name, .. } => match name.as_str() {
+                        "Integer" => CastKind::Int,
+                        "Float" => CastKind::Float,
+                        "Boolean" => CastKind::Bool,
+                        "String" => CastKind::String,
+                        "Character" => CastKind::Char,
+                        _ => CastKind::String,
+                    },
+                    _ => CastKind::String,
+                };
+                self.emit(IrInstr::Cast {
+                    dst,
+                    src: s,
+                    target,
+                });
+                dst
+            }
+        }
+    }
+
+    fn lower_pattern_cond(&mut self, scr: Reg, pat: &Pattern) -> Reg {
+        let cond = self.alloc_reg();
+        match pat {
+            Pattern::Wildcard(_) | Pattern::Ident(_, _) => {
+                self.emit(IrInstr::LoadConst {
+                    dst: cond,
+                    value: IrConst::Bool(true),
+                });
+            }
+            Pattern::Literal(lit, _) => {
+                let lit_r = self.alloc_reg();
+                let val = match lit {
+                    Literal::Int(v) => IrConst::Int(*v),
+                    Literal::Float(v) => IrConst::Float(*v),
+                    Literal::String(s) => IrConst::String(s.clone()),
+                    Literal::Char(c) => IrConst::Char(*c),
+                    Literal::Bool(b) => IrConst::Bool(*b),
+                    Literal::Nothing => IrConst::Nothing,
+                };
+                self.emit(IrInstr::LoadConst {
+                    dst: lit_r,
+                    value: val,
+                });
+                self.emit(IrInstr::BinOp {
+                    dst: cond,
+                    op: BinaryOp::Eq,
+                    left: scr,
+                    right: lit_r,
+                });
+            }
+            Pattern::Variant { path, .. } => {
+                let vname = path.last().cloned().unwrap_or_default();
+                self.emit(IrInstr::IsVariant {
+                    dst: cond,
+                    src: scr,
+                    variant: vname,
+                });
+            }
+        }
+        cond
+    }
+
+    fn bind_pattern_vars(&mut self, scr: Reg, pat: &Pattern) {
+        match pat {
+            Pattern::Ident(name, _) => {
+                self.bind_var(name.clone(), scr, false);
+            }
+            Pattern::Variant { bindings, .. } => {
+                for (i, b) in bindings.iter().enumerate() {
+                    let field_r = self.alloc_reg();
+                    self.emit(IrInstr::UnwrapVariantField {
+                        dst: field_r,
+                        src: scr,
+                        index: i,
+                    });
+                    self.bind_pattern_vars(field_r, b);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_captures_in_expr(&self, expr: &Expr, bound: &HashSet<String>) -> Vec<String> {
+        let mut found = Vec::new();
+        self.visit_expr_captures(expr, bound, &mut found);
+        found
+    }
+
+    fn collect_captures_in_stmts(&self, stmts: &[Stmt]) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut bound = HashSet::new();
+        self.visit_stmt_list_captures(stmts, &mut bound, &mut found);
+        found
+    }
+
+    fn visit_stmt_list_captures(&self, stmts: &[Stmt], bound: &mut HashSet<String>, out: &mut Vec<String>) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Expr(e) | StmtKind::Yield(e) | StmtKind::Return(Some(e)) | StmtKind::Assert { cond: e, .. } => {
+                    self.visit_expr_captures(e, bound, out);
+                }
+                StmtKind::VarDecl { name, value, .. } | StmtKind::ConstDecl { name, value, .. } => {
+                    self.visit_expr_captures(value, bound, out);
+                    bound.insert(name.clone());
+                }
+                StmtKind::Assign { target, value, .. } => {
+                    match target {
+                        AssignTarget::Ident(n, _) => {
+                            if !bound.contains(n) && self.lookup_var(n).is_some() && !out.contains(n) {
+                                out.push(n.clone());
+                            }
+                        }
+                        AssignTarget::Field { object, .. } => self.visit_expr_captures(object, bound, out),
+                        AssignTarget::Index { object, index, .. } => {
+                            self.visit_expr_captures(object, bound, out);
+                            self.visit_expr_captures(index, bound, out);
+                        }
+                    }
+                    self.visit_expr_captures(value, bound, out);
+                }
+                StmtKind::If { cond, then_branch, else_branch } => {
+                    self.visit_expr_captures(cond, bound, out);
+                    let mut tb = bound.clone();
+                    self.visit_stmt_list_captures(then_branch, &mut tb, out);
+                    if let Some(eb) = else_branch {
+                        let mut eb_bound = bound.clone();
+                        self.visit_stmt_list_captures(eb, &mut eb_bound, out);
+                    }
+                }
+                StmtKind::While { cond, body } => {
+                    self.visit_expr_captures(cond, bound, out);
+                    let mut bb = bound.clone();
+                    self.visit_stmt_list_captures(body, &mut bb, out);
+                }
+                StmtKind::Repeat { count, body } => {
+                    self.visit_expr_captures(count, bound, out);
+                    let mut bb = bound.clone();
+                    self.visit_stmt_list_captures(body, &mut bb, out);
+                }
+                StmtKind::ForEach { var, iterable, body } => {
+                    self.visit_expr_captures(iterable, bound, out);
+                    let mut bb = bound.clone();
+                    bb.insert(var.clone());
+                    self.visit_stmt_list_captures(body, &mut bb, out);
+                }
+                StmtKind::ForRange { var, start, end, body, .. } => {
+                    self.visit_expr_captures(start, bound, out);
+                    self.visit_expr_captures(end, bound, out);
+                    let mut bb = bound.clone();
+                    bb.insert(var.clone());
+                    self.visit_stmt_list_captures(body, &mut bb, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn visit_expr_captures(&self, expr: &Expr, bound: &HashSet<String>, out: &mut Vec<String>) {
+        match &expr.kind {
+            ExprKind::Ident(n) => {
+                if !bound.contains(n) && self.lookup_var(n).is_some() && !out.contains(n) {
+                    out.push(n.clone());
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.visit_expr_captures(left, bound, out);
+                self.visit_expr_captures(right, bound, out);
+            }
+            ExprKind::Unary { expr: e, .. }
+            | ExprKind::Borrow { expr: e, .. }
+            | ExprKind::Move(e)
+            | ExprKind::Clone(e)
+            | ExprKind::Try(e)
+            | ExprKind::Await(e)
+            | ExprKind::Cast { expr: e, .. } => self.visit_expr_captures(e, bound, out),
+            ExprKind::Call { callee, args } => {
+                self.visit_expr_captures(callee, bound, out);
+                for a in args {
+                    self.visit_expr_captures(a, bound, out);
+                }
+            }
+            ExprKind::MethodCall { receiver, args, .. } => {
+                self.visit_expr_captures(receiver, bound, out);
+                for a in args {
+                    self.visit_expr_captures(a, bound, out);
+                }
+            }
+            ExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.visit_expr_captures(cond, bound, out);
+                self.visit_expr_captures(then_expr, bound, out);
+                self.visit_expr_captures(else_expr, bound, out);
+            }
+            ExprKind::FieldAccess { object, .. } => {
+                self.visit_expr_captures(object, bound, out);
+            }
+            ExprKind::Index { object, index } => {
+                self.visit_expr_captures(object, bound, out);
+                self.visit_expr_captures(index, bound, out);
+            }
+            ExprKind::Range { start, end, .. } => {
+                self.visit_expr_captures(start, bound, out);
+                self.visit_expr_captures(end, bound, out);
+            }
+            ExprKind::List(xs) | ExprKind::Tuple(xs) => {
+                for x in xs {
+                    self.visit_expr_captures(x, bound, out);
+                }
+            }
+            ExprKind::Map(pairs) => {
+                for (k, v) in pairs {
+                    self.visit_expr_captures(k, bound, out);
+                    self.visit_expr_captures(v, bound, out);
+                }
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, v) in fields {
+                    self.visit_expr_captures(v, bound, out);
+                }
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let mut inner_bound = bound.clone();
+                for p in params {
+                    inner_bound.insert(p.name.clone());
+                }
+                self.visit_expr_captures(body, &inner_bound, out);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr_captures(scrutinee, bound, out);
+                for arm in arms {
+                    let mut arm_bound = bound.clone();
+                    collect_pattern_bound_names(&arm.pattern, &mut arm_bound);
+                    self.visit_expr_captures(&arm.body, &arm_bound, out);
+                }
+            }
+            ExprKind::Block { stmts, tail } => {
+                let mut block_bound = bound.clone();
+                self.visit_stmt_list_captures(stmts, &mut block_bound, out);
+                if let Some(t) = tail {
+                    self.visit_expr_captures(t, &block_bound, out);
+                }
+            }
+            ExprKind::Spawn(stmts) => {
+                let mut spawn_bound = bound.clone();
+                self.visit_stmt_list_captures(stmts, &mut spawn_bound, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_set_type(ty: &Type) -> bool {
+    match ty {
+        Type::Reference { inner, .. } => is_set_type(inner),
+        Type::Record { name, .. } => name == "Set",
+        _ => false,
+    }
+}
+
+fn collect_pattern_bound_names(pat: &Pattern, bound: &mut HashSet<String>) {
+    match pat {
+        Pattern::Ident(n, _) => {
+            bound.insert(n.clone());
+        }
+        Pattern::Variant { bindings, .. } => {
+            for b in bindings {
+                collect_pattern_bound_names(b, bound);
+            }
+        }
+        Pattern::Wildcard(_) | Pattern::Literal(_, _) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syle_diagnostics::SourceMap;
+    use syle_lexer::tokenize;
+    use syle_parser::parse;
+    use syle_sema::analyze;
+
+    fn compile_ir(src: &str) -> String {
+        let mut sm = SourceMap::new();
+        let fid = sm.add_file("t.syl", src);
+        let (toks, _) = tokenize(fid, src);
+        let parsed = parse(&toks);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = analyze(&parsed.program);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        lower(&checked).pretty_print()
+    }
+
+    #[test]
+    fn normalizes_english_conventional_hybrid_to_identical_ir() {
+        let english = "Let price be 500.\nLet quantity be 4.\nCalculate total as price multiplied by quantity.\nYield total.";
+        let conventional = "price = 500.\nquantity = 4.\ntotal = price * quantity.\nYield total.";
+        let hybrid = "Let price be 500.\nquantity = 4.\ntotal = price * quantity.\nYield total.";
+
+        let ir1 = compile_ir(english);
+        let ir2 = compile_ir(conventional);
+        let ir3 = compile_ir(hybrid);
+
+        assert_eq!(ir1, ir2);
+        assert_eq!(ir2, ir3);
+    }
+
+    #[test]
+    fn lowers_set_iteration_and_nested_combinator_captures() {
+        let src = "\
+Let offset be 5.
+let opt = Some(10).
+let res = opt.map(|x| x + offset).
+Let mutable s: Set<Integer> be Set::new().
+let _ = s.insert(1).
+For each item in s do:
+    Yield item.
+End.
+Yield res.unwrap().
+";
+        let ir = compile_ir(src);
+        assert!(ir.contains("to_list"));
+        assert!(ir.contains("captures") || ir.contains("MakeClosure"));
+    }
+}

@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: ""
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            archive: zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release --bin syle
+
+      - name: Package release archive & SHA-256 (Unix)
+        if: matrix.os != 'windows-latest'
+        shell: bash
+        run: |
+          mkdir -p dist/pkg
+          cp target/release/syle dist/pkg/syle
+          cp README.md LICENSE CHANGELOG.md dist/pkg/
+          tar -C dist/pkg -czf dist/syle-${{ github.ref_name }}-${{ matrix.target }}.tar.gz .
+          (cd dist && sha256sum syle-${{ github.ref_name }}-${{ matrix.target }}.tar.gz > syle-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256)
+
+      - name: Package release archive & SHA-256 (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/pkg | Out-Null
+          Copy-Item target/release/syle.exe dist/pkg/syle.exe
+          Copy-Item README.md, LICENSE, CHANGELOG.md dist/pkg/
+          $zipPath = "dist/syle-${{ github.ref_name }}-${{ matrix.target }}.zip"
+          Compress-Archive -Path dist/pkg/* -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          "$hash  syle-${{ github.ref_name }}-${{ matrix.target }}.zip" | Set-Content "$zipPath.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/syle-*
+
+  package-vscode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build VSIX bundle
+        run: node scripts/package-vscode.js dist/syle-language.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-extension
+          path: dist/syle-language.vsix*
+
+  publish-release:
+    needs: [build-release, package-vscode]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*

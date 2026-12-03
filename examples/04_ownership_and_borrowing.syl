@@ -1,0 +1,19 @@
+Edition 2026.
+
+// Ownership, Borrowing, and Cloning in Syle
+Let original be [10, 20, 30].
+
+// Shared borrows allow reading simultaneously
+let view1 = Borrow original.
+let view2 = Borrow original.
+Yield view1.
+Yield view2.
+
+// Cloning creates an independent owned copy
+Let copy_list be Clone original.
+Yield len(copy_list).
+
+// Mutable variable and exclusive mutable borrow
+Let mutable scores be [1, 2].
+scores.push(3).
+Yield scores.

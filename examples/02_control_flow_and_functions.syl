@@ -1,0 +1,30 @@
+Edition 2026.
+
+Define function factorial(n: Integer) returning Integer:
+    If n <= 1 then:
+        Return 1.
+    End.
+    Return n * factorial(n - 1).
+End.
+
+To sum_range given start: Integer, limit: Integer returning Integer:
+    Let mutable acc be 0.
+    For i from start to limit inclusive do:
+        Set acc to acc + i.
+    End.
+    Return acc.
+End.
+
+fn double(x: Integer) -> Integer {
+    return x * 2.
+}
+
+Yield factorial(6).
+Yield sum_range(1, 10).
+Yield 21 |> double.
+
+Let mutable count be 0.
+Repeat 3 times:
+    Set count to count + 1.
+End.
+Yield count.

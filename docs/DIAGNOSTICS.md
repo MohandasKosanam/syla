@@ -1,0 +1,148 @@
+# Syle Diagnostic Reference (`E0001`–`E0403`)
+
+Every error produced by the Syle compiler and toolchain has a stable diagnostic code, structured byte/line/column span, human-readable message, and machine-readable JSON representation (`--diagnostic-format json`).
+
+---
+
+## Lexical Errors (`E0001`–`E0011`)
+
+| Code | Title | Cause |
+| --- | --- | --- |
+| `E0001` | Unterminated block comment | `/*` opened without a closing `*/`. |
+| `E0002` | Invalid escape sequence | Unrecognized backslash escape in string literal. |
+| `E0003` | Unterminated string literal | Double-quoted string missing closing `"`. |
+| `E0004` | Invalid character escape | Invalid escape inside `'...'` char literal. |
+| `E0005` | Empty or invalid character literal | Single quotes contained 0 or >1 characters. |
+| `E0006` | Unterminated character literal | Missing closing `'`. |
+| `E0007` | Invalid hexadecimal / binary literal | `0x` or `0b` prefix with no valid digits. |
+| `E0008` | Integer literal overflow | Integer literal exceeds signed 64-bit bounds. |
+| `E0009` | Invalid float exponent | Scientific notation `e`/`E` without exponent digits. |
+| `E0010` | Invalid floating-point literal | Multi-dot number (`1.2.3`) or unparseable float. |
+| `E0011` | Unexpected character | Unrecognized source character outside strings/comments. |
+
+**Example (`E0010`):**
+```syl
+// Bad:
+Let bad be 12.5.0.
+
+// Good:
+Let good be 12.5.
+```
+
+---
+
+## Syntax, Module, Extension & Edition Errors (`E0101`–`E0160`)
+
+| Code | Title | Cause |
+| --- | --- | --- |
+| `E0101` | Missing statement terminator | Statement missing `.` or `;`. |
+| `E0102` | Invalid edition declaration | Malformed `Edition` year. |
+| `E0103` | Invalid grammar extension directive | Missing extension name or version string. |
+| `E0104` | Unexpected token / syntax error | Malformed declaration, block, or parameter list. |
+| `E0105` | Unrecognized or ambiguous English phrase | Free-form ungrammatical English rejected rather than guessed. |
+| `E0106` | Unclosed block | `End.` or `}` expected before EOF. |
+| `E0107` | Ambiguous precedence / nesting exceeded | Chained comparisons (`a < b < c`), chained ranges (`1..5..10`), or nesting depth > 64. |
+| `E0108` | Unexpected token in expression | Incomplete or invalid expression syntax. |
+| `E0120` | Module / dependency load error | I/O error reading imported `.syl` file or resolving package dependency. |
+| `E0121` | Module not found | `Use module ...` path does not resolve locally, in `[paths].module_paths`, or in `[dependencies]`. |
+| `E0150` | Invalid grammar extension syntax | Malformed `Extend grammar rule "..." => ...`. |
+| `E0151` | Unknown grammar extension | Unregistered `Use extension "..."` bundle. |
+| `E0152` | Ambiguous grammar extension | Rule collides with core keyword or duplicate rule. |
+| `E0160` | Edition mismatch | `.syl` `Edition` differs from `syle.toml` `[package].edition`. |
+
+**Examples (`E0105`, `E0107`, `E0160`):**
+```syl
+// Bad (E0105):
+Make the total bigger cleanly.
+
+// Good:
+Calculate total as total + 1.
+
+// Bad (E0107):
+Let ok be 1 < x < 10.
+
+// Good:
+Let ok be 1 < x and x < 10.
+```
+
+---
+
+## Semantic & Static Type Errors (`E0201`–`E0221`)
+
+| Code | Title | Cause |
+| --- | --- | --- |
+| `E0201` | Undefined variable / symbol path | Identifier or path has no visible declaration. |
+| `E0202` | Type mismatch / incompatible types | Mismatched operand, binding, return, or generic element type. |
+| `E0205` | Cannot reassign immutable variable | Attempt to assign to a `Let x` (non-`mutable`) binding. |
+| `E0206` | Cannot reassign constant | Attempt to assign to a `Constant` / `const` binding. |
+| `E0208` | Wrong number of arguments | Call arity mismatches function or method parameter count. |
+| `E0209` | Uncallable expression | Attempt to invoke a non-function value. |
+| `E0210` | Unknown type | Unrecognized type annotation or `impl` target type. |
+| `E0211` | Unknown field / method | Accessed nonexistent field, tuple index, or method. |
+| `E0212` | Cannot index into type | Indexing applied to a type other than `List`/`Map`/`String`. |
+| `E0213` | `Return` outside of function | `Return` used at module top level. |
+| `E0214` | Expression is not iterable | Non-collection passed to `For each`. |
+| `E0215` | Loop control outside loop | `Break` or `Continue` outside any loop body. |
+| `E0216` | Unknown choice variant | Referenced variant does not exist on the `Choice` type. |
+| `E0217` | Missing record field | Record literal omitted a declared field. |
+| `E0218` | Empty `match` expression | `Match` block contains zero arms. |
+| `E0219` | Invalid `?` propagation target | `?` used outside `Option`/`Result`-returning function or on non-`Option`/`Result`. |
+| `E0220` | Invalid `await` target | `Await` applied to non-`Task<T>` expression. |
+| `E0221` | Pattern arity mismatch | Variant pattern binding count does not match variant payload. |
+
+**Example (`E0205`):**
+```syl
+// Bad:
+Let count be 1.
+Set count to 2.
+
+// Good:
+Let mutable count be 1.
+Set count to 2.
+```
+
+---
+
+## Ownership, Borrow & Lifetime Errors (`E0301`–`E0306`)
+
+| Code | Title | Cause |
+| --- | --- | --- |
+| `E0301` | Use of moved value / field | Variable or record field read/moved after ownership transfer. |
+| `E0302` | Conflicting borrow | Mutable borrow/mutation while shared or exclusive borrow is active. |
+| `E0303` | Mutability required | Attempt to `Mutably borrow` or mutate an immutable binding. |
+| `E0304` | Move while borrowed | Attempt to move/consume or reassign a currently borrowed value. |
+| `E0305` | Move inside loop | Moving an outer non-Copy variable or field across loop iterations. |
+| `E0306` | Dangling reference escape | Returning a local reference or capturing a reference in `spawn`. |
+
+**Example (`E0301` & `E0305`):**
+```syl
+// Bad (E0301):
+Let items be [1, 2, 3].
+consume(items).
+Yield items.
+
+// Good:
+Let items be [1, 2, 3].
+consume(Clone items).
+Yield items.
+```
+
+---
+
+## Capability Security & Sandbox Errors (`E0401`–`E0403`)
+
+| Code | Title | Cause |
+| --- | --- | --- |
+| `E0401` | Missing required capability | Calling `fs::*`, `net::*`, `sys::*`, `py::*`, `time::*`, `Channel::new`, or `Extern "C"` without `Require capability ...` (or outside `syle.toml` `[capabilities].allow`). |
+| `E0402` | Unknown security capability | Unrecognized capability name in `Require capability ...` or `syle.toml`. |
+| `E0403` | Capability denied by sandbox / audit | Capability blocked by `syle.toml` `[capabilities].deny`, `--deny-capability`, or a transitive `[dependencies]` capability policy violation. |
+
+**Example (`E0401`):**
+```syl
+// Bad:
+Let txt be fs::read_file("data.txt").
+
+// Good:
+Require capability FileRead.
+Let txt be fs::read_file("data.txt").
+```

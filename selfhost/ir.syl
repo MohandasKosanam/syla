@@ -1,0 +1,771 @@
+Edition 2026.
+
+Use module ast.
+
+// Self-hosting Syle compiler: Normalized Register/CFG IR generator.
+
+Define record IrFnCtx with
+    name: String,
+    params: List<String>,
+    blocks: List<List<String>>,
+    cur_bb: Integer,
+    next_reg: Integer,
+    var_regs: Map<String, Integer>,
+    drop_regs: List<Integer>,
+    loop_break_bb: Integer,
+    loop_cont_bb: Integer
+End.
+
+fn ir_quote(s: String) -> String {
+    let chars = text::chars(s).
+    Let mutable out be "\"".
+    for c in chars {
+        if c == '\\' {
+            out = out + "\\\\".
+        } else if c == '"' {
+            out = out + "\\\"".
+        } else if c == '\n' {
+            out = out + "\\n".
+        } else if c == '\t' {
+            out = out + "\\t".
+        } else {
+            out = out + to_string(c).
+        }
+    }
+    return out + "\"".
+}
+
+fn ir_join_strs(xs: List<String>, sep: String) -> String {
+    Let mutable out be "".
+    Let mutable i be 0.
+    let n = len(xs).
+    while i < n {
+        if i > 0 {
+            out = out + sep.
+        }
+        out = out + xs[i].
+        i = i + 1.
+    }
+    return out.
+}
+
+fn ir_join_regs(xs: List<Integer>) -> String {
+    Let mutable parts: List<String> be [].
+    for x in xs {
+        parts.push(to_string(x)).
+    }
+    return ir_join_strs(parts, ", ").
+}
+
+fn ir_alloc_reg(&mut ctx: IrFnCtx) -> Integer {
+    let r = ctx.next_reg.
+    Set ctx.next_reg to r + 1.
+    return r.
+}
+
+fn ir_new_bb(&mut ctx: IrFnCtx) -> Integer {
+    let id = len(ctx.blocks).
+    let empty: List<String> = [].
+    ctx.blocks.push(empty).
+    return id.
+}
+
+fn ir_emit(&mut ctx: IrFnCtx, line: String) {
+    let bb = ctx.cur_bb.
+    ctx.blocks[bb].push("    " + line).
+}
+
+fn ir_expr_is_non_copy(&prog: AstProgram, eid: Integer) -> Boolean {
+    if eid < 0 {
+        return false.
+    }
+    let e = prog.exprs[eid].
+    return e.tag == "List" or e.tag == "RecordLit" or e.tag == "Clone" or e.tag == "Path"
+        or (e.tag == "Call" and e.text.contains("::")).
+}
+
+fn ir_lookup_var(&mut ctx: IrFnCtx, name: String) -> Integer {
+    match ctx.var_regs.get(name) {
+        Some(r) => return r,
+        None => return -1,
+    }.
+    return -1.
+}
+
+fn ir_lower_expr(&prog: AstProgram, &mut ctx: IrFnCtx, eid: Integer) -> Integer {
+    if eid < 0 {
+        let r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(r) + ", value: Nothing }").
+        return r.
+    }
+    let e = prog.exprs[eid].
+
+    if e.tag == "Int" {
+        let r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(r) + ", value: Int(" + e.text + ") }").
+        return r.
+    }
+
+    if e.tag == "Float" {
+        let r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(r) + ", value: Float(" + e.text + ") }").
+        return r.
+    }
+
+    if e.tag == "Bool" {
+        let r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(r) + ", value: Bool(" + e.text + ") }").
+        return r.
+    }
+
+    if e.tag == "String" {
+        let r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(r) + ", value: String(" + ir_quote(Clone e.text) + ") }").
+        return r.
+    }
+
+    if e.tag == "Nothing" {
+        let r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(r) + ", value: Nothing }").
+        return r.
+    }
+
+    if e.tag == "Ident" {
+        if e.text == "None" {
+            let r = ir_alloc_reg(ctx).
+            ir_emit(ctx, "MakeVariant { dst: " + to_string(r) + ", choice: \"Option\", variant: \"None\", payload: [] }").
+            return r.
+        }
+        let existing = ir_lookup_var(ctx, Clone e.text).
+        if existing >= 0 {
+            return existing.
+        }
+        let r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(r) + ", value: Nothing }").
+        return r.
+    }
+
+    if e.tag == "Path" {
+        let r = ir_alloc_reg(ctx).
+        let parts = text::split(Clone e.text, "::").
+        let ch = if len(parts) >= 2 then Clone parts[0] else "Choice".
+        let var_n = if len(parts) >= 2 then Clone parts[1] else Clone e.text.
+        ir_emit(ctx, "MakeVariant { dst: " + to_string(r) + ", choice: " + ir_quote(ch) + ", variant: " + ir_quote(var_n) + ", payload: [] }").
+        return r.
+    }
+
+    if e.tag == "UnaryOp" {
+        let src = ir_lower_expr(prog, ctx, e.lhs).
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "UnaryOp { dst: " + to_string(dst) + ", op: " + e.op + ", src: " + to_string(src) + " }").
+        return dst.
+    }
+
+    if e.tag == "BinOp" {
+        let l = ir_lower_expr(prog, ctx, e.lhs).
+        let r = ir_lower_expr(prog, ctx, e.rhs).
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "BinOp { dst: " + to_string(dst) + ", op: " + e.op + ", left: " + to_string(l) + ", right: " + to_string(r) + " }").
+        return dst.
+    }
+
+    if e.tag == "Borrow" {
+        let src = ir_lower_expr(prog, ctx, e.lhs).
+        let dst = ir_alloc_reg(ctx).
+        let mut_str = if e.mutable_flag then "true" else "false".
+        ir_emit(ctx, "Borrow { dst: " + to_string(dst) + ", src: " + to_string(src) + ", mutable: " + mut_str + " }").
+        return dst.
+    }
+
+    if e.tag == "Clone" {
+        let src = ir_lower_expr(prog, ctx, e.lhs).
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "Clone { dst: " + to_string(dst) + ", src: " + to_string(src) + " }").
+        return dst.
+    }
+
+    if e.tag == "Try" {
+        let src = ir_lower_expr(prog, ctx, e.lhs).
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "UnwrapOrReturn { dst: " + to_string(dst) + ", src: " + to_string(src) + " }").
+        return dst.
+    }
+
+    if e.tag == "Cast" {
+        let src = ir_lower_expr(prog, ctx, e.lhs).
+        let dst = ir_alloc_reg(ctx).
+        Let mutable kind be "Int".
+        let low = e.text.lower().
+        if low == "float" {
+            kind = "Float".
+        } else if low == "boolean" or low == "bool" {
+            kind = "Bool".
+        } else if low == "string" or low == "text" {
+            kind = "String".
+        } else if low == "character" or low == "char" {
+            kind = "Char".
+        }
+        ir_emit(ctx, "Cast { dst: " + to_string(dst) + ", src: " + to_string(src) + ", target: " + kind + " }").
+        return dst.
+    }
+
+    if e.tag == "List" {
+        Let mutable item_regs: List<Integer> be [].
+        for item_id in e.args {
+            item_regs.push(ir_lower_expr(prog, ctx, item_id)).
+        }
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "MakeList { dst: " + to_string(dst) + ", items: [" + ir_join_regs(item_regs) + "] }").
+        return dst.
+    }
+
+    if e.tag == "Map" {
+        Let mutable pair_strs: List<String> be [].
+        Let mutable i be 0.
+        while i + 1 < len(e.args) {
+            let kr = ir_lower_expr(prog, ctx, e.args[i]).
+            let vr = ir_lower_expr(prog, ctx, e.args[i + 1]).
+            pair_strs.push("(" + to_string(kr) + ", " + to_string(vr) + ")").
+            i = i + 2.
+        }
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "MakeMap { dst: " + to_string(dst) + ", pairs: [" + ir_join_strs(pair_strs, ", ") + "] }").
+        return dst.
+    }
+
+    if e.tag == "Index" {
+        let obj = ir_lower_expr(prog, ctx, e.lhs).
+        let idx = ir_lower_expr(prog, ctx, e.rhs).
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "GetIndex { dst: " + to_string(dst) + ", obj: " + to_string(obj) + ", index: " + to_string(idx) + " }").
+        return dst.
+    }
+
+    if e.tag == "RecordLit" {
+        Let mutable field_pairs: List<String> be [].
+        Let mutable i be 0.
+        let nf = len(e.fields).
+        while i < nf {
+            let vr = ir_lower_expr(prog, ctx, e.args[i]).
+            field_pairs.push("(" + ir_quote(e.fields[i]) + ", " + to_string(vr) + ")").
+            i = i + 1.
+        }
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "MakeRecord { dst: " + to_string(dst) + ", name: " + ir_quote(Clone e.text) + ", fields: [" + ir_join_strs(field_pairs, ", ") + "] }").
+        return dst.
+    }
+
+    if e.tag == "FieldAccess" {
+        let obj = ir_lower_expr(prog, ctx, e.lhs).
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "GetField { dst: " + to_string(dst) + ", obj: " + to_string(obj) + ", field: " + ir_quote(Clone e.text) + " }").
+        return dst.
+    }
+
+    if e.tag == "MethodCall" {
+        let recv = ir_lower_expr(prog, ctx, e.lhs).
+        Let mutable arg_regs: List<Integer> be [].
+        for aid in e.args {
+            arg_regs.push(ir_lower_expr(prog, ctx, aid)).
+        }
+        let dst = ir_alloc_reg(ctx).
+        ir_emit(ctx, "CallMethod { dst: " + to_string(dst) + ", receiver: " + to_string(recv) + ", method: " + ir_quote(Clone e.text) + ", args: [" + ir_join_regs(arg_regs) + "] }").
+        return dst.
+    }
+
+    if e.tag == "Call" {
+        Let mutable arg_regs: List<Integer> be [].
+        for aid in e.args {
+            arg_regs.push(ir_lower_expr(prog, ctx, aid)).
+        }
+        let dst = ir_alloc_reg(ctx).
+        if e.text == "Ok" or e.text == "Err" {
+            ir_emit(ctx, "MakeVariant { dst: " + to_string(dst) + ", choice: \"Result\", variant: " + ir_quote(Clone e.text) + ", payload: [" + ir_join_regs(Clone arg_regs) + "] }").
+            return dst.
+        }
+        if e.text == "Some" {
+            ir_emit(ctx, "MakeVariant { dst: " + to_string(dst) + ", choice: \"Option\", variant: \"Some\", payload: [" + ir_join_regs(Clone arg_regs) + "] }").
+            return dst.
+        }
+        if e.text.contains("::") {
+            let parts = text::split(Clone e.text, "::").
+            if len(parts) >= 2 {
+                let ch = Clone parts[0].
+                let vr = Clone parts[1].
+                Let mutable is_known_choice be false.
+                for cdef in prog.choices {
+                    if cdef.name == ch {
+                        is_known_choice = true.
+                    }
+                }
+                if is_known_choice {
+                    ir_emit(ctx, "MakeVariant { dst: " + to_string(dst) + ", choice: " + ir_quote(ch) + ", variant: " + ir_quote(vr) + ", payload: [" + ir_join_regs(Clone arg_regs) + "] }").
+                    return dst.
+                }
+            }
+        }
+        ir_emit(ctx, "Call { dst: " + to_string(dst) + ", callee: Named(" + ir_quote(Clone e.text) + "), args: [" + ir_join_regs(Clone arg_regs) + "] }").
+        return dst.
+    }
+
+    if e.tag == "IfExpr" {
+        let cond = ir_lower_expr(prog, ctx, e.lhs).
+        let dst = ir_alloc_reg(ctx).
+        let then_bb = ir_new_bb(ctx).
+        let else_bb = ir_new_bb(ctx).
+        let join_bb = ir_new_bb(ctx).
+        ir_emit(ctx, "Branch { cond: " + to_string(cond) + ", then_bb: " + to_string(then_bb) + ", else_bb: " + to_string(else_bb) + " }").
+
+        Set ctx.cur_bb to then_bb.
+        let tval = ir_lower_expr(prog, ctx, e.args[0]).
+        ir_emit(ctx, "Copy { dst: " + to_string(dst) + ", src: " + to_string(tval) + " }").
+        ir_emit(ctx, "Jump(" + to_string(join_bb) + ")").
+
+        Set ctx.cur_bb to else_bb.
+        let eval_v = ir_lower_expr(prog, ctx, e.args[1]).
+        ir_emit(ctx, "Copy { dst: " + to_string(dst) + ", src: " + to_string(eval_v) + " }").
+        ir_emit(ctx, "Jump(" + to_string(join_bb) + ")").
+
+        Set ctx.cur_bb to join_bb.
+        return dst.
+    }
+
+    if e.tag == "MatchExpr" {
+        let scr = ir_lower_expr(prog, ctx, e.lhs).
+        let dst = ir_alloc_reg(ctx).
+        let join_bb = ir_new_bb(ctx).
+        Let mutable i be 0.
+        let n_arms = len(e.fields).
+        while i < n_arms {
+            let pat_raw = e.fields[i].
+            let parts = text::split(pat_raw, ":").
+            let var_name = parts[0].
+            let bind_name = if len(parts) > 1 then parts[1] else "".
+            let chk = ir_alloc_reg(ctx).
+            let arm_bb = ir_new_bb(ctx).
+            let next_bb = ir_new_bb(ctx).
+            ir_emit(ctx, "IsVariant { dst: " + to_string(chk) + ", src: " + to_string(scr) + ", variant: " + ir_quote(var_name) + " }").
+            ir_emit(ctx, "Branch { cond: " + to_string(chk) + ", then_bb: " + to_string(arm_bb) + ", else_bb: " + to_string(next_bb) + " }").
+
+            Set ctx.cur_bb to arm_bb.
+            if bind_name != "" {
+                let b_reg = ir_alloc_reg(ctx).
+                ir_emit(ctx, "UnwrapVariantField { dst: " + to_string(b_reg) + ", src: " + to_string(scr) + ", index: 0 }").
+                ctx.var_regs.insert(bind_name, b_reg).
+            }
+            let arm_res = ir_lower_expr(prog, ctx, e.args[i]).
+            ir_emit(ctx, "Copy { dst: " + to_string(dst) + ", src: " + to_string(arm_res) + " }").
+            ir_emit(ctx, "Jump(" + to_string(join_bb) + ")").
+
+            Set ctx.cur_bb to next_bb.
+            i = i + 1.
+        }
+        ir_emit(ctx, "Jump(" + to_string(join_bb) + ")").
+        Set ctx.cur_bb to join_bb.
+        return dst.
+    }
+
+    let fallback = ir_alloc_reg(ctx).
+    ir_emit(ctx, "LoadConst { dst: " + to_string(fallback) + ", value: Nothing }").
+    return fallback.
+}
+
+fn ir_block_has_term(&mut ctx: IrFnCtx, bb: Integer) -> Boolean {
+    let lines = ctx.blocks[bb].
+    if len(lines) == 0 {
+        return false.
+    }
+    let last = lines[len(lines) - 1].trim().
+    return last.starts_with("Return(") or last.starts_with("Jump(") or last.starts_with("Branch ").
+}
+
+fn ir_lower_stmt_list(&prog: AstProgram, &mut ctx: IrFnCtx, sids: List<Integer>) {
+    for sid in sids {
+        ir_lower_stmt(prog, ctx, sid).
+    }
+}
+
+fn ir_lower_stmt(&prog: AstProgram, &mut ctx: IrFnCtx, sid: Integer) {
+    if sid < 0 {
+        return.
+    }
+    let s = prog.stmts[sid].
+
+    if s.tag == "Let" {
+        let val_r = ir_lower_expr(prog, ctx, s.expr1).
+        let var_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "Move { dst: " + to_string(var_r) + ", src: " + to_string(val_r) + " }").
+        ctx.var_regs.insert(Clone s.name, var_r).
+        if ir_expr_is_non_copy(prog, s.expr1) {
+            ctx.drop_regs.push(var_r).
+        }
+        return.
+    }
+
+    if s.tag == "Assign" {
+        let val_r = ir_lower_expr(prog, ctx, s.expr1).
+        let existing = ir_lookup_var(ctx, Clone s.name).
+        if existing >= 0 {
+            ir_emit(ctx, "Copy { dst: " + to_string(existing) + ", src: " + to_string(val_r) + " }").
+        } else {
+            ctx.var_regs.insert(Clone s.name, val_r).
+        }
+        return.
+    }
+
+    if s.tag == "SetField" {
+        let obj = ir_lower_expr(prog, ctx, s.expr1).
+        let val_r = ir_lower_expr(prog, ctx, s.expr2).
+        ir_emit(ctx, "SetField { obj: " + to_string(obj) + ", field: " + ir_quote(Clone s.name) + ", value: " + to_string(val_r) + " }").
+        return.
+    }
+
+    if s.tag == "SetIndex" {
+        let idx_node = prog.exprs[s.expr1].
+        let obj = ir_lower_expr(prog, ctx, idx_node.lhs).
+        let idx = ir_lower_expr(prog, ctx, idx_node.rhs).
+        let val_r = ir_lower_expr(prog, ctx, s.expr2).
+        ir_emit(ctx, "SetIndex { obj: " + to_string(obj) + ", index: " + to_string(idx) + ", value: " + to_string(val_r) + " }").
+        return.
+    }
+
+    if s.tag == "Assert" {
+        let cond = ir_lower_expr(prog, ctx, s.expr1).
+        ir_emit(ctx, "Assert { cond: " + to_string(cond) + ", msg: \"Assertion failed\" }").
+        return.
+    }
+
+    if s.tag == "Break" {
+        if ctx.loop_break_bb >= 0 {
+            ir_emit(ctx, "Jump(" + to_string(ctx.loop_break_bb) + ")").
+        }
+        return.
+    }
+
+    if s.tag == "Continue" {
+        if ctx.loop_cont_bb >= 0 {
+            ir_emit(ctx, "Jump(" + to_string(ctx.loop_cont_bb) + ")").
+        }
+        return.
+    }
+
+    if s.tag == "Block" {
+        ir_lower_stmt_list(prog, ctx, Clone s.body).
+        return.
+    }
+
+    if s.tag == "While" {
+        let hdr_bb = ir_new_bb(ctx).
+        let body_bb = ir_new_bb(ctx).
+        let exit_bb = ir_new_bb(ctx).
+        let prev_brk = ctx.loop_break_bb.
+        let prev_cnt = ctx.loop_cont_bb.
+        Set ctx.loop_break_bb to exit_bb.
+        Set ctx.loop_cont_bb to hdr_bb.
+        ir_emit(ctx, "Jump(" + to_string(hdr_bb) + ")").
+
+        Set ctx.cur_bb to hdr_bb.
+        let cond = ir_lower_expr(prog, ctx, s.expr1).
+        ir_emit(ctx, "Branch { cond: " + to_string(cond) + ", then_bb: " + to_string(body_bb) + ", else_bb: " + to_string(exit_bb) + " }").
+
+        Set ctx.cur_bb to body_bb.
+        ir_lower_stmt_list(prog, ctx, Clone s.body).
+        if not ir_block_has_term(ctx, ctx.cur_bb) {
+            ir_emit(ctx, "Jump(" + to_string(hdr_bb) + ")").
+        }
+
+        Set ctx.loop_break_bb to prev_brk.
+        Set ctx.loop_cont_bb to prev_cnt.
+        Set ctx.cur_bb to exit_bb.
+        return.
+    }
+
+    if s.tag == "ForEach" {
+        let iter_r = ir_lower_expr(prog, ctx, s.expr1).
+        let len_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "Call { dst: " + to_string(len_r) + ", callee: Named(\"len\"), args: [" + to_string(iter_r) + "] }").
+        let zero_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(zero_r) + ", value: Int(0) }").
+        let one_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(one_r) + ", value: Int(1) }").
+        let idx_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "Copy { dst: " + to_string(idx_r) + ", src: " + to_string(zero_r) + " }").
+
+        let hdr_bb = ir_new_bb(ctx).
+        let body_bb = ir_new_bb(ctx).
+        let step_bb = ir_new_bb(ctx).
+        let exit_bb = ir_new_bb(ctx).
+        let prev_brk = ctx.loop_break_bb.
+        let prev_cnt = ctx.loop_cont_bb.
+        Set ctx.loop_break_bb to exit_bb.
+        Set ctx.loop_cont_bb to step_bb.
+        ir_emit(ctx, "Jump(" + to_string(hdr_bb) + ")").
+
+        Set ctx.cur_bb to hdr_bb.
+        let cmp_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "BinOp { dst: " + to_string(cmp_r) + ", op: Lt, left: " + to_string(idx_r) + ", right: " + to_string(len_r) + " }").
+        ir_emit(ctx, "Branch { cond: " + to_string(cmp_r) + ", then_bb: " + to_string(body_bb) + ", else_bb: " + to_string(exit_bb) + " }").
+
+        Set ctx.cur_bb to body_bb.
+        let elem_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "GetIndex { dst: " + to_string(elem_r) + ", obj: " + to_string(iter_r) + ", index: " + to_string(idx_r) + " }").
+        ctx.var_regs.insert(Clone s.name, elem_r).
+        ir_lower_stmt_list(prog, ctx, Clone s.body).
+        if not ir_block_has_term(ctx, ctx.cur_bb) {
+            ir_emit(ctx, "Jump(" + to_string(step_bb) + ")").
+        }
+
+        Set ctx.cur_bb to step_bb.
+        let nxt_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "BinOp { dst: " + to_string(nxt_r) + ", op: Add, left: " + to_string(idx_r) + ", right: " + to_string(one_r) + " }").
+        ir_emit(ctx, "Copy { dst: " + to_string(idx_r) + ", src: " + to_string(nxt_r) + " }").
+        ir_emit(ctx, "Jump(" + to_string(hdr_bb) + ")").
+
+        Set ctx.loop_break_bb to prev_brk.
+        Set ctx.loop_cont_bb to prev_cnt.
+        Set ctx.cur_bb to exit_bb.
+        return.
+    }
+
+    if s.tag == "MatchStmt" {
+        let scr = ir_lower_expr(prog, ctx, s.expr1).
+        let join_bb = ir_new_bb(ctx).
+        Let mutable i be 0.
+        let n_arms = len(s.fields).
+        while i < n_arms {
+            let pat_raw = s.fields[i].
+            let parts = text::split(pat_raw, ":").
+            let var_name = parts[0].
+            let bind_name = if len(parts) > 1 then parts[1] else "".
+            let chk = ir_alloc_reg(ctx).
+            let arm_bb = ir_new_bb(ctx).
+            let next_bb = ir_new_bb(ctx).
+            ir_emit(ctx, "IsVariant { dst: " + to_string(chk) + ", src: " + to_string(scr) + ", variant: " + ir_quote(var_name) + " }").
+            ir_emit(ctx, "Branch { cond: " + to_string(chk) + ", then_bb: " + to_string(arm_bb) + ", else_bb: " + to_string(next_bb) + " }").
+
+            Set ctx.cur_bb to arm_bb.
+            if bind_name != "" and bind_name != "_" {
+                let b_reg = ir_alloc_reg(ctx).
+                ir_emit(ctx, "UnwrapVariantField { dst: " + to_string(b_reg) + ", src: " + to_string(scr) + ", index: 0 }").
+                ctx.var_regs.insert(bind_name, b_reg).
+            }
+            ir_lower_stmt(prog, ctx, s.body[i]).
+            if not ir_block_has_term(ctx, ctx.cur_bb) {
+                ir_emit(ctx, "Jump(" + to_string(join_bb) + ")").
+            }
+            Set ctx.cur_bb to next_bb.
+            i = i + 1.
+        }
+        if not ir_block_has_term(ctx, ctx.cur_bb) {
+            ir_emit(ctx, "Jump(" + to_string(join_bb) + ")").
+        }
+        Set ctx.cur_bb to join_bb.
+        return.
+    }
+
+    if s.tag == "Yield" {
+        let vr = ir_lower_expr(prog, ctx, s.expr1).
+        ir_emit(ctx, "Yield { src: " + to_string(vr) + " }").
+        return.
+    }
+
+    if s.tag == "Return" {
+        if s.expr1 >= 0 {
+            let vr = ir_lower_expr(prog, ctx, s.expr1).
+            ir_emit(ctx, "Return(Some(" + to_string(vr) + "))").
+        } else {
+            ir_emit(ctx, "Return(None)").
+        }
+        return.
+    }
+
+    if s.tag == "Expr" {
+        let _r = ir_lower_expr(prog, ctx, s.expr1).
+        return.
+    }
+
+    if s.tag == "If" {
+        let cond = ir_lower_expr(prog, ctx, s.expr1).
+        let then_bb = ir_new_bb(ctx).
+        let else_bb = ir_new_bb(ctx).
+        let merge_bb = ir_new_bb(ctx).
+        ir_emit(ctx, "Branch { cond: " + to_string(cond) + ", then_bb: " + to_string(then_bb) + ", else_bb: " + to_string(else_bb) + " }").
+
+        Set ctx.cur_bb to then_bb.
+        ir_lower_stmt_list(prog, ctx, Clone s.body).
+        if not ir_block_has_term(ctx, ctx.cur_bb) {
+            ir_emit(ctx, "Jump(" + to_string(merge_bb) + ")").
+        }
+
+        Set ctx.cur_bb to else_bb.
+        ir_lower_stmt_list(prog, ctx, Clone s.else_body).
+        if not ir_block_has_term(ctx, ctx.cur_bb) {
+            ir_emit(ctx, "Jump(" + to_string(merge_bb) + ")").
+        }
+
+        Set ctx.cur_bb to merge_bb.
+        return.
+    }
+
+    if s.tag == "ForRange" {
+        let start_r = ir_lower_expr(prog, ctx, s.expr1).
+        let end_r = ir_lower_expr(prog, ctx, s.expr2).
+        let one_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(one_r) + ", value: Int(1) }").
+        let loop_var = ir_alloc_reg(ctx).
+        ir_emit(ctx, "Copy { dst: " + to_string(loop_var) + ", src: " + to_string(start_r) + " }").
+        ctx.var_regs.insert(Clone s.name, loop_var).
+
+        let hdr_bb = ir_new_bb(ctx).
+        let body_bb = ir_new_bb(ctx).
+        let step_bb = ir_new_bb(ctx).
+        let exit_bb = ir_new_bb(ctx).
+        ir_emit(ctx, "Jump(" + to_string(hdr_bb) + ")").
+
+        Set ctx.cur_bb to hdr_bb.
+        let cmp_r = ir_alloc_reg(ctx).
+        let cmp_op = if s.mutable_flag then "LtEq" else "Lt".
+        ir_emit(ctx, "BinOp { dst: " + to_string(cmp_r) + ", op: " + cmp_op + ", left: " + to_string(loop_var) + ", right: " + to_string(end_r) + " }").
+        ir_emit(ctx, "Branch { cond: " + to_string(cmp_r) + ", then_bb: " + to_string(body_bb) + ", else_bb: " + to_string(exit_bb) + " }").
+
+        Set ctx.cur_bb to body_bb.
+        ir_lower_stmt_list(prog, ctx, Clone s.body).
+        if not ir_block_has_term(ctx, ctx.cur_bb) {
+            ir_emit(ctx, "Jump(" + to_string(step_bb) + ")").
+        }
+
+        Set ctx.cur_bb to step_bb.
+        let nxt_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "BinOp { dst: " + to_string(nxt_r) + ", op: Add, left: " + to_string(loop_var) + ", right: " + to_string(one_r) + " }").
+        ir_emit(ctx, "Copy { dst: " + to_string(loop_var) + ", src: " + to_string(nxt_r) + " }").
+        ir_emit(ctx, "Jump(" + to_string(hdr_bb) + ")").
+
+        Set ctx.cur_bb to exit_bb.
+        return.
+    }
+
+    if s.tag == "Repeat" {
+        let limit_r = ir_lower_expr(prog, ctx, s.expr1).
+        let zero_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(zero_r) + ", value: Int(0) }").
+        let one_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "LoadConst { dst: " + to_string(one_r) + ", value: Int(1) }").
+        let idx_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "Copy { dst: " + to_string(idx_r) + ", src: " + to_string(zero_r) + " }").
+
+        let hdr_bb = ir_new_bb(ctx).
+        let body_bb = ir_new_bb(ctx).
+        let step_bb = ir_new_bb(ctx).
+        let exit_bb = ir_new_bb(ctx).
+        ir_emit(ctx, "Jump(" + to_string(hdr_bb) + ")").
+
+        Set ctx.cur_bb to hdr_bb.
+        let cmp_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "BinOp { dst: " + to_string(cmp_r) + ", op: Lt, left: " + to_string(idx_r) + ", right: " + to_string(limit_r) + " }").
+        ir_emit(ctx, "Branch { cond: " + to_string(cmp_r) + ", then_bb: " + to_string(body_bb) + ", else_bb: " + to_string(exit_bb) + " }").
+
+        Set ctx.cur_bb to body_bb.
+        ir_lower_stmt_list(prog, ctx, Clone s.body).
+        if not ir_block_has_term(ctx, ctx.cur_bb) {
+            ir_emit(ctx, "Jump(" + to_string(step_bb) + ")").
+        }
+
+        Set ctx.cur_bb to step_bb.
+        let nxt_r = ir_alloc_reg(ctx).
+        ir_emit(ctx, "BinOp { dst: " + to_string(nxt_r) + ", op: Add, left: " + to_string(idx_r) + ", right: " + to_string(one_r) + " }").
+        ir_emit(ctx, "Copy { dst: " + to_string(idx_r) + ", src: " + to_string(nxt_r) + " }").
+        ir_emit(ctx, "Jump(" + to_string(hdr_bb) + ")").
+
+        Set ctx.cur_bb to exit_bb.
+        return.
+    }
+}
+
+fn ir_render_fn(&prog: AstProgram, fname: String, params: List<String>, body: List<Integer>, emit_drops: Boolean) -> String {
+    let empty_bb: List<String> = [].
+    let init_blocks: List<List<String>> = [empty_bb].
+    let empty_map: Map<String, Integer> = {}.
+    let empty_drops: List<Integer> = [].
+    let n_params = len(params).
+    Let mutable ctx be IrFnCtx {
+        name: fname,
+        params: params,
+        blocks: init_blocks,
+        cur_bb: 0,
+        next_reg: n_params,
+        var_regs: empty_map,
+        drop_regs: empty_drops,
+        loop_break_bb: -1,
+        loop_cont_bb: -1,
+    }.
+
+    Let mutable pi_i be 0.
+    while pi_i < len(ctx.params) {
+        ctx.var_regs.insert(ctx.params[pi_i], pi_i).
+        pi_i = pi_i + 1.
+    }
+
+    // Prelude constants matching Rust `syle_ir` function initialization
+    let r_pi = ir_alloc_reg(Mutably borrow ctx).
+    ir_emit(Mutably borrow ctx, "LoadConst { dst: " + to_string(r_pi) + ", value: Float(3.141592653589793) }").
+    let r_e = ir_alloc_reg(Mutably borrow ctx).
+    ir_emit(Mutably borrow ctx, "LoadConst { dst: " + to_string(r_e) + ", value: Float(2.718281828459045) }").
+    let r_none = ir_alloc_reg(Mutably borrow ctx).
+    ir_emit(Mutably borrow ctx, "MakeVariant { dst: " + to_string(r_none) + ", choice: \"Option\", variant: \"None\", payload: [] }").
+
+    ir_lower_stmt_list(prog, Mutably borrow ctx, body).
+
+    if not ir_block_has_term(Mutably borrow ctx, ctx.cur_bb) {
+        if emit_drops {
+            Let mutable di be len(ctx.drop_regs).
+            while di > 0 {
+                di = di - 1.
+                ir_emit(Mutably borrow ctx, "Drop { reg: " + to_string(ctx.drop_regs[di]) + " }").
+            }
+        }
+        ir_emit(Mutably borrow ctx, "Return(None)").
+    }
+
+    Let mutable out be "fn " + ctx.name + "(" + ir_join_strs(ctx.params, ", ") + ") [regs=" + to_string(ctx.next_reg) + "]:\n".
+    Let mutable bi be 0.
+    while bi < len(ctx.blocks) {
+        out = out + "  bb" + to_string(bi) + ":\n".
+        for line in ctx.blocks[bi] {
+            out = out + line + "\n".
+        }
+        bi = bi + 1.
+    }
+    return out.
+}
+
+fn emit_ir(&prog: AstProgram) -> String {
+    Let mutable caps: List<String> be ["Console"].
+    for c in prog.capabilities {
+        if c != "Console" {
+            caps.push(c).
+        }
+    }
+    let sorted_caps = caps.sort().
+    Let mutable out be "; capabilities: [" + ir_join_strs(sorted_caps, ", ") + "]\n".
+
+    // Emit function & impl declarations first
+    Let mutable top_exec: List<Integer> be [].
+    for sid in prog.top_stmts {
+        let s = prog.stmts[sid].
+        if s.tag == "FnDecl" {
+            out = out + ir_render_fn(prog, Clone s.name, Clone s.params, Clone s.body, false).
+        } else if s.tag == "ImplBlock" {
+            for mid in s.body {
+                let ms = prog.stmts[mid].
+                out = out + ir_render_fn(prog, Clone s.name + "::" + Clone ms.name, Clone ms.params, Clone ms.body, false).
+            }
+        } else if s.tag != "Edition" and s.tag != "RequireCap" and s.tag != "RecordDecl" and s.tag != "ChoiceDecl" and s.tag != "UseModule" and s.tag != "ModuleDecl" {
+            top_exec.push(sid).
+        }
+    }
+
+    // Emit __main
+    let main_params: List<String> = [].
+    out = out + ir_render_fn(prog, "__main", main_params, top_exec, true).
+    return out.trim().
+}

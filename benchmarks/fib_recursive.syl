@@ -1,0 +1,11 @@
+Edition 2026.
+
+Define function fib(n: Integer) returning Integer:
+    If n <= 1 then:
+        Return n.
+    End.
+    Return fib(n - 1) + fib(n - 2).
+End.
+
+Let result be fib(24).
+Yield result.

@@ -1,0 +1,47 @@
+Edition 2026.
+
+Define record Rectangle with
+    width: Float,
+    height: Float
+End.
+
+impl Rectangle {
+    fn area(self) -> Float {
+        return self.width * self.height.
+    }
+}
+
+Define choice Shape with
+    Circle(Float),
+    Box(Rectangle)
+End.
+
+fn describe_shape(s: Shape) -> Float {
+    return match s {
+        Shape::Circle(r) => 3.14159 * r * r,
+        Shape::Box(rect) => rect.area(),
+    }.
+}
+
+Let r be Rectangle { width: 4.0, height: 5.0 }.
+Let c be Shape::Circle(2.0).
+Let b be Shape::Box(r).
+
+Yield describe_shape(c).
+Yield describe_shape(b).
+
+// Result & Option error handling with `?`
+fn safe_divide(a: Integer, b: Integer) -> Result<Integer, String> {
+    if b == 0 {
+        return Err("division by zero").
+    }
+    return Ok(a / b).
+}
+
+fn compute_ratio(x: Integer, y: Integer) -> Result<Integer, String> {
+    let q = safe_divide(x, y)?.
+    return Ok(q + 10).
+}
+
+Yield compute_ratio(100, 5).unwrap_or(-1).
+Yield compute_ratio(100, 0).unwrap_or(-1).

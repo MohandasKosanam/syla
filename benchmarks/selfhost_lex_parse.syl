@@ -1,0 +1,30 @@
+Edition 2026.
+Use module std::text.
+
+Define function lex_and_ir_score(source: &String) returning Integer:
+    Let lines be text::lines(source).
+    Let mutable total_tokens be 0.
+    Let mutable total_instrs be 0.
+    For each line in lines do:
+        Let clean be text::trim(line).
+        If text::len(clean) > 0 then:
+            Let parts be text::split(clean, " ").
+            Set total_tokens to total_tokens + parts.len().
+            If text::starts_with(clean, "Let ") or text::starts_with(clean, "Calculate ") then:
+                Set total_instrs to total_instrs + 2.
+            Else:
+                Set total_instrs to total_instrs + 1.
+            End.
+        End.
+    End.
+    Return total_tokens * 10 + total_instrs.
+End.
+
+Let sample be "Edition 2026.\nLet x be 20.\nCalculate y as x * 2 + 2.\nYield y.\nLet msg be \"hello\".\nYield msg.".
+Let mutable checksum be 0.
+Let mutable round be 0.
+While round < 50 do:
+    Set checksum to checksum + lex_and_ir_score(Borrow sample).
+    Set round to round + 1.
+End.
+Yield checksum.

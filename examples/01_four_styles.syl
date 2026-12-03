@@ -1,0 +1,25 @@
+Edition 2026.
+
+// 1. Controlled English style
+Let price be 500.
+Let quantity be 4.
+Calculate total_english as price multiplied by quantity.
+Yield total_english.
+
+// 2. Conventional programming style
+conv_price = 500.
+conv_qty = 4.
+total_conv = conv_price * conv_qty.
+Yield total_conv.
+
+// 3. Mathematical expression style
+a = 10.
+b = 20.
+c = (a + b) * 2.
+Yield c.
+
+// 4. Hybrid style + conditional expression
+Let base be 70.
+bonus = 40.
+final_score = base + bonus.
+Yield if final_score > 100 then final_score else 0.

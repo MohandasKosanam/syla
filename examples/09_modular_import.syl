@@ -1,0 +1,4 @@
+Edition 2026.
+Use module math_helpers.
+
+Yield square_int(12).

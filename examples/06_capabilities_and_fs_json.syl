@@ -1,0 +1,13 @@
+Edition 2026.
+
+Require capability FileRead, FileWrite.
+
+let payload = {"language": "Syle", "edition": "2026", "deterministic": "true"}.
+let encoded = json::stringify(payload).
+Yield encoded.
+
+let parsed = json::parse("{\"score\": 95, \"status\": \"pass\"}").
+Match parsed:
+    case Ok(obj) => Yield obj["score"]
+    case Err(e) => Yield e
+End.

@@ -1,0 +1,1347 @@
+Edition 2026.
+
+Use module token.
+Use module ast.
+
+// Self-hosting Syle compiler: Recursive-descent & precedence-climbing parser.
+
+Define record ParseState with
+    tokens: List<Tok>,
+    pos: Integer,
+    prog: AstProgram,
+    stop_then: Boolean,
+    stop_else: Boolean,
+    stop_to: Boolean,
+    stop_inc: Boolean,
+    stop_times: Boolean,
+    stop_do: Boolean
+End.
+
+fn p_tok(&mut st: ParseState) -> Tok {
+    let n = len(st.tokens).
+    if st.pos >= n {
+        return st.tokens[n - 1].
+    }
+    return st.tokens[st.pos].
+}
+
+fn p_tok_at(&mut st: ParseState, offset: Integer) -> Tok {
+    let n = len(st.tokens).
+    let idx = st.pos + offset.
+    if idx >= n {
+        return st.tokens[n - 1].
+    }
+    return st.tokens[idx].
+}
+
+fn p_kind(&mut st: ParseState) -> String {
+    let t = p_tok(st).
+    return t.kind.
+}
+
+fn p_lower(&mut st: ParseState) -> String {
+    let t = p_tok(st).
+    return t.lexeme.lower().
+}
+
+fn p_is_eof(&mut st: ParseState) -> Boolean {
+    return p_kind(st) == "Eof".
+}
+
+fn p_adv(&mut st: ParseState) -> Tok {
+    let t = p_tok(st).
+    if t.kind != "Eof" {
+        Set st.pos to st.pos + 1.
+    }
+    return t.
+}
+
+fn p_check_word(&mut st: ParseState, w: String) -> Boolean {
+    let t = p_tok(st).
+    if t.kind != "Ident" and t.kind != "Kw" {
+        return false.
+    }
+    return t.lexeme.lower() == w.
+}
+
+fn p_check_word_at(&mut st: ParseState, offset: Integer, w: String) -> Boolean {
+    let t = p_tok_at(st, offset).
+    if t.kind != "Ident" and t.kind != "Kw" {
+        return false.
+    }
+    return t.lexeme.lower() == w.
+}
+
+fn p_eat_word(&mut st: ParseState, w: String) -> Boolean {
+    if p_check_word(st, w) {
+        let _d = p_adv(st).
+        return true.
+    }
+    return false.
+}
+
+fn p_eat_kind(&mut st: ParseState, k: String) -> Boolean {
+    if p_kind(st) == k {
+        let _d = p_adv(st).
+        return true.
+    }
+    return false.
+}
+
+fn p_err(&mut st: ParseState, code: String, msg: String) {
+    let t = p_tok(st).
+    st.prog.errors.push("error[" + code + "]: " + msg + " at line " + to_string(t.line)).
+}
+
+fn p_add_expr(&mut st: ParseState, e: AstExpr) -> Integer {
+    let idx = len(st.prog.exprs).
+    st.prog.exprs.push(e).
+    return idx.
+}
+
+fn p_add_stmt(&mut st: ParseState, s: AstStmt) -> Integer {
+    let idx = len(st.prog.stmts).
+    st.prog.stmts.push(s).
+    return idx.
+}
+
+fn p_consume_term(&mut st: ParseState) {
+    if p_kind(st) == "Dot" or p_kind(st) == "Semi" {
+        let _d = p_adv(st).
+        return.
+    }
+    p_err(st, "E0101", "Expected `.` or `;` terminator").
+}
+
+fn p_skip_type(&mut st: ParseState) {
+    while p_kind(st) == "Amp" or p_check_word(st, "mut") or p_check_word(st, "mutable") {
+        let _d = p_adv(st).
+    }
+    if p_kind(st) == "LParen" {
+        let _d = p_adv(st).
+        while not p_is_eof(st) and p_kind(st) != "RParen" {
+            let _t = p_adv(st).
+        }
+        let _r = p_eat_kind(st, "RParen").
+        return.
+    }
+    let _name = p_adv(st).
+    if p_eat_kind(st, "Lt") {
+        Let mutable depth be 1.
+        while not p_is_eof(st) and depth > 0 {
+            let k = p_kind(st).
+            let _t = p_adv(st).
+            if k == "Lt" {
+                depth = depth + 1.
+            } else if k == "Gt" {
+                depth = depth - 1.
+            }
+        }
+    }
+}
+
+fn p_parse_param_list(&mut st: ParseState) -> List<String> {
+    Let mutable ps: List<String> be [].
+    if not p_eat_kind(st, "LParen") {
+        p_err(st, "E0104", "Expected `(` for parameter list").
+        let empty_p: List<String> = [].
+        return empty_p.
+    }
+    while not p_is_eof(st) and p_kind(st) != "RParen" {
+        if p_eat_word(st, "borrow") or p_eat_word(st, "give") or p_eat_kind(st, "Amp") {
+            let _m = p_eat_word(st, "mut") or p_eat_word(st, "mutable").
+        }
+        let ptok = p_adv(st).
+        ps.push(ptok.lexeme).
+        if p_eat_kind(st, "Colon") {
+            p_skip_type(st).
+        }
+        if not p_eat_kind(st, "Comma") {
+            break.
+        }
+    }
+    if not p_eat_kind(st, "RParen") {
+        p_err(st, "E0104", "Expected `)`").
+    }
+    return ps.
+}
+
+fn p_parse_block_braces(&mut st: ParseState) -> List<Integer> {
+    Let mutable body: List<Integer> be [].
+    if not p_eat_kind(st, "LBrace") {
+        p_err(st, "E0104", "Expected `{`").
+        let empty_b: List<Integer> = [].
+        return empty_b.
+    }
+    while not p_is_eof(st) and p_kind(st) != "RBrace" {
+        let before = st.pos.
+        let sid = p_parse_stmt(st).
+        if sid >= 0 {
+            body.push(sid).
+        }
+        if st.pos == before {
+            let _d = p_adv(st).
+        }
+    }
+    if not p_eat_kind(st, "RBrace") {
+        p_err(st, "E0104", "Expected `}`").
+    }
+    return body.
+}
+
+fn p_parse_block_end(&mut st: ParseState, stop_on_else: Boolean) -> List<Integer> {
+    Let mutable body: List<Integer> be [].
+    while not p_is_eof(st) and not p_check_word(st, "end") {
+        if stop_on_else and p_check_word(st, "else") {
+            break.
+        }
+        let before = st.pos.
+        let sid = p_parse_stmt(st).
+        if sid >= 0 {
+            body.push(sid).
+        }
+        if st.pos == before {
+            let _d = p_adv(st).
+        }
+    }
+    return body.
+}
+
+fn p_parse_expr(&mut st: ParseState) -> Integer {
+    return p_parse_pipeline(st).
+}
+
+fn p_parse_expr_no_stops(&mut st: ParseState) -> Integer {
+    let s1 = st.stop_then.
+    let s2 = st.stop_else.
+    let s3 = st.stop_to.
+    let s4 = st.stop_inc.
+    let s5 = st.stop_times.
+    let s6 = st.stop_do.
+    Set st.stop_then to false.
+    Set st.stop_else to false.
+    Set st.stop_to to false.
+    Set st.stop_inc to false.
+    Set st.stop_times to false.
+    Set st.stop_do to false.
+    let res = p_parse_expr(st).
+    Set st.stop_then to s1.
+    Set st.stop_else to s2.
+    Set st.stop_to to s3.
+    Set st.stop_inc to s4.
+    Set st.stop_times to s5.
+    Set st.stop_do to s6.
+    return res.
+}
+
+fn p_parse_pipeline(&mut st: ParseState) -> Integer {
+    Let mutable lhs be p_parse_or(st).
+    while p_eat_kind(st, "PipeGt") {
+        let rhs = p_parse_or(st).
+        let rhs_node = st.prog.exprs[rhs].
+        Let mutable node be ast_empty_expr("Call").
+        Set node.text to rhs_node.text.
+        Set node.args to [lhs].
+        lhs = p_add_expr(st, node).
+    }
+    return lhs.
+}
+
+fn p_parse_or(&mut st: ParseState) -> Integer {
+    Let mutable lhs be p_parse_and(st).
+    while p_eat_word(st, "or") {
+        let rhs = p_parse_and(st).
+        Let mutable node be ast_empty_expr("BinOp").
+        Set node.op to "Or".
+        Set node.lhs to lhs.
+        Set node.rhs to rhs.
+        lhs = p_add_expr(st, node).
+    }
+    return lhs.
+}
+
+fn p_parse_and(&mut st: ParseState) -> Integer {
+    Let mutable lhs be p_parse_cmp(st).
+    while p_eat_word(st, "and") {
+        let rhs = p_parse_cmp(st).
+        Let mutable node be ast_empty_expr("BinOp").
+        Set node.op to "And".
+        Set node.lhs to lhs.
+        Set node.rhs to rhs.
+        lhs = p_add_expr(st, node).
+    }
+    return lhs.
+}
+
+fn p_next_cmp_op(&mut st: ParseState) -> String {
+    let k = p_kind(st).
+    if k == "EqEq" {
+        let _d = p_adv(st).
+        return "Eq".
+    }
+    if k == "NotEq" {
+        let _d = p_adv(st).
+        return "NotEq".
+    }
+    if k == "Lt" {
+        let _d = p_adv(st).
+        return "Lt".
+    }
+    if k == "LtEq" {
+        let _d = p_adv(st).
+        return "LtEq".
+    }
+    if k == "Gt" {
+        let _d = p_adv(st).
+        return "Gt".
+    }
+    if k == "GtEq" {
+        let _d = p_adv(st).
+        return "GtEq".
+    }
+    if p_eat_word(st, "equals") {
+        return "Eq".
+    }
+    if p_check_word(st, "is") {
+        if p_check_word_at(st, 1, "equal") and p_check_word_at(st, 2, "to") {
+            let _a = p_adv(st).
+            let _b = p_adv(st).
+            let _c = p_adv(st).
+            return "Eq".
+        }
+        if p_check_word_at(st, 1, "not") and p_check_word_at(st, 2, "equal") and p_check_word_at(st, 3, "to") {
+            let _a = p_adv(st).
+            let _b = p_adv(st).
+            let _c = p_adv(st).
+            let _d = p_adv(st).
+            return "NotEq".
+        }
+        if p_check_word_at(st, 1, "greater") and p_check_word_at(st, 2, "than") {
+            let _a = p_adv(st).
+            let _b = p_adv(st).
+            let _c = p_adv(st).
+            return "Gt".
+        }
+        if p_check_word_at(st, 1, "less") and p_check_word_at(st, 2, "than") {
+            let _a = p_adv(st).
+            let _b = p_adv(st).
+            let _c = p_adv(st).
+            return "Lt".
+        }
+    }
+    return "".
+}
+
+fn p_parse_cmp(&mut st: ParseState) -> Integer {
+    Let mutable lhs be p_parse_add(st).
+    let op = p_next_cmp_op(st).
+    if op != "" {
+        let rhs = p_parse_add(st).
+        Let mutable node be ast_empty_expr("BinOp").
+        Set node.op to op.
+        Set node.lhs to lhs.
+        Set node.rhs to rhs.
+        lhs = p_add_expr(st, node).
+        let second = p_next_cmp_op(st).
+        if second != "" {
+            p_err(st, "E0107", "Chained comparisons are ambiguous; use explicit `and`").
+        }
+    }
+    return lhs.
+}
+
+fn p_parse_add(&mut st: ParseState) -> Integer {
+    Let mutable lhs be p_parse_mul(st).
+    while true {
+        Let mutable op be "".
+        if p_eat_kind(st, "Plus") or p_eat_word(st, "plus") {
+            op = "Add".
+        } else if p_eat_kind(st, "Minus") or p_eat_word(st, "minus") {
+            op = "Sub".
+        }
+        if op == "" {
+            break.
+        }
+        let rhs = p_parse_mul(st).
+        Let mutable node be ast_empty_expr("BinOp").
+        Set node.op to op.
+        Set node.lhs to lhs.
+        Set node.rhs to rhs.
+        lhs = p_add_expr(st, node).
+    }
+    return lhs.
+}
+
+fn p_parse_mul(&mut st: ParseState) -> Integer {
+    Let mutable lhs be p_parse_unary(st).
+    while true {
+        Let mutable op be "".
+        if p_eat_kind(st, "Star") or (not st.stop_times and p_eat_word(st, "times")) {
+            op = "Mul".
+        } else if p_check_word(st, "multiplied") and p_check_word_at(st, 1, "by") {
+            let _a = p_adv(st).
+            let _b = p_adv(st).
+            op = "Mul".
+        } else if p_eat_kind(st, "Slash") {
+            op = "Div".
+        } else if p_check_word(st, "divided") and p_check_word_at(st, 1, "by") {
+            let _a = p_adv(st).
+            let _b = p_adv(st).
+            op = "Div".
+        } else if p_eat_kind(st, "Percent") or p_eat_word(st, "modulo") {
+            op = "Mod".
+        }
+        if op == "" {
+            break.
+        }
+        let rhs = p_parse_unary(st).
+        Let mutable node be ast_empty_expr("BinOp").
+        Set node.op to op.
+        Set node.lhs to lhs.
+        Set node.rhs to rhs.
+        lhs = p_add_expr(st, node).
+    }
+    return lhs.
+}
+
+fn p_parse_unary(&mut st: ParseState) -> Integer {
+    if p_eat_kind(st, "Minus") {
+        let inner = p_parse_unary(st).
+        Let mutable node be ast_empty_expr("UnaryOp").
+        Set node.op to "Neg".
+        Set node.lhs to inner.
+        return p_add_expr(st, node).
+    }
+    if p_eat_word(st, "not") {
+        let inner = p_parse_unary(st).
+        Let mutable node be ast_empty_expr("UnaryOp").
+        Set node.op to "Not".
+        Set node.lhs to inner.
+        return p_add_expr(st, node).
+    }
+    if p_eat_kind(st, "Bang") {
+        let inner = p_parse_unary(st).
+        Let mutable node be ast_empty_expr("UnaryOp").
+        Set node.op to "Not".
+        Set node.lhs to inner.
+        return p_add_expr(st, node).
+    }
+    if p_eat_kind(st, "Amp") {
+        let is_mut = p_eat_word(st, "mut") or p_eat_word(st, "mutable").
+        let inner = p_parse_unary(st).
+        Let mutable node be ast_empty_expr("Borrow").
+        Set node.lhs to inner.
+        Set node.mutable_flag to is_mut.
+        return p_add_expr(st, node).
+    }
+    if p_eat_word(st, "borrow") {
+        let inner = p_parse_unary(st).
+        Let mutable node be ast_empty_expr("Borrow").
+        Set node.lhs to inner.
+        Set node.mutable_flag to false.
+        return p_add_expr(st, node).
+    }
+    if p_eat_word(st, "mutably") {
+        let _b = p_eat_word(st, "borrow").
+        let inner = p_parse_unary(st).
+        Let mutable node be ast_empty_expr("Borrow").
+        Set node.lhs to inner.
+        Set node.mutable_flag to true.
+        return p_add_expr(st, node).
+    }
+    if p_eat_word(st, "clone") {
+        let inner = p_parse_unary(st).
+        Let mutable node be ast_empty_expr("Clone").
+        Set node.lhs to inner.
+        return p_add_expr(st, node).
+    }
+    return p_parse_postfix(st).
+}
+
+fn p_parse_arg_list(&mut st: ParseState) -> List<Integer> {
+    Let mutable args: List<Integer> be [].
+    while not p_is_eof(st) and p_kind(st) != "RParen" {
+        args.push(p_parse_expr_no_stops(st)).
+        if not p_eat_kind(st, "Comma") {
+            break.
+        }
+    }
+    if not p_eat_kind(st, "RParen") {
+        p_err(st, "E0104", "Expected `)` after arguments").
+    }
+    return args.
+}
+
+fn p_parse_postfix(&mut st: ParseState) -> Integer {
+    Let mutable expr be p_parse_primary(st).
+    while true {
+        if p_kind(st) == "Dot" {
+            let dot_tok = p_tok(st).
+            let nxt = p_tok_at(st, 1).
+            if dot_tok.line == nxt.line and (nxt.kind == "Ident" or nxt.kind == "Int") {
+                let _dot = p_adv(st).
+                let mem = p_adv(st).
+                if p_eat_kind(st, "LParen") {
+                    let args = p_parse_arg_list(st).
+                    Let mutable mnode be ast_empty_expr("MethodCall").
+                    Set mnode.lhs to expr.
+                    Set mnode.text to mem.lexeme.
+                    Set mnode.args to args.
+                    expr = p_add_expr(st, mnode).
+                } else {
+                    Let mutable fnode be ast_empty_expr("FieldAccess").
+                    Set fnode.lhs to expr.
+                    Set fnode.text to mem.lexeme.
+                    expr = p_add_expr(st, fnode).
+                }
+                continue.
+            }
+            break.
+        }
+        if p_eat_kind(st, "LParen") {
+            let args = p_parse_arg_list(st).
+            let cnode_prev = st.prog.exprs[expr].
+            Let mutable cnode be ast_empty_expr("Call").
+            Set cnode.text to cnode_prev.text.
+            Set cnode.args to args.
+            expr = p_add_expr(st, cnode).
+            continue.
+        }
+        if p_eat_kind(st, "LBrack") {
+            let idx = p_parse_expr_no_stops(st).
+            let _rb = p_eat_kind(st, "RBrack").
+            Let mutable inode be ast_empty_expr("Index").
+            Set inode.lhs to expr.
+            Set inode.rhs to idx.
+            expr = p_add_expr(st, inode).
+            continue.
+        }
+        if p_eat_kind(st, "Question") {
+            Let mutable tnode be ast_empty_expr("Try").
+            Set tnode.lhs to expr.
+            expr = p_add_expr(st, tnode).
+            continue.
+        }
+        if p_eat_word(st, "as") {
+            let tty = p_tok(st).
+            p_skip_type(st).
+            Let mutable cnode be ast_empty_expr("Cast").
+            Set cnode.lhs to expr.
+            Set cnode.text to Clone tty.lexeme.
+            expr = p_add_expr(st, cnode).
+            continue.
+        }
+        break.
+    }
+    return expr.
+}
+
+fn p_parse_primary(&mut st: ParseState) -> Integer {
+    let t = p_tok(st).
+    if t.kind == "Int" {
+        let _d = p_adv(st).
+        Let mutable n be ast_empty_expr("Int").
+        Set n.text to Clone t.lexeme.
+        return p_add_expr(st, n).
+    }
+    if t.kind == "Float" {
+        let _d = p_adv(st).
+        Let mutable n be ast_empty_expr("Float").
+        Set n.text to Clone t.lexeme.
+        return p_add_expr(st, n).
+    }
+    if t.kind == "Str" {
+        let _d = p_adv(st).
+        Let mutable n be ast_empty_expr("String").
+        Set n.text to Clone t.lexeme.
+        return p_add_expr(st, n).
+    }
+    if t.kind == "Char" {
+        let _d = p_adv(st).
+        Let mutable n be ast_empty_expr("String").
+        Set n.text to Clone t.lexeme.
+        return p_add_expr(st, n).
+    }
+    if p_eat_word(st, "true") {
+        Let mutable n be ast_empty_expr("Bool").
+        Set n.text to "true".
+        return p_add_expr(st, n).
+    }
+    if p_eat_word(st, "false") {
+        Let mutable n be ast_empty_expr("Bool").
+        Set n.text to "false".
+        return p_add_expr(st, n).
+    }
+    if p_eat_word(st, "nothing") {
+        return p_add_expr(st, ast_empty_expr("Nothing")).
+    }
+
+    // Inline if cond then a else b
+    if p_eat_word(st, "if") {
+        let prev_then = st.stop_then.
+        Set st.stop_then to true.
+        let cond = p_parse_expr(st).
+        Set st.stop_then to prev_then.
+        if not p_eat_word(st, "then") {
+            p_err(st, "E0104", "Expected `then` in conditional expression").
+        }
+        let prev_else = st.stop_else.
+        Set st.stop_else to true.
+        let then_e = p_parse_expr(st).
+        Set st.stop_else to prev_else.
+        if not p_eat_word(st, "else") {
+            p_err(st, "E0104", "Expected `else` in conditional expression").
+        }
+        let else_e = p_parse_expr(st).
+        Let mutable n be ast_empty_expr("IfExpr").
+        Set n.lhs to cond.
+        Set n.args to [then_e, else_e].
+        return p_add_expr(st, n).
+    }
+
+    // Inline match scrutinee { Pattern => expr_or_block, ... }
+    if p_eat_word(st, "match") {
+        let scr = p_parse_expr(st).
+        if not p_eat_kind(st, "LBrace") {
+            p_err(st, "E0104", "Expected `{` in match expression").
+        }
+        Let mutable pat_list: List<String> be [].
+        Let mutable body_list: List<Integer> be [].
+        while not p_is_eof(st) and p_kind(st) != "RBrace" {
+            let p1 = p_adv(st).
+            Let mutable pat_var be p1.lexeme.
+            if p_eat_kind(st, "ColonColon") {
+                let p2 = p_adv(st).
+                pat_var = p2.lexeme.
+            }
+            Let mutable bind_name be "".
+            if p_eat_kind(st, "LParen") {
+                let btok = p_adv(st).
+                bind_name = btok.lexeme.
+                let _rp = p_eat_kind(st, "RParen").
+            }
+            if not p_eat_kind(st, "FatArrow") {
+                p_err(st, "E0104", "Expected `=>` in match arm").
+            }
+            let arm_body = p_parse_expr_no_stops(st).
+            pat_list.push(pat_var + ":" + bind_name).
+            body_list.push(arm_body).
+            let _cm = p_eat_kind(st, "Comma").
+        }
+        let _rb = p_eat_kind(st, "RBrace").
+        Let mutable mnode be ast_empty_expr("MatchExpr").
+        Set mnode.lhs to scr.
+        Set mnode.fields to pat_list.
+        Set mnode.args to body_list.
+        return p_add_expr(st, mnode).
+    }
+
+    // Map literal { ... } or empty {}
+    if p_eat_kind(st, "LBrace") {
+        Let mutable kv_args: List<Integer> be [].
+        while not p_is_eof(st) and p_kind(st) != "RBrace" {
+            let k_e = p_parse_expr_no_stops(st).
+            let _col = p_eat_kind(st, "Colon").
+            let v_e = p_parse_expr_no_stops(st).
+            kv_args.push(k_e).
+            kv_args.push(v_e).
+            if not p_eat_kind(st, "Comma") {
+                break.
+            }
+        }
+        if not p_eat_kind(st, "RBrace") {
+            p_err(st, "E0104", "Expected `}` in map literal").
+        }
+        Let mutable mp be ast_empty_expr("Map").
+        Set mp.args to kv_args.
+        return p_add_expr(st, mp).
+    }
+
+    // Parenthesized expression
+    if p_eat_kind(st, "LParen") {
+        let inner = p_parse_expr_no_stops(st).
+        if not p_eat_kind(st, "RParen") {
+            p_err(st, "E0104", "Expected `)`").
+        }
+        return inner.
+    }
+
+    // List literal [...]
+    if p_eat_kind(st, "LBrack") {
+        Let mutable items: List<Integer> be [].
+        while not p_is_eof(st) and p_kind(st) != "RBrack" {
+            items.push(p_parse_expr_no_stops(st)).
+            if not p_eat_kind(st, "Comma") {
+                break.
+            }
+        }
+        if not p_eat_kind(st, "RBrack") {
+            p_err(st, "E0104", "Expected `]`").
+        }
+        Let mutable lnode be ast_empty_expr("List").
+        Set lnode.args to items.
+        return p_add_expr(st, lnode).
+    }
+
+    // Identifier, path (Shape::Circle), or record literal (Rectangle { ... })
+    if t.kind == "Ident" {
+        let name_tok = p_adv(st).
+        if p_eat_kind(st, "ColonColon") {
+            let vtok = p_adv(st).
+            Let mutable n be ast_empty_expr("Path").
+            Set n.text to name_tok.lexeme + "::" + vtok.lexeme.
+            return p_add_expr(st, n).
+        }
+        if p_kind(st) == "LBrace" and p_kind(st) != "Eof" {
+            let look1 = p_tok_at(st, 1).
+            let look2 = p_tok_at(st, 2).
+            if look1.kind == "RBrace" or look2.kind == "Colon" {
+                let _lb = p_adv(st).
+                Let mutable fnames: List<String> be [].
+                Let mutable fvals: List<Integer> be [].
+                while not p_is_eof(st) and p_kind(st) != "RBrace" {
+                    let ft = p_adv(st).
+                    let _c = p_eat_kind(st, "Colon").
+                    let fv = p_parse_expr_no_stops(st).
+                    fnames.push(ft.lexeme).
+                    fvals.push(fv).
+                    if not p_eat_kind(st, "Comma") {
+                        break.
+                    }
+                }
+                let _rb = p_eat_kind(st, "RBrace").
+                Let mutable rnode be ast_empty_expr("RecordLit").
+                Set rnode.text to Clone name_tok.lexeme.
+                Set rnode.fields to fnames.
+                Set rnode.args to fvals.
+                return p_add_expr(st, rnode).
+            }
+        }
+        Let mutable in_node be ast_empty_expr("Ident").
+        Set in_node.text to Clone name_tok.lexeme.
+        return p_add_expr(st, in_node).
+    }
+
+    p_err(st, "E0108", "Unexpected token `" + Clone t.lexeme + "` in expression").
+    let _skip = p_adv(st).
+    return p_add_expr(st, ast_empty_expr("Nothing")).
+}
+
+fn p_parse_fn_decl(&mut st: ParseState, english_mode: Boolean) -> Integer {
+    let ftok = p_adv(st).
+    Let mutable fname be ftok.lexeme.
+    if english_mode {
+        if p_eat_word(st, "given") {
+            let ps = p_parse_given_params(st).
+            if p_eat_word(st, "returning") {
+                p_skip_type(st).
+            }
+            let _col = p_eat_kind(st, "Colon").
+            let body = p_parse_block_end(st, false).
+            if not p_eat_word(st, "end") {
+                p_err(st, "E0104", "Expected `End`").
+            }
+            p_consume_term(st).
+            Let mutable s be ast_empty_stmt("FnDecl").
+            Set s.name to Clone fname.
+            Set s.params to ps.
+            Set s.body to body.
+            return p_add_stmt(st, s).
+        }
+        let ps = p_parse_param_list(st).
+        if p_eat_word(st, "returning") {
+            p_skip_type(st).
+        }
+        let _col = p_eat_kind(st, "Colon").
+        let body = p_parse_block_end(st, false).
+        if not p_eat_word(st, "end") {
+            p_err(st, "E0104", "Expected `End`").
+        }
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("FnDecl").
+        Set s.name to Clone fname.
+        Set s.params to ps.
+        Set s.body to body.
+        return p_add_stmt(st, s).
+    }
+
+    let ps = p_parse_param_list(st).
+    if p_eat_kind(st, "Arrow") {
+        p_skip_type(st).
+    }
+    let body = p_parse_block_braces(st).
+    Let mutable s be ast_empty_stmt("FnDecl").
+    Set s.name to Clone fname.
+    Set s.params to ps.
+    Set s.body to body.
+    return p_add_stmt(st, s).
+}
+
+fn p_parse_given_params(&mut st: ParseState) -> List<String> {
+    Let mutable ps: List<String> be [].
+    while not p_is_eof(st) and not p_check_word(st, "returning") and p_kind(st) != "Colon" {
+        let ptok = p_adv(st).
+        ps.push(ptok.lexeme).
+        if p_eat_kind(st, "Colon") {
+            p_skip_type(st).
+        }
+        let _c = p_eat_kind(st, "Comma").
+        let _a = p_eat_word(st, "and").
+    }
+    return ps.
+}
+
+fn p_parse_stmt(&mut st: ParseState) -> Integer {
+    // Edition <year>.
+    if p_eat_word(st, "edition") {
+        let y = p_adv(st).
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("Edition").
+        Set s.name to y.lexeme.
+        return p_add_stmt(st, s).
+    }
+
+    // Module declaration: Module name.
+    if p_eat_word(st, "module") {
+        let m = p_adv(st).
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("ModuleDecl").
+        Set s.name to m.lexeme.
+        return p_add_stmt(st, s).
+    }
+
+    // Use [module] path [as alias].
+    if p_eat_word(st, "use") {
+        let _m = p_eat_word(st, "module").
+        Let mutable mpath be "".
+        while not p_is_eof(st) and p_kind(st) != "Dot" and p_kind(st) != "Semi" and not p_check_word(st, "as") {
+            let seg = p_adv(st).
+            if mpath == "" {
+                mpath = seg.lexeme.
+            } else {
+                mpath = mpath + "::" + seg.lexeme.
+            }
+            if not p_eat_kind(st, "ColonColon") {
+                break.
+            }
+        }
+        if p_eat_word(st, "as") {
+            let _alias = p_adv(st).
+        }
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("UseModule").
+        Set s.name to mpath.
+        return p_add_stmt(st, s).
+    }
+
+    // Require capability A, B.
+    if p_eat_word(st, "require") {
+        if not p_eat_word(st, "capability") {
+            let _c = p_eat_word(st, "capabilities").
+        }
+        while not p_is_eof(st) and p_kind(st) != "Dot" and p_kind(st) != "Semi" {
+            let ctok = p_adv(st).
+            st.prog.capabilities.push(ctok.lexeme).
+            let _cm = p_eat_kind(st, "Comma").
+        }
+        p_consume_term(st).
+        return p_add_stmt(st, ast_empty_stmt("RequireCap")).
+    }
+
+    // Let [mutable] name [: T] be|= expr.
+    if p_eat_word(st, "let") {
+        let mutable_f = p_eat_word(st, "mutable") or p_eat_word(st, "mut").
+        let ntok = p_adv(st).
+        if p_eat_kind(st, "Colon") {
+            p_skip_type(st).
+        }
+        if not p_eat_word(st, "be") and not p_eat_kind(st, "Eq") {
+            p_err(st, "E0105", "Expected `be` or `=` in `Let` binding").
+            return -1.
+        }
+        let val = p_parse_expr_no_stops(st).
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("Let").
+        Set s.name to ntok.lexeme.
+        Set s.mutable_flag to mutable_f.
+        Set s.expr1 to val.
+        return p_add_stmt(st, s).
+    }
+
+    // Calculate name as expr.
+    if p_eat_word(st, "calculate") {
+        let ntok = p_adv(st).
+        if not p_eat_word(st, "as") {
+            p_err(st, "E0104", "Expected `as` in `Calculate` statement").
+            return -1.
+        }
+        let val = p_parse_expr_no_stops(st).
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("Let").
+        Set s.name to ntok.lexeme.
+        Set s.mutable_flag to false.
+        Set s.expr1 to val.
+        return p_add_stmt(st, s).
+    }
+
+    // Set target[.field | [idx]] to expr.
+    if p_eat_word(st, "set") {
+        let ttok = p_adv(st).
+        Let mutable target_e be ast_empty_expr("Ident").
+        Set target_e.text to Clone ttok.lexeme.
+        Let mutable lhs_id be p_add_expr(st, target_e).
+        while not p_is_eof(st) and not p_check_word(st, "to") {
+            if p_eat_kind(st, "Dot") {
+                let ft = p_adv(st).
+                Let mutable fn_e be ast_empty_expr("FieldAccess").
+                Set fn_e.lhs to lhs_id.
+                Set fn_e.text to ft.lexeme.
+                lhs_id = p_add_expr(st, fn_e).
+            } else if p_eat_kind(st, "LBrack") {
+                let ix = p_parse_expr_no_stops(st).
+                let _rb = p_eat_kind(st, "RBrack").
+                Let mutable ix_e be ast_empty_expr("Index").
+                Set ix_e.lhs to lhs_id.
+                Set ix_e.rhs to ix.
+                lhs_id = p_add_expr(st, ix_e).
+            } else {
+                break.
+            }
+        }
+        if not p_eat_word(st, "to") {
+            p_err(st, "E0104", "Expected `to` in `Set` statement").
+            return -1.
+        }
+        let val = p_parse_expr_no_stops(st).
+        p_consume_term(st).
+        let lhs_node = st.prog.exprs[lhs_id].
+        if lhs_node.tag == "FieldAccess" {
+            Let mutable s be ast_empty_stmt("SetField").
+            Set s.name to Clone lhs_node.text.
+            Set s.expr1 to lhs_node.lhs.
+            Set s.expr2 to val.
+            return p_add_stmt(st, s).
+        }
+        if lhs_node.tag == "Index" {
+            Let mutable s be ast_empty_stmt("SetIndex").
+            Set s.expr1 to lhs_id.
+            Set s.expr2 to val.
+            return p_add_stmt(st, s).
+        }
+        Let mutable s be ast_empty_stmt("Assign").
+        Set s.name to ttok.lexeme.
+        Set s.expr1 to val.
+        return p_add_stmt(st, s).
+    }
+
+    // Assert cond [, msg].
+    if p_eat_word(st, "assert") {
+        let cond = p_parse_expr_no_stops(st).
+        if p_eat_kind(st, "Comma") {
+            let _msg = p_parse_expr_no_stops(st).
+        }
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("Assert").
+        Set s.expr1 to cond.
+        return p_add_stmt(st, s).
+    }
+
+    // Break / Continue
+    if p_eat_word(st, "break") {
+        p_consume_term(st).
+        return p_add_stmt(st, ast_empty_stmt("Break")).
+    }
+    if p_eat_word(st, "continue") {
+        p_consume_term(st).
+        return p_add_stmt(st, ast_empty_stmt("Continue")).
+    }
+
+    // Yield expr.
+    if p_eat_word(st, "yield") {
+        let val = p_parse_expr_no_stops(st).
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("Yield").
+        Set s.expr1 to val.
+        return p_add_stmt(st, s).
+    }
+
+    // Return [expr].
+    if p_eat_word(st, "return") {
+        Let mutable val be -1.
+        if p_kind(st) != "Dot" and p_kind(st) != "Semi" {
+            val = p_parse_expr_no_stops(st).
+        }
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("Return").
+        Set s.expr1 to val.
+        return p_add_stmt(st, s).
+    }
+
+    // Define function/record/choice
+    if p_eat_word(st, "define") {
+        if p_eat_word(st, "function") {
+            return p_parse_fn_decl(st, true).
+        }
+        if p_eat_word(st, "record") {
+            let rtok = p_adv(st).
+            let _w = p_eat_word(st, "with").
+            Let mutable rfields: List<String> be [].
+            while not p_is_eof(st) and not p_check_word(st, "end") {
+                let ft = p_adv(st).
+                rfields.push(ft.lexeme).
+                if p_eat_kind(st, "Colon") {
+                    p_skip_type(st).
+                }
+                let _cm = p_eat_kind(st, "Comma").
+            }
+            let _e = p_eat_word(st, "end").
+            p_consume_term(st).
+            st.prog.records.push(AstRecordDef { name: rtok.lexeme, fields: rfields }).
+            return p_add_stmt(st, ast_empty_stmt("RecordDecl")).
+        }
+        if p_eat_word(st, "choice") {
+            let ctok = p_adv(st).
+            let _w = p_eat_word(st, "with").
+            Let mutable cvars: List<String> be [].
+            while not p_is_eof(st) and not p_check_word(st, "end") {
+                let vt = p_adv(st).
+                cvars.push(vt.lexeme).
+                if p_eat_kind(st, "LParen") {
+                    while not p_is_eof(st) and p_kind(st) != "RParen" {
+                        p_skip_type(st).
+                        let _cm = p_eat_kind(st, "Comma").
+                    }
+                    let _rp = p_eat_kind(st, "RParen").
+                }
+                let _cm = p_eat_kind(st, "Comma").
+            }
+            let _e = p_eat_word(st, "end").
+            p_consume_term(st).
+            st.prog.choices.push(AstChoiceDef { name: ctok.lexeme, variants: cvars }).
+            return p_add_stmt(st, ast_empty_stmt("ChoiceDecl")).
+        }
+        p_err(st, "E0104", "Expected `function`, `record`, or `choice` after `Define`").
+        return -1.
+    }
+
+    // To <fn> given ...
+    if p_eat_word(st, "to") {
+        return p_parse_fn_decl(st, true).
+    }
+
+    // fn <name>(...)
+    if p_eat_word(st, "fn") {
+        return p_parse_fn_decl(st, false).
+    }
+
+    // impl <RecordName> { fn ... }
+    if p_eat_word(st, "impl") {
+        let ttok = p_adv(st).
+        if not p_eat_kind(st, "LBrace") {
+            p_err(st, "E0104", "Expected `{` after `impl` type").
+            return -1.
+        }
+        Let mutable m_ids: List<Integer> be [].
+        while not p_is_eof(st) and p_kind(st) != "RBrace" {
+            if p_eat_word(st, "fn") {
+                let m_id = p_parse_fn_decl(st, false).
+                m_ids.push(m_id).
+            } else {
+                p_err(st, "E0104", "Expected `fn` inside `impl` block").
+                let _d = p_adv(st).
+            }
+        }
+        let _rb = p_eat_kind(st, "RBrace").
+        Let mutable s be ast_empty_stmt("ImplBlock").
+        Set s.name to ttok.lexeme.
+        Set s.body to m_ids.
+        return p_add_stmt(st, s).
+    }
+
+    // If ...
+    if p_eat_word(st, "if") {
+        let prev_t = st.stop_then.
+        Set st.stop_then to true.
+        let cond = p_parse_expr(st).
+        Set st.stop_then to prev_t.
+        if p_kind(st) == "LBrace" {
+            let then_b = p_parse_block_braces(st).
+            Let mutable else_b: List<Integer> be [].
+            if p_eat_word(st, "else") {
+                if p_check_word(st, "if") {
+                    let nested = p_parse_stmt(st).
+                    if nested >= 0 {
+                        else_b.push(nested).
+                    }
+                } else {
+                    else_b = p_parse_block_braces(st).
+                }
+            }
+            Let mutable s be ast_empty_stmt("If").
+            Set s.expr1 to cond.
+            Set s.body to then_b.
+            Set s.else_body to else_b.
+            return p_add_stmt(st, s).
+        }
+        let _th = p_eat_word(st, "then").
+        let _col = p_eat_kind(st, "Colon").
+        let then_b = p_parse_block_end(st, true).
+        Let mutable else_b: List<Integer> be [].
+        if p_eat_word(st, "else") {
+            let _c2 = p_eat_kind(st, "Colon").
+            else_b = p_parse_block_end(st, false).
+        }
+        let _e = p_eat_word(st, "end").
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("If").
+        Set s.expr1 to cond.
+        Set s.body to then_b.
+        Set s.else_body to else_b.
+        return p_add_stmt(st, s).
+    }
+
+    // While cond { ... } or While cond do: ... End.
+    if p_eat_word(st, "while") {
+        let prev_do = st.stop_do.
+        Set st.stop_do to true.
+        let cond = p_parse_expr(st).
+        Set st.stop_do to prev_do.
+        Let mutable w_body: List<Integer> be [].
+        if p_kind(st) == "LBrace" {
+            w_body = p_parse_block_braces(st).
+        } else {
+            let _do = p_eat_word(st, "do").
+            let _col = p_eat_kind(st, "Colon").
+            w_body = p_parse_block_end(st, false).
+            let _e = p_eat_word(st, "end").
+            p_consume_term(st).
+        }
+        Let mutable s be ast_empty_stmt("While").
+        Set s.expr1 to cond.
+        Set s.body to w_body.
+        return p_add_stmt(st, s).
+    }
+
+    // Match statement: match scr { Pat => { ... } | Pat => stmt_or_expr, ... }[.]
+    if p_eat_word(st, "match") {
+        let scr = p_parse_expr(st).
+        if not p_eat_kind(st, "LBrace") {
+            p_err(st, "E0104", "Expected `{` in `match` statement").
+            return -1.
+        }
+        Let mutable pat_list: List<String> be [].
+        Let mutable arm_stmts: List<Integer> be [].
+        while not p_is_eof(st) and p_kind(st) != "RBrace" {
+            let p1 = p_adv(st).
+            Let mutable pat_var be p1.lexeme.
+            if p_eat_kind(st, "ColonColon") {
+                let p2 = p_adv(st).
+                pat_var = p2.lexeme.
+            }
+            Let mutable bind_name be "".
+            if p_eat_kind(st, "LParen") {
+                let btok = p_adv(st).
+                bind_name = btok.lexeme.
+                let _rp = p_eat_kind(st, "RParen").
+            }
+            if not p_eat_kind(st, "FatArrow") {
+                p_err(st, "E0104", "Expected `=>` in match arm").
+            }
+            if p_kind(st) == "LBrace" {
+                let b_ids = p_parse_block_braces(st).
+                Let mutable blk_s be ast_empty_stmt("Block").
+                Set blk_s.body to b_ids.
+                arm_stmts.push(p_add_stmt(st, blk_s)).
+            } else if p_eat_word(st, "return") {
+                Let mutable rv be -1.
+                if p_kind(st) != "Comma" and p_kind(st) != "RBrace" and p_kind(st) != "Dot" {
+                    rv = p_parse_expr_no_stops(st).
+                }
+                Let mutable ret_s be ast_empty_stmt("Return").
+                Set ret_s.expr1 to rv.
+                arm_stmts.push(p_add_stmt(st, ret_s)).
+            } else {
+                let expr_v = p_parse_expr_no_stops(st).
+                Let mutable es be ast_empty_stmt("Expr").
+                Set es.expr1 to expr_v.
+                arm_stmts.push(p_add_stmt(st, es)).
+            }
+            pat_list.push(pat_var + ":" + bind_name).
+            let _cm = p_eat_kind(st, "Comma").
+        }
+        let _rb = p_eat_kind(st, "RBrace").
+        if p_kind(st) == "Dot" or p_kind(st) == "Semi" {
+            let _d = p_adv(st).
+        }
+        Let mutable s be ast_empty_stmt("MatchStmt").
+        Set s.expr1 to scr.
+        Set s.fields to pat_list.
+        Set s.body to arm_stmts.
+        return p_add_stmt(st, s).
+    }
+
+    // For each item in iter { ... } or For var from start to end [inclusive] do: ... End.
+    if p_eat_word(st, "for") {
+        let _each = p_eat_word(st, "each").
+        let vtok = p_adv(st).
+        if p_eat_word(st, "in") {
+            let prev_do = st.stop_do.
+            Set st.stop_do to true.
+            let iter_e = p_parse_expr(st).
+            Set st.stop_do to prev_do.
+            Let mutable fe_body: List<Integer> be [].
+            if p_kind(st) == "LBrace" {
+                fe_body = p_parse_block_braces(st).
+            } else {
+                let _do = p_eat_word(st, "do").
+                let _col = p_eat_kind(st, "Colon").
+                fe_body = p_parse_block_end(st, false).
+                let _e = p_eat_word(st, "end").
+                p_consume_term(st).
+            }
+            Let mutable s be ast_empty_stmt("ForEach").
+            Set s.name to Clone vtok.lexeme.
+            Set s.expr1 to iter_e.
+            Set s.body to fe_body.
+            return p_add_stmt(st, s).
+        }
+        let _fr = p_eat_word(st, "from").
+        let prev_to = st.stop_to.
+        Set st.stop_to to true.
+        let start_e = p_parse_expr(st).
+        Set st.stop_to to prev_to.
+        let _to = p_eat_word(st, "to").
+        let prev_inc = st.stop_inc.
+        let prev_do = st.stop_do.
+        Set st.stop_inc to true.
+        Set st.stop_do to true.
+        let end_e = p_parse_expr(st).
+        Set st.stop_inc to prev_inc.
+        Set st.stop_do to prev_do.
+        let inc = p_eat_word(st, "inclusive").
+        let _do = p_eat_word(st, "do").
+        let _col = p_eat_kind(st, "Colon").
+        let body = p_parse_block_end(st, false).
+        let _e = p_eat_word(st, "end").
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("ForRange").
+        Set s.name to vtok.lexeme.
+        Set s.mutable_flag to inc.
+        Set s.expr1 to start_e.
+        Set s.expr2 to end_e.
+        Set s.body to body.
+        return p_add_stmt(st, s).
+    }
+
+    // Repeat N times: ... End.
+    if p_eat_word(st, "repeat") {
+        let prev_tm = st.stop_times.
+        Set st.stop_times to true.
+        let cnt = p_parse_expr(st).
+        Set st.stop_times to prev_tm.
+        let _tm = p_eat_word(st, "times").
+        let _col = p_eat_kind(st, "Colon").
+        let body = p_parse_block_end(st, false).
+        let _e = p_eat_word(st, "end").
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("Repeat").
+        Set s.expr1 to cnt.
+        Set s.body to body.
+        return p_add_stmt(st, s).
+    }
+
+    // Conventional assignment: ident = expr.
+    let cur = p_tok(st).
+    if cur.kind == "Ident" and p_tok_at(st, 1).kind == "Eq" {
+        let ntok = p_adv(st).
+        let _eq = p_adv(st).
+        let val = p_parse_expr_no_stops(st).
+        p_consume_term(st).
+        Let mutable s be ast_empty_stmt("Let").
+        Set s.name to ntok.lexeme.
+        Set s.mutable_flag to false.
+        Set s.expr1 to val.
+        return p_add_stmt(st, s).
+    }
+
+    // Ambiguity guard for unrecognized free-form English prose (`Make the application better.`)
+    if cur.kind == "Ident" {
+        let nx = p_tok_at(st, 1).
+        if (nx.kind == "Ident" or nx.kind == "Kw")
+            and nx.lexeme.lower() != "plus"
+            and nx.lexeme.lower() != "minus"
+            and nx.lexeme.lower() != "times"
+            and nx.lexeme.lower() != "equals"
+            and nx.lexeme.lower() != "is"
+            and nx.lexeme.lower() != "and"
+            and nx.lexeme.lower() != "or"
+        {
+            p_err(st, "E0105", "Unrecognized or ambiguous Controlled English statement starting with `" + cur.lexeme + "`").
+            while not p_is_eof(st) and p_kind(st) != "Dot" and p_kind(st) != "Semi" {
+                let _d = p_adv(st).
+            }
+            let _t = p_eat_kind(st, "Dot") or p_eat_kind(st, "Semi").
+            return -1.
+        }
+    }
+
+    // Fallback expression or postfix assignment (`x = val.`, `st.pos = ...`, `arr[i] = ...`)
+    let e = p_parse_expr_no_stops(st).
+    if p_eat_kind(st, "Eq") {
+        let rhs = p_parse_expr_no_stops(st).
+        p_consume_term(st).
+        let lhs_n = st.prog.exprs[e].
+        if lhs_n.tag == "FieldAccess" {
+            Let mutable s be ast_empty_stmt("SetField").
+            Set s.name to Clone lhs_n.text.
+            Set s.expr1 to lhs_n.lhs.
+            Set s.expr2 to rhs.
+            return p_add_stmt(st, s).
+        }
+        if lhs_n.tag == "Index" {
+            Let mutable s be ast_empty_stmt("SetIndex").
+            Set s.expr1 to e.
+            Set s.expr2 to rhs.
+            return p_add_stmt(st, s).
+        }
+        Let mutable s be ast_empty_stmt("Assign").
+        Set s.name to Clone lhs_n.text.
+        Set s.expr1 to rhs.
+        return p_add_stmt(st, s).
+    }
+    p_consume_term(st).
+    Let mutable s be ast_empty_stmt("Expr").
+    Set s.expr1 to e.
+    return p_add_stmt(st, s).
+}
+
+fn parse_source(tokens: List<Tok>, lex_errors: List<String>) -> AstProgram {
+    Let mutable prog be ast_new_program().
+    for e in lex_errors {
+        prog.errors.push(e).
+    }
+    Let mutable st be ParseState {
+        tokens: tokens,
+        pos: 0,
+        prog: prog,
+        stop_then: false,
+        stop_else: false,
+        stop_to: false,
+        stop_inc: false,
+        stop_times: false,
+        stop_do: false,
+    }.
+
+    while not p_is_eof(Mutably borrow st) {
+        let before = st.pos.
+        let sid = p_parse_stmt(Mutably borrow st).
+        if sid >= 0 {
+            st.prog.top_stmts.push(sid).
+        }
+        if st.pos == before {
+            let _d = p_adv(Mutably borrow st).
+        }
+    }
+
+    return st.prog.
+}

@@ -1,0 +1,73 @@
+# GEMINI.md — Syle Language & Toolchain Guide
+
+This file provides guidance for working in the **Syle** (`.syl`) workspace.
+
+## Project Overview
+
+Syle is a deterministic, human-oriented programming language implemented in zero-external-dependency Rust (Rust Edition 2024). It unifies **Controlled English**, **mathematical notation**, **conventional syntax**, and **hybrid combinations** on top of a single static type system, ownership/borrow/lifetime checker, capability security model, common register/CFG Intermediate Representation (IR), optimizer, bytecode VM, WebAssembly backend, native machine-code compiler, and Language Server.
+
+Core design invariants:
+- **Deterministic & AI-independent compiler**: Lexing, parsing, semantic analysis, ownership verification, IR lowering, optimization, codegen, and execution never invoke AI models or network calls.
+- **Ambiguity rejection**: Free-form ungrammatical English is deterministically rejected (`E0105`, `E0107`) rather than guessed.
+- **Equivalent semantics across syntax styles**: Controlled English, conventional, mathematical, and hybrid forms lower to the exact same normalized IR.
+- **AI Isolation Boundary**: `crates/syle_ai_bridge` sits strictly outside the compiler pipeline; any candidate code it generates must pass `syle_lexer -> syle_parser -> syle_sema -> syle_safety` like hand-written code.
+- **Zero external Rust dependencies**: All workspace crates use only the Rust standard library (`std`).
+
+## Workspace Crates
+
+| Crate | Path | Responsibility |
+| --- | --- | --- |
+| `syle_diagnostics` | `crates/syle_diagnostics` | `SourceMap`, `Span`, `LineCol`, structured `Diagnostic`/`DiagnosticBag`, human & JSON rendering |
+| `syle_lexer` | `crates/syle_lexer` | Deterministic scanner for English words, operators, literals (decimal, hex `0x`, binary `0b`, float), and spans (`E0001`–`E0011`) |
+| `syle_ast` | `crates/syle_ast` | Formatting-independent AST (`Program`, `Stmt`, `Expr`, `TypeExpr`, `SyntaxStyle`, `OwnershipMode`) |
+| `syle_parser` | `crates/syle_parser` | Controlled English + conventional + math + hybrid parser, ambiguity rejection (`E0101`–`E0108`), scoped extensions (`E0150`–`E0152`) |
+| `syle_types` | `crates/syle_types` | Static `Type` system (`Integer`, `Float`, `Boolean`, `Character`, `String`, `Unit`, `List`, `Map`, `Set`, `Tuple`, `Option`, `Result`, `Task`, `Channel`, `Record`, `Choice`, references, functions), unification (`TypeCtx`), and `Capability` enum |
+| `syle_sema` | `crates/syle_sema` | Static type inference, symbol resolution, method checking, and static capability verification (`E02xx`, `E0401`, `E0402`) |
+| `syle_safety` | `crates/syle_safety` | Move tracking, shared/exclusive borrow checking (`Borrow` / `Mutably borrow`), loop-move checks, dangling reference rejection, and scope-exit cleanup (`E0301`–`E0306`) |
+| `syle_ir` | `crates/syle_ir` | Normalized register/CFG IR (`IrModule`, `IrFunction`, `BasicBlock`, `IrInstr`, `Terminator`) with explicit `Drop` instructions |
+| `syle_opt` | `crates/syle_opt` | Semantics-preserving passes (`OptLevel::None` / `Standard`): constant folding, algebraic identities, branch simplification, DCE, unreachable block pruning |
+| `syle_stdlib` | `crates/syle_stdlib` | Runtime `Value`, `RuntimePolicy` sandbox, builtin modules (`math`, `text`, `collections`, `fs`, `json`, `time`, `sys`, `net`, `concurrency`) |
+| `syle_vm` | `crates/syle_vm` | Deterministic multi-threaded register IR virtual machine (`execute`) and `.syl` `Test` runner (`run_tests`) |
+| `syle_codegen` | `crates/syle_codegen` | Native Rust-emitted executable builder (`native`), WebAssembly `.wasm`/`.wat` emitter (`wasm`), and C ABI header generator (`emit_c_header`) |
+| `syle_ai_bridge` | `crates/syle_ai_bridge` | Isolated optional prompt-to-source interface (`OfflineRuleTranslator`, `suggest_and_verify`) gated by the deterministic compiler |
+| `syle_lsp` | `crates/syle_lsp` | Zero-dependency JSON-RPC 2.0 LSP server (`run_stdio`, `handle_message`) with `publishDiagnostics`, `hover`, `definition`, `formatting`, and `syle.toml` awareness |
+| `syle_cli` | `crates/syle_cli` | Unified `syle` binary (`init`, `run`, `check`, `build`, `emit`, `fmt`, `test`, `lsp`, `repl`, `assist`) and pure-std `syle.toml` manifest support (`manifest.rs`) |
+
+## Diagnostic Code Taxonomy
+
+- `E0001`–`E0011`: Lexical errors (unterminated comments/strings/chars, invalid escapes, numeric literal errors/overflows, unexpected characters)
+- `E0101`–`E0108`: Syntax/parser errors (`E0101` missing `.`/`;` terminator, `E0105` unrecognized/ambiguous English statement, `E0107` malformed expression/punctuation)
+- `E0120`–`E0121`: Local module loading/resolution errors
+- `E0150`–`E0152`: Scoped grammar extension syntax, unknown extension, and keyword/duplicate collision errors
+- `E0160`: Manifest edition mismatch between `.syl` `Edition` declaration and `syle.toml` `[package].edition`
+- `E0201`–`E0221`: Semantic & type errors (undefined variables, type mismatches, immutability, unknown fields/methods, pattern/arity errors)
+- `E0301`–`E0306`: Ownership, borrow, and lifetime safety (`E0301` use-after-move, `E0302` borrow conflict, `E0303` mutability required, `E0304` move while borrowed, `E0305` move inside loop, `E0306` dangling local reference return)
+- `E0401`–`E0403`: Capability security (`E0401` missing required capability declaration, `E0402` invalid capability name, `E0403` runtime sandbox denial)
+
+## Capability Security Model
+
+Capabilities govern external and privileged operations statically (`Require capability ...`) and dynamically (`RuntimePolicy` / CLI `--deny-capability=...` / `syle.toml` policy):
+`Console` (default allowed), `FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `Time`, `Concurrency`, `Ffi`.
+
+## Build, Test, and Verification Commands
+
+```bash
+# Run the full workspace test suite
+cargo test --workspace
+
+# Build the release CLI binary
+cargo build --release --bin syle
+
+# Run examples or conformance tests via the CLI
+cargo run --bin syle -- run examples/01_four_styles.syl
+cargo run --bin syle -- test conformance/spec_suite.syl
+cargo run --bin syle -- check examples/03_types_records_choices.syl --diagnostic-format json
+cargo run --bin syle -- build examples/01_four_styles.syl --target native -o app.exe
+cargo run --bin syle -- build examples/01_four_styles.syl --target wasm -o app.wasm
+```
+
+## Testing Architecture
+
+- `conformance/spec_suite.syl`: Native `.syl` language conformance suite executed by `syle test` and `syle_vm::run_tests`.
+- `crates/syle_cli/tests/`: End-to-end integration tests, differential backend parity checks (`syle_vm` vs native binary vs `.wasm` in Node.js), adversarial compile-fail/compile-pass tests, project manifest/CLI tests, and LSP JSON-RPC stdio transcript tests.
+- Differential WASM verification uses Node.js (`node`) providing the four `env` host imports: `syle_yield_i64`, `syle_yield_f64`, `syle_yield_bool`, and `syle_yield_str`.

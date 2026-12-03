@@ -1,0 +1,18 @@
+Edition 2026.
+
+// Parallel tasks and typed thread-safe channels
+let ch = Channel::new().
+
+let worker = spawn {
+    let mut sum = 0.
+    For i from 1 to 100 inclusive do:
+        sum += i.
+    End.
+    ch.send(sum).
+    return sum.
+}.
+
+let msg = ch.recv().
+let result = await worker.
+Yield msg.
+Yield result.

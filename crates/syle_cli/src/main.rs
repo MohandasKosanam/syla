@@ -1,0 +1,743 @@
+//! Syle CLI (`syle`) — Compiler, VM Runner, Builder, Formatter, Test Runner, and REPL.
+
+mod bench;
+mod manifest;
+mod pipeline;
+mod pkg;
+mod playground;
+mod tools;
+
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process;
+use manifest::{SyleManifest, scaffold_project};
+use pipeline::{
+    FormatStyle, compile_file, compile_file_with_manifest, compile_source, format_program,
+};
+use syle_ai_bridge::{OfflineRuleTranslator, suggest_and_verify};
+use syle_codegen::{c99, emit_c_header, native, wasm};
+use syle_opt::OptLevel;
+use syle_stdlib::RuntimePolicy;
+use syle_types::Capability;
+use syle_vm::{execute, run_tests};
+
+const VERSION: &str = "1.0.0 (Edition 2026)";
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        print_help();
+        return;
+    }
+
+    let cmd = args[1].as_str();
+    let rest = &args[2..];
+
+    let exit_code = match cmd {
+        "init" => cmd_init(rest),
+        "run" => cmd_run(rest),
+        "check" => cmd_check(rest),
+        "build" => cmd_build(rest),
+        "emit" => cmd_emit(rest),
+        "fmt" => cmd_fmt(rest),
+        "test" => cmd_test(rest),
+        "pkg" => pkg::cmd_pkg(rest),
+        "playground" => playground::cmd_playground(rest),
+        "bench" => bench::cmd_bench(rest),
+        "doc" => tools::cmd_doc(rest),
+        "graph" => tools::cmd_graph(rest),
+        "lsp" => {
+            syle_lsp::run_stdio();
+            0
+        }
+        "repl" => cmd_repl(),
+        "assist" => cmd_assist(rest),
+        "version" | "--version" | "-V" => {
+            println!("Syle {}", VERSION);
+            0
+        }
+        "help" | "--help" | "-h" => {
+            print_help();
+            0
+        }
+        other => {
+            // Allow `syle file.syl` shorthand directly
+            if other.ends_with(".syl") && Path::new(other).exists() {
+                cmd_run(&args[1..])
+            } else {
+                eprintln!("Unknown command `{}`. Run `syle --help` for usage.", other);
+                1
+            }
+        }
+    };
+
+    if exit_code != 0 {
+        process::exit(exit_code);
+    }
+}
+
+fn print_help() {
+    println!("Syle {} — Human-Oriented Deterministic Programming Language", VERSION);
+    println!();
+    println!("USAGE:");
+    println!("  syle <command> [options] [arguments]");
+    println!();
+    println!("COMMANDS:");
+    println!("  init <name>");
+    println!("      Scaffold a new Syle project (syle.toml, src/main.syl, tests/basic_test.syl, .gitignore)");
+    println!("  run [<file.syl>] [--no-opt] [--deny-capability <Cap>] [-- <args...>]");
+    println!("      Compile and execute a Syle program (auto-discovers syle.toml upward)");
+    println!("  check [<file.syl>] [--diagnostic-format human|json]");
+    println!("      Lex, parse, typecheck, and verify ownership/capabilities without running");
+    println!("  build [<file.syl>] [-o <out>] [--target native|native-c|c|wasm|wat|rust|c-header] [--no-opt]");
+    println!("      Compile a Syle program into a native executable, C99 source, WebAssembly, or header");
+    println!("  emit <tokens|ast|ir|ir-opt|wat|c|rust|c-header> <file.syl>");
+    println!("      Inspect intermediate compiler representations");
+    println!("  fmt <file.syl> [--write] [--style preserve|english|conventional]");
+    println!("      Format or normalize Syle source code");
+    println!("  test [<file_or_dir>]");
+    println!("      Execute all `Test` blocks in `.syl` file(s) or manifest project");
+    println!("  pkg <lock|audit> [<dir>]");
+    println!("      Generate SHA-256 `syle.lock` or audit transitive dependency capabilities");
+    println!("  playground [--port <N>] [--export-static <dir>]");
+    println!("      Start the interactive browser WASM playground server or export static bundle");
+    println!("  bench [<file_or_dir>] [--iterations N] [--out <file.md>]");
+    println!("      Benchmark VM vs Native (-O0/-O2) vs WebAssembly across `.syl` workloads");
+    println!("  doc [<file_or_dir>] [-o <out.md>]");
+    println!("      Extract doc comments, signatures, and capabilities into Markdown docs");
+    println!("  graph [<file.syl>] [-o <out.mmd>]");
+    println!("      Emit a Mermaid diagram of module imports and required capabilities");
+    println!("  lsp");
+    println!("      Start the Syle Language Server Protocol (JSON-RPC 2.0 over stdio)");
+    println!("  repl");
+    println!("      Start an interactive deterministic Syle REPL session");
+    println!("  assist \"<instruction>\"");
+    println!("      Translate an informal prompt via the optional AI bridge & validate with compiler");
+    println!("  version");
+    println!("      Show Syle version and edition information");
+}
+
+fn cmd_init(args: &[String]) -> i32 {
+    let Some(name) = args.first() else {
+        eprintln!("Usage: syle init <name>");
+        return 1;
+    };
+    match scaffold_project(name) {
+        Ok(dir) => {
+            println!("Initialized Syle project at `{}`:", dir.display());
+            println!("  {}", dir.join("syle.toml").display());
+            println!("  {}", dir.join("src").join("main.syl").display());
+            println!("  {}", dir.join("tests").join("basic_test.syl").display());
+            println!("  {}", dir.join(".gitignore").display());
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
+}
+
+fn resolve_entry_and_manifest(
+    file: Option<&str>,
+    usage: &str,
+) -> Result<(PathBuf, Option<SyleManifest>), String> {
+    if let Some(path_str) = file {
+        let path = PathBuf::from(path_str);
+        let manifest = SyleManifest::discover(&path)?;
+        return Ok((path, manifest));
+    }
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("Failed to read current directory: {}", e))?;
+    if let Some(manifest) = SyleManifest::discover(&cwd)? {
+        return Ok((manifest.entry_path(), Some(manifest)));
+    }
+    Err(usage.to_string())
+}
+
+fn cmd_run(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut opt = OptLevel::Standard;
+    let mut policy = RuntimePolicy::default();
+    let mut passthrough = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if passthrough {
+            policy.cli_args.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        match arg.as_str() {
+            "--" => {
+                passthrough = true;
+                i += 1;
+            }
+            "--no-opt" => {
+                opt = OptLevel::None;
+                i += 1;
+            }
+            "--deny-capability" => {
+                if i + 1 >= args.len() {
+                    eprintln!("Missing capability name after `--deny-capability`");
+                    return 1;
+                }
+                let cap_str = &args[i + 1];
+                if let Some(c) = Capability::from_name(cap_str) {
+                    policy.denied.insert(c);
+                } else {
+                    eprintln!("Unknown capability `{}`", cap_str);
+                    return 1;
+                }
+                i += 2;
+            }
+            s if s.starts_with("--deny-capability=") => {
+                let cap_str = &s["--deny-capability=".len()..];
+                if let Some(c) = Capability::from_name(cap_str) {
+                    policy.denied.insert(c);
+                } else {
+                    eprintln!("Unknown capability `{}`", cap_str);
+                    return 1;
+                }
+                i += 1;
+            }
+            _ => {
+                if file.is_none() {
+                    file = Some(arg.clone());
+                } else {
+                    policy.cli_args.push(arg.clone());
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let (target_path, manifest) = match resolve_entry_and_manifest(
+        file.as_deref(),
+        "Usage: syle run <file.syl> [--no-opt] [--deny-capability <Cap>] [-- <args...>]",
+    ) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+
+    if let Some(m) = &manifest {
+        m.apply_to_runtime_policy(&mut policy);
+    }
+
+    let unit = match compile_file_with_manifest(&target_path, opt, manifest.as_ref()) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if unit.diagnostics.has_errors() {
+        eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+        return 1;
+    }
+    let Some(ir) = unit.ir else {
+        return 1;
+    };
+    match execute(&ir, policy, true) {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
+}
+
+fn cmd_check(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut json_mode = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--diagnostic-format" => {
+                if i + 1 < args.len() && args[i + 1] == "json" {
+                    json_mode = true;
+                }
+                i += 2;
+            }
+            "--diagnostic-format=json" | "--json" => {
+                json_mode = true;
+                i += 1;
+            }
+            other => {
+                file = Some(other.to_string());
+                i += 1;
+            }
+        }
+    }
+    let (target_path, manifest) = match resolve_entry_and_manifest(
+        file.as_deref(),
+        "Usage: syle check <file.syl> [--diagnostic-format human|json]",
+    ) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    let unit = match compile_file_with_manifest(&target_path, OptLevel::Standard, manifest.as_ref()) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if json_mode {
+        println!("{}", unit.diagnostics.render_all_json(&unit.source_map));
+        return if unit.diagnostics.has_errors() { 1 } else { 0 };
+    }
+    if unit.diagnostics.has_errors() {
+        eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+        1
+    } else {
+        println!(
+            "OK: `{}` passed lexical, syntactic, type, ownership, and capability checks.",
+            target_path.display()
+        );
+        0
+    }
+}
+
+fn cmd_build(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut out_path: Option<String> = None;
+    let mut target = "native".to_string();
+    let mut opt = OptLevel::Standard;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                if i + 1 < args.len() {
+                    out_path = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    eprintln!("Missing path after `-o`");
+                    return 1;
+                }
+            }
+            "--target" => {
+                if i + 1 < args.len() {
+                    target = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    eprintln!("Missing target after `--target`");
+                    return 1;
+                }
+            }
+            "--no-opt" => {
+                opt = OptLevel::None;
+                i += 1;
+            }
+            other => {
+                file = Some(other.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    let (target_path, manifest) = match resolve_entry_and_manifest(
+        file.as_deref(),
+        "Usage: syle build <file.syl> -o <output> [--target native|native-c|c|wasm|wat|rust|c-header]",
+    ) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+
+    let unit = match compile_file_with_manifest(&target_path, opt, manifest.as_ref()) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if unit.diagnostics.has_errors() {
+        eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+        return 1;
+    }
+    let ir = unit.ir.expect("verified compilation produces IR");
+
+    let default_out = match target.as_str() {
+        "wasm" => target_path.with_extension("wasm"),
+        "wat" => target_path.with_extension("wat"),
+        "c" | "c99" => target_path.with_extension("c"),
+        "rust" => target_path.with_extension("rs"),
+        "c-header" => target_path.with_extension("h"),
+        _ => {
+            if cfg!(windows) {
+                target_path.with_extension("exe")
+            } else {
+                target_path.with_extension("")
+            }
+        }
+    };
+    let final_out = out_path.map(PathBuf::from).unwrap_or(default_out);
+
+    match target.as_str() {
+        "native" => {
+            let opt_num = if opt == OptLevel::Standard { 2 } else { 0 };
+            if let Err(e) = native::compile_native_binary(&ir, &final_out, opt_num) {
+                eprintln!("{}", e);
+                return 1;
+            }
+        }
+        "native-c" => {
+            let opt_num = if opt == OptLevel::Standard { 2 } else { 0 };
+            if let Err(e) = c99::compile_c99_binary(&ir, &final_out, opt_num) {
+                eprintln!("{}", e);
+                return 1;
+            }
+        }
+        "c" | "c99" => {
+            let code = c99::emit_c99(&ir);
+            if let Err(e) = std::fs::write(&final_out, code) {
+                eprintln!("Write failed: {}", e);
+                return 1;
+            }
+        }
+        "rust" => {
+            let code = native::emit_rust(&ir);
+            if let Err(e) = std::fs::write(&final_out, code) {
+                eprintln!("Write failed: {}", e);
+                return 1;
+            }
+        }
+        "wasm" => {
+            let bytes = wasm::emit_wasm_binary(&ir);
+            if let Err(e) = std::fs::write(&final_out, bytes) {
+                eprintln!("Write failed: {}", e);
+                return 1;
+            }
+        }
+        "wat" => {
+            let text = wasm::emit_wat(&ir);
+            if let Err(e) = std::fs::write(&final_out, text) {
+                eprintln!("Write failed: {}", e);
+                return 1;
+            }
+        }
+        "c-header" => {
+            let hdr = emit_c_header(&ir, "SYLE_EXPORTS_H");
+            if let Err(e) = std::fs::write(&final_out, hdr) {
+                eprintln!("Write failed: {}", e);
+                return 1;
+            }
+        }
+        other => {
+            eprintln!("Unknown build target `{}` (expected native, native-c, c, wasm, wat, rust, c-header)", other);
+            return 1;
+        }
+    }
+
+    println!("Built `{}` -> `{}` (target: {})", target_path.display(), final_out.display(), target);
+    0
+}
+
+fn cmd_emit(args: &[String]) -> i32 {
+    if args.len() < 2 {
+        eprintln!("Usage: syle emit <tokens|ast|ir|ir-opt|wat|rust|c-header> <file.syl>");
+        return 1;
+    }
+    let stage = args[0].as_str();
+    let path = Path::new(&args[1]);
+    let opt = if stage == "ir" { OptLevel::None } else { OptLevel::Standard };
+    let unit = match compile_file(path, opt) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if stage == "tokens" {
+        for tok in &unit.tokens {
+            println!("{:?}", tok);
+        }
+        return 0;
+    }
+    if stage == "ast" {
+        println!("{:#?}", unit.program);
+        return 0;
+    }
+    if unit.diagnostics.has_errors() {
+        eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+        return 1;
+    }
+    let ir = unit.ir.unwrap();
+    match stage {
+        "ir" | "ir-opt" => print!("{}", ir.pretty_print()),
+        "wat" => print!("{}", wasm::emit_wat(&ir)),
+        "c" | "c99" => print!("{}", c99::emit_c99(&ir)),
+        "rust" => print!("{}", native::emit_rust(&ir)),
+        "c-header" => print!("{}", emit_c_header(&ir, "SYLE_EXPORTS_H")),
+        other => {
+            eprintln!("Unknown emit stage `{}`", other);
+            return 1;
+        }
+    }
+    0
+}
+
+fn cmd_fmt(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut write_back = false;
+    let mut style = FormatStyle::Preserve;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--write" | "-w" => {
+                write_back = true;
+                i += 1;
+            }
+            "--style" => {
+                if i + 1 < args.len() {
+                    style = match args[i + 1].as_str() {
+                        "english" => FormatStyle::English,
+                        "conventional" => FormatStyle::Conventional,
+                        _ => FormatStyle::Preserve,
+                    };
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            other => {
+                file = Some(other.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    let Some(path_str) = file else {
+        eprintln!("Usage: syle fmt <file.syl> [--write] [--style preserve|english|conventional]");
+        return 1;
+    };
+    let unit = match compile_file(Path::new(&path_str), OptLevel::None) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    if unit.diagnostics.has_errors() {
+        eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+        return 1;
+    }
+    let formatted = format_program(&unit.program, style);
+    if write_back {
+        if let Err(e) = std::fs::write(&path_str, formatted) {
+            eprintln!("Failed to write `{}`: {}", path_str, e);
+            return 1;
+        }
+        println!("Formatted `{}`", path_str);
+    } else {
+        print!("{}", formatted);
+    }
+    0
+}
+
+fn cmd_test(args: &[String]) -> i32 {
+    let mut files = Vec::new();
+    let display_target: String;
+
+    if let Some(target) = args.first() {
+        display_target = target.clone();
+        let path = Path::new(target);
+        if path.is_file() {
+            files.push(path.to_path_buf());
+        } else if path.is_dir() {
+            collect_syl_files(path, &mut files);
+        } else {
+            eprintln!("Path `{}` does not exist.", target);
+            return 1;
+        }
+    } else {
+        let cwd = match std::env::current_dir() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("Failed to read current directory: {}", e);
+                return 1;
+            }
+        };
+        let root_manifest = match SyleManifest::discover(&cwd) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{}", e);
+                return 1;
+            }
+        };
+        if let Some(m) = root_manifest {
+            display_target = m.root_dir.display().to_string();
+            collect_syl_files(&m.root_dir, &mut files);
+        } else {
+            display_target = ".".to_string();
+            collect_syl_files(Path::new("."), &mut files);
+        }
+    }
+
+    if files.is_empty() {
+        println!("No .syl test files found in `{}`.", display_target);
+        return 0;
+    }
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    for f in files {
+        let file_manifest = match SyleManifest::discover(&f) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{}", e);
+                failed += 1;
+                continue;
+            }
+        };
+        let unit = match compile_file_with_manifest(&f, OptLevel::Standard, file_manifest.as_ref()) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("{}", e);
+                failed += 1;
+                continue;
+            }
+        };
+        if unit.diagnostics.has_errors() {
+            eprintln!("Compilation failed for `{}`:", f.display());
+            eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+            failed += 1;
+            continue;
+        }
+        let ir = unit.ir.unwrap();
+        if ir.tests.is_empty() {
+            continue;
+        }
+        let mut policy = RuntimePolicy::default();
+        if let Some(m) = &file_manifest {
+            m.apply_to_runtime_policy(&mut policy);
+        }
+        println!("Running tests in `{}`:", f.display());
+        let outcomes = run_tests(&ir, policy);
+        for o in outcomes {
+            if o.passed {
+                passed += 1;
+                println!("  [PASS] {}", o.name);
+            } else {
+                failed += 1;
+                println!("  [FAIL] {}: {}", o.name, o.error.unwrap_or_default());
+            }
+        }
+    }
+
+    println!("\nTest summary: {} passed, {} failed", passed, failed);
+    if failed > 0 { 1 } else { 0 }
+}
+
+fn collect_syl_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let skip = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == "target" || n.starts_with('.'));
+                if !skip {
+                    collect_syl_files(&p, out);
+                }
+            } else if p.extension().is_some_and(|e| e == "syl") {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+}
+
+fn cmd_repl() -> i32 {
+    println!("Syle {} Interactive REPL — type `:quit` to exit, `:clear` to reset state.", VERSION);
+    let stdin = io::stdin();
+    let mut history = String::new();
+    let mut last_yielded_count = 0usize;
+
+    loop {
+        print!("syle> ");
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        if stdin.lock().read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == ":quit" || trimmed == ":exit" {
+            break;
+        }
+        if trimmed == ":clear" {
+            history.clear();
+            last_yielded_count = 0;
+            println!("State cleared.");
+            continue;
+        }
+
+        let stmt_line = if trimmed.ends_with('.') || trimmed.ends_with(';') || trimmed.ends_with('}') {
+            trimmed.to_string()
+        } else {
+            format!("{}.", trimmed)
+        };
+
+        let candidate = format!("{}\n{}\n", history, stmt_line);
+        let unit = compile_source("<repl>", &candidate, OptLevel::Standard);
+        if unit.diagnostics.has_errors() {
+            eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+            continue;
+        }
+        if let Some(ir) = unit.ir {
+            match execute(&ir, RuntimePolicy::default(), false) {
+                Ok(res) => {
+                    for out in res.yielded.iter().skip(last_yielded_count) {
+                        println!("{}", out);
+                    }
+                    last_yielded_count = res.yielded.len();
+                    // Keep valid non-Yield state declarations in history
+                    if !trimmed.starts_with("Yield ") && !trimmed.starts_with("yield ") && !trimmed.starts_with("Print ") {
+                        history = candidate;
+                    }
+                }
+                Err(e) => eprintln!("{}", e),
+            }
+        }
+    }
+    0
+}
+
+fn cmd_assist(args: &[String]) -> i32 {
+    if args.is_empty() {
+        eprintln!("Usage: syle assist \"<instruction>\"");
+        return 1;
+    }
+    let prompt = args.join(" ");
+    let translator = OfflineRuleTranslator;
+    match suggest_and_verify(&translator, &prompt) {
+        Ok(res) => {
+            println!("Suggested Syle source:\n{}\n", res.candidate_source);
+            println!("Deterministic compiler accepted: {}", res.compiler_accepted);
+            if !res.diagnostics_summary.is_empty() {
+                print!("{}", res.diagnostics_summary);
+            }
+            if res.compiler_accepted { 0 } else { 1 }
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
+}

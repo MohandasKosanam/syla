@@ -1,0 +1,36 @@
+Edition 2026.
+
+Define function count_primes(limit: Integer) returning Integer:
+    Let mutable is_prime be [].
+    Let mutable i be 0.
+    While i < limit do:
+        is_prime.push(true).
+        Set i to i + 1.
+    End.
+    Set is_prime[0] to false.
+    Set is_prime[1] to false.
+
+    Let mutable p be 2.
+    While p * p < limit do:
+        If is_prime[p] then:
+            Let mutable multiple be p * p.
+            While multiple < limit do:
+                Set is_prime[multiple] to false.
+                Set multiple to multiple + p.
+            End.
+        End.
+        Set p to p + 1.
+    End.
+
+    Let mutable count be 0.
+    Let mutable k be 2.
+    While k < limit do:
+        If is_prime[k] then:
+            Set count to count + 1.
+        End.
+        Set k to k + 1.
+    End.
+    Return count.
+End.
+
+Yield count_primes(2000).

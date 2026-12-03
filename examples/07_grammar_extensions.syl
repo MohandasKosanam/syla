@@ -1,0 +1,15 @@
+Edition 2026.
+
+Use extension "finance" version "1.0".
+Use extension "physics" version "1.0".
+
+Extend grammar rule "double <x>" => x * 2.
+
+Let price be 200.
+Calculate tax as 15 percent of price.
+Yield tax.
+
+Let side be 5.
+Yield side squared.
+Yield square root of 81.0.
+Yield double 21.

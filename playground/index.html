@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Syle WASM Playground — Human Expression. Computational Precision.</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">SYLE</span>
+      <span class="tagline">Interactive Browser WASM Playground</span>
+      <span id="mode-badge" class="badge">Live Compiler</span>
+    </div>
+    <div class="controls">
+      <label class="control-label" for="example-select">Example</label>
+      <select id="example-select" aria-label="Choose Syle Example"></select>
+
+      <label class="control-label" for="style-select">Style</label>
+      <select id="style-select" aria-label="Formatting Syntax Style">
+        <option value="preserve">Preserve</option>
+        <option value="english">Controlled English</option>
+        <option value="conventional">Conventional</option>
+      </select>
+
+      <button id="btn-format" class="btn secondary" type="button">Format</button>
+      <button id="btn-run" class="btn primary" type="button">Compile &amp; Run WASM</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="pane editor-pane">
+      <div class="pane-header">
+        <span>Source Editor (<code>.syl</code>)</span>
+        <span id="status-line" class="status-text">Ready</span>
+      </div>
+      <textarea id="code-editor" spellcheck="false" aria-label="Syle Source Code">Edition 2026.
+
+Let name be "Syle".
+Let x be 20.
+Calculate sum as x + 22.
+Yield "Hello from " + name + "! Answer: ".
+Yield sum.</textarea>
+    </section>
+
+    <section class="pane output-pane">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="output" type="button">WASM Output</button>
+        <button class="tab" data-tab="ir" type="button">Common IR</button>
+        <button class="tab" data-tab="graph" type="button">Capabilities Graph</button>
+        <button class="tab" data-tab="rust" type="button">Generated Rust</button>
+        <button class="tab" data-tab="diagnostics" type="button">Diagnostics</button>
+      </div>
+
+      <div class="tab-panels">
+        <div id="panel-output" class="panel active">
+          <div class="output-toolbar">
+            <span id="wasm-stats" class="meta">No WASM run yet</span>
+            <button id="btn-clear" class="btn small secondary" type="button">Clear</button>
+          </div>
+          <pre id="wasm-stdout" class="code-view output-console"></pre>
+        </div>
+
+        <div id="panel-ir" class="panel">
+          <pre id="ir-view" class="code-view"></pre>
+        </div>
+
+        <div id="panel-graph" class="panel">
+          <div id="graph-svg" class="graph-canvas"></div>
+          <pre id="graph-mermaid" class="code-view"></pre>
+        </div>
+
+        <div id="panel-rust" class="panel">
+          <pre id="rust-view" class="code-view"></pre>
+        </div>
+
+        <div id="panel-diagnostics" class="panel">
+          <pre id="diag-view" class="code-view"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

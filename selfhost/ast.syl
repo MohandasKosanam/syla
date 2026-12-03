@@ -1,0 +1,100 @@
+Edition 2026.
+
+// Self-hosting Syle compiler: Arena-backed AST definitions.
+
+Define record AstExpr with
+    tag: String,
+    text: String,
+    op: String,
+    lhs: Integer,
+    rhs: Integer,
+    args: List<Integer>,
+    fields: List<String>,
+    mutable_flag: Boolean
+End.
+
+Define record AstStmt with
+    tag: String,
+    name: String,
+    aux: String,
+    mutable_flag: Boolean,
+    expr1: Integer,
+    expr2: Integer,
+    params: List<String>,
+    body: List<Integer>,
+    else_body: List<Integer>,
+    fields: List<String>
+End.
+
+Define record AstRecordDef with
+    name: String,
+    fields: List<String>
+End.
+
+Define record AstChoiceDef with
+    name: String,
+    variants: List<String>
+End.
+
+Define record AstProgram with
+    stmts: List<AstStmt>,
+    exprs: List<AstExpr>,
+    top_stmts: List<Integer>,
+    capabilities: List<String>,
+    records: List<AstRecordDef>,
+    choices: List<AstChoiceDef>,
+    errors: List<String>
+End.
+
+fn ast_empty_expr(tag: String) -> AstExpr {
+    let empty_args: List<Integer> = [].
+    let empty_fields: List<String> = [].
+    return AstExpr {
+        tag: tag,
+        text: "",
+        op: "",
+        lhs: -1,
+        rhs: -1,
+        args: empty_args,
+        fields: empty_fields,
+        mutable_flag: false,
+    }.
+}
+
+fn ast_empty_stmt(tag: String) -> AstStmt {
+    let empty_p: List<String> = [].
+    let empty_b: List<Integer> = [].
+    let empty_eb: List<Integer> = [].
+    let empty_f: List<String> = [].
+    return AstStmt {
+        tag: tag,
+        name: "",
+        aux: "",
+        mutable_flag: false,
+        expr1: -1,
+        expr2: -1,
+        params: empty_p,
+        body: empty_b,
+        else_body: empty_eb,
+        fields: empty_f,
+    }.
+}
+
+fn ast_new_program() -> AstProgram {
+    let stmts: List<AstStmt> = [].
+    let exprs: List<AstExpr> = [].
+    let top_stmts: List<Integer> = [].
+    let capabilities: List<String> = [].
+    let records: List<AstRecordDef> = [].
+    let choices: List<AstChoiceDef> = [].
+    let errors: List<String> = [].
+    return AstProgram {
+        stmts: stmts,
+        exprs: exprs,
+        top_stmts: top_stmts,
+        capabilities: capabilities,
+        records: records,
+        choices: choices,
+        errors: errors,
+    }.
+}

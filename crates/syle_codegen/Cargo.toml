@@ -1,0 +1,10 @@
+[package]
+name = "syle_codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+syle_ast = { workspace = true }
+syle_ir = { workspace = true }
+syle_types = { workspace = true }

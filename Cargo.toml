@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/syle_diagnostics",
+    "crates/syle_lexer",
+    "crates/syle_ast",
+    "crates/syle_parser",
+    "crates/syle_types",
+    "crates/syle_sema",
+    "crates/syle_safety",
+    "crates/syle_ir",
+    "crates/syle_opt",
+    "crates/syle_vm",
+    "crates/syle_codegen",
+    "crates/syle_stdlib",
+    "crates/syle_ai_bridge",
+    "crates/syle_lsp",
+    "crates/syle_cli",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/MohandasKosanam/syle-a"
+homepage = "https://mohandaskosanam.github.io/syle-a/"
+
+[workspace.dependencies]
+syle_diagnostics = { path = "crates/syle_diagnostics" }
+syle_lexer = { path = "crates/syle_lexer" }
+syle_ast = { path = "crates/syle_ast" }
+syle_parser = { path = "crates/syle_parser" }
+syle_types = { path = "crates/syle_types" }
+syle_sema = { path = "crates/syle_sema" }
+syle_safety = { path = "crates/syle_safety" }
+syle_ir = { path = "crates/syle_ir" }
+syle_opt = { path = "crates/syle_opt" }
+syle_vm = { path = "crates/syle_vm" }
+syle_codegen = { path = "crates/syle_codegen" }
+syle_stdlib = { path = "crates/syle_stdlib" }
+syle_ai_bridge = { path = "crates/syle_ai_bridge" }
+syle_lsp = { path = "crates/syle_lsp" }

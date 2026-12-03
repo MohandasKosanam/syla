@@ -1,0 +1,40 @@
+Edition 2026.
+
+// Self-hosting Syle compiler: Token definitions and lexical helpers.
+
+Define record Tok with
+    kind: String,
+    lexeme: String,
+    line: Integer,
+    col: Integer
+End.
+
+fn tok_new(kind: String, lexeme: String, line: Integer, col: Integer) -> Tok {
+    return Tok { kind: kind, lexeme: lexeme, line: line, col: col }.
+}
+
+fn tok_is_kw_ci(tok: &Tok, word: String) -> Boolean {
+    if tok.kind != "Ident" and tok.kind != "Kw" {
+        return false.
+    }
+    return tok.lexeme.lower() == word.lower().
+}
+
+fn tok_is_kind(tok: &Tok, k: String) -> Boolean {
+    return tok.kind == k.
+}
+
+fn tok_is_keyword_word(lower: String) -> Boolean {
+    let kws = [
+        "edition", "module", "use", "require", "capability",
+        "let", "be", "set", "to", "calculate", "as", "yield", "return",
+        "define", "function", "record", "choice", "constant",
+        "returning", "given", "with", "if", "then", "else", "end",
+        "while", "for", "from", "inclusive", "do", "repeat", "times",
+        "fn", "impl", "match", "case", "borrow", "clone", "mutably",
+        "mutable", "mut", "true", "false", "nothing",
+        "and", "or", "not", "plus", "minus", "equals", "is",
+        "multiplied", "divided", "by", "modulo", "break", "continue",
+    ].
+    return kws.contains(lower).
+}

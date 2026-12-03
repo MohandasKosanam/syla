@@ -1,0 +1,59 @@
+{
+  "name": "syle-language",
+  "displayName": "Syle Language Support",
+  "description": "Syntax highlighting and deterministic LSP support (diagnostics, completion, hover, code actions, definition, rename, formatting) for Syle (.syl).",
+  "version": "1.0.0",
+  "publisher": "MohandasKosanam",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MohandasKosanam/syle-a.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "activationEvents": [
+    "onLanguage:syle"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "syle",
+        "aliases": [
+          "Syle",
+          "syle"
+        ],
+        "extensions": [
+          ".syl"
+        ],
+        "filenames": [
+          "syle.toml"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "syle",
+        "scopeName": "source.syle",
+        "path": "./syntaxes/syle.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Syle",
+      "properties": {
+        "syle.server.path": {
+          "type": "string",
+          "default": "syle",
+          "description": "Path to the `syle` CLI executable invoked with `lsp`."
+        }
+      }
+    }
+  }
+}

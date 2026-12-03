@@ -1,0 +1,6 @@
+Edition 2026.
+Module MathHelpers.
+
+Define function square_int(n: Integer) returning Integer:
+    Return n * n.
+End.

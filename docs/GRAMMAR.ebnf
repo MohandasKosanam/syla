@@ -1,0 +1,225 @@
+(* Formal Grammar of the Syle Programming Language — Edition 2026 (v1.0.0) *)
+(* Matches crates/syle_lexer and crates/syle_parser deterministically.     *)
+
+program         = { statement } ;
+
+term            = "." | ";" ;
+newline_opt     = { NEWLINE } ;
+
+(* ---------- Top-Level & Block Statements ---------- *)
+
+statement       = edition_stmt
+                | module_stmt
+                | use_stmt
+                | require_cap_stmt
+                | use_ext_stmt
+                | extend_grammar_stmt
+                | extern_stmt
+                | let_stmt
+                | const_stmt
+                | calculate_stmt
+                | set_stmt
+                | yield_stmt
+                | return_stmt
+                | define_stmt
+                | to_fn_stmt
+                | fn_stmt
+                | impl_stmt
+                | if_stmt
+                | while_stmt
+                | repeat_stmt
+                | for_stmt
+                | match_stmt
+                | test_stmt
+                | assert_stmt
+                | break_stmt
+                | continue_stmt
+                | spawn_stmt
+                | assign_or_expr_stmt ;
+
+edition_stmt    = "Edition" , INT_LIT , term ;
+module_stmt     = "Module" , ident , term ;
+
+use_stmt        = ( "Use" | "Import" ) ,
+                  ( foreign_ffi_decl
+                  | [ "module" ] , mod_path , [ "as" , ident ] , term ) ;
+mod_path        = ( ident | STRING_LIT ) , { "::" , ident } ;
+
+require_cap_stmt = "Require" , ( "capability" | "capabilities" ) ,
+                   ident , { "," , ident } , term ;
+
+use_ext_stmt    = "Use" , "extension" , STRING_LIT ,
+                  [ "version" , STRING_LIT ] , term ;
+
+extend_grammar_stmt = "Extend" , "grammar" , "rule" , STRING_LIT ,
+                      "=>" , expr , term ;
+
+extern_stmt     = "Extern" , [ STRING_LIT ] ,
+                  [ "from" , STRING_LIT ] ,
+                  "fn" , ident , "(" , [ param_list ] , ")" ,
+                  [ "->" , type_expr ] ,
+                  [ "from" , STRING_LIT ] , term ;
+
+foreign_ffi_decl = "foreign" , [ "C" | STRING_LIT ] ,
+                   [ "function" | "fn" ] , ident ,
+                   [ "from" , STRING_LIT ] ,
+                   ( "(" , [ param_list ] , ")" | [ "given" , english_params ] ) ,
+                   [ ( "returning" | "->" ) , type_expr ] ,
+                   [ "from" , STRING_LIT ] , term ;
+
+let_stmt        = ( "Let" | "let" ) , [ "mutable" | "mut" ] ,
+                  ident , [ ":" , type_expr ] ,
+                  ( "be" | "=" ) , expr , term ;
+
+const_stmt      = ( "Constant" | "const" ) , ident ,
+                  [ ":" , type_expr ] ,
+                  ( "as" | "be" | "=" ) , expr , term ;
+
+calculate_stmt  = "Calculate" , ident , "as" , expr , term ;
+
+set_stmt        = "Set" , assign_target , ( "to" | "=" ) , expr , term ;
+assign_target   = ident , { "." , ident | "[" , expr , "]" } ;
+
+yield_stmt      = ( "Yield" | "Print" | "Output" | "Say" ) , expr , term ;
+return_stmt     = ( "Return" | "return" ) , [ expr ] , term ;
+break_stmt      = ( "Break" | "break" ) , term ;
+continue_stmt   = ( "Continue" | "continue" ) , term ;
+
+assert_stmt     = ( "Assert" | "assert" ) , expr ,
+                  [ "," , STRING_LIT ] , term ;
+
+spawn_stmt      = "Run" , "concurrently" , [ ":" ] , end_block ;
+
+(* ---------- Declarations ---------- *)
+
+define_stmt     = "Define" ,
+                  ( "function" , english_fn_body
+                  | "record" , record_decl
+                  | "choice" , choice_decl
+                  | "constant" , const_stmt ) ;
+
+to_fn_stmt      = "To" , english_fn_body ;
+fn_stmt         = "fn" , ident , [ generic_params ] ,
+                  "(" , [ param_list ] , ")" ,
+                  [ "->" , type_expr ] , brace_block ;
+
+english_fn_body = ident , [ generic_params ] ,
+                  ( "(" , [ param_list ] , ")" | [ "given" , english_params ] ) ,
+                  [ ( "returning" | "->" ) , type_expr ] ,
+                  [ ":" ] , end_block ;
+
+generic_params  = "<" , ident , { "," , ident } , ">" ;
+param_list      = param , { "," , param } ;
+param           = ownership_mode , ident , [ ":" , type_expr ] ;
+english_params  = param_en , { ( "," | "and" ) , param_en } ;
+param_en        = ownership_mode , ident , [ ( ":" | "as" ) , type_expr ] ;
+ownership_mode  = [ "own" | "move" | "mutably" , [ "borrow" ] | "borrow" | "&" , [ "mut" ] ] ;
+
+record_decl     = ident , [ generic_params ] ,
+                  ( [ "with" ] , field_list_opt , "End" , term
+                  | "{" , field_list_opt , "}" ) ;
+field_list_opt  = [ field_def , { "," , field_def } , [ "," ] ] ;
+field_def       = ident , ":" , type_expr ;
+
+choice_decl     = ident , [ generic_params ] ,
+                  ( [ "with" ] , variant_list_opt , "End" , term
+                  | "{" , variant_list_opt , "}" ) ;
+variant_list_opt = [ variant_def , { "," , variant_def } , [ "," ] ] ;
+variant_def     = ident , [ "(" , type_expr , { "," , type_expr } , ")" ] ;
+
+impl_stmt       = "impl" , ident , [ generic_params ] ,
+                  "{" , { fn_stmt } , "}" ;
+
+(* ---------- Control Flow ---------- *)
+
+if_stmt         = ( "If" | "if" ) , expr ,
+                  ( brace_block , [ "else" , ( if_stmt | brace_block ) ]
+                  | "then" , [ ":" ] , end_block_until_else ,
+                    [ "Else" , [ ":" ] , ( if_stmt | end_block ) ] ) ;
+
+while_stmt      = ( "While" | "while" ) , expr ,
+                  ( brace_block
+                  | [ "do" ] , [ ":" ] , end_block ) ;
+
+repeat_stmt     = "Repeat" , expr , "times" , [ ":" ] , end_block ;
+
+for_stmt        = ( "For" | "for" ) ,
+                  ( [ "each" ] , ident , "in" , expr ,
+                    ( brace_block | [ "do" ] , [ ":" ] , end_block )
+                  | ident , "from" , expr , "to" , expr , [ "inclusive" ] ,
+                    ( brace_block | [ "do" ] , [ ":" ] , end_block ) ) ;
+
+match_stmt      = ( "Match" | "match" ) , expr ,
+                  ( "{" , { match_arm_stmt } , "}" , [ term ]
+                  | [ ":" ] , { "case" , match_arm_en } , "End" , term ) ;
+
+match_arm_stmt  = pattern , "=>" , ( brace_block | stmt_or_expr_arm ) , [ "," ] ;
+match_arm_en    = pattern , ( "=>" | ":" ) , ( brace_block | expr , term | statement ) ;
+
+test_stmt       = "Test" , STRING_LIT ,
+                  ( brace_block | [ ":" ] , end_block ) ;
+
+brace_block     = "{" , { statement } , "}" ;
+end_block       = { statement } , "End" , term ;
+end_block_until_else = { statement } , ( "End" , term | (* stop before Else *) ) ;
+
+assign_or_expr_stmt = expr , [ assign_op , expr ] , term ;
+assign_op       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" ;
+
+(* ---------- Patterns & Types ---------- *)
+
+pattern         = "_"
+                | ident , [ "::" , ident ] , [ "(" , pattern_inner , ")" ]
+                | literal ;
+pattern_inner   = "_" | ident ;
+
+type_expr       = "&" , [ "mut" ] , type_expr
+                | "(" , [ type_expr , { "," , type_expr } ] , ")"
+                | ident , [ "<" , type_expr , { "," , type_expr } , ">" ] ;
+
+(* ---------- Expressions (Lowest to Highest Precedence) ---------- *)
+
+expr            = pipeline_expr ;
+pipeline_expr   = or_expr , { "|>" , or_expr } ;
+or_expr         = and_expr , { ( "or" | "||" ) , and_expr } ;
+and_expr        = eq_expr , { ( "and" | "&&" ) , eq_expr } ;
+eq_expr         = cmp_expr , [ eq_op , cmp_expr ] ;
+eq_op           = "==" | "!=" | "equals"
+                | "is" , [ "not" ] , "equal" , "to" ;
+
+cmp_expr        = range_expr , [ cmp_op , range_expr ] ;
+cmp_op          = "<" | "<=" | ">" | ">="
+                | "is" , ( "greater" , "than" , [ "or" , "equal" , "to" ]
+                         | "less" , "than" , [ "or" , "equal" , "to" ] ) ;
+
+range_expr      = add_expr , [ ( ".." | "..=" ) , add_expr ] ;
+add_expr        = mul_expr , { ( "+" | "-" | "plus" | "minus" ) , mul_expr } ;
+mul_expr        = pow_expr , { ( "*" | "/" | "%" | "times" | "modulo"
+                               | "multiplied" , "by" | "divided" , "by" ) , pow_expr } ;
+pow_expr        = unary_expr , [ ( "**" | "^" | "to" , [ "the" ] , "power" , "of" ) , pow_expr ] ;
+
+unary_expr      = ( "-" | "+" | "!" | "not" | "Borrow" | "Mutably" , "borrow"
+                  | "&" , [ "mut" ] | "Move" | "Clone" | "Await" | "await" ) , unary_expr
+                | postfix_expr ;
+
+postfix_expr    = primary_expr , { call_suffix | index_suffix | field_suffix
+                                 | "?" | "as" , type_expr } ;
+call_suffix     = "(" , [ expr , { "," , expr } , [ "," ] ] , ")" ;
+index_suffix    = "[" , expr , "]" ;
+field_suffix    = "." , ( ident | INT_LIT ) ;
+
+primary_expr    = literal
+                | "if" , expr , "then" , expr , "else" , expr
+                | "match" , expr , ( "{" , { match_arm_expr } , "}"
+                                   | [ ":" ] , { "case" , match_arm_expr } , "End" )
+                | "(" , [ expr , { "," , expr } , [ "," ] ] , ")"
+                | "[" , [ expr , { "," , expr } , [ "," ] ] , "]"
+                | "{" , [ map_entry , { "," , map_entry } , [ "," ] ] , "}"
+                | lambda_expr
+                | ident , "{" , [ record_field_init , { "," , record_field_init } , [ "," ] ] , "}"
+                | ident , { "::" , ident } ;
+
+literal         = INT_LIT | FLOAT_LIT | STRING_LIT | CHAR_LIT | "true" | "false" | "nothing" ;
+map_entry       = expr , ":" , expr ;
+record_field_init = ident , ":" , expr ;
+lambda_expr     = ( "fn" | "|" ) , ... ;

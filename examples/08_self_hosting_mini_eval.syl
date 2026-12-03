@@ -1,0 +1,34 @@
+Edition 2026.
+
+// Mini expression compiler / stack evaluator written in Syle (Self-Hosting Demonstration)
+// Evaluates space-separated Reverse Polish Notation (RPN) tokens deterministically.
+
+Define function eval_rpn(program_text: String) returning Result<Integer, String>:
+    let tokens = text::split(program_text, " ").
+    Let mutable stack be [0].
+    let _discard = stack.pop().
+
+    For each tok in tokens do:
+        If tok == "+" then:
+            let b = stack.pop().unwrap_or(0).
+            let a = stack.pop().unwrap_or(0).
+            stack.push(a + b).
+        Else if tok == "-" then:
+            let b = stack.pop().unwrap_or(0).
+            let a = stack.pop().unwrap_or(0).
+            stack.push(a - b).
+        Else if tok == "*" then:
+            let b = stack.pop().unwrap_or(0).
+            let a = stack.pop().unwrap_or(0).
+            stack.push(a * b).
+        Else:
+            let num = parse_int(tok)?.
+            stack.push(num).
+        End.
+    End.
+
+    return Ok(stack.pop().unwrap_or(0)).
+End.
+
+Yield eval_rpn("10 20 + 2 *").unwrap_or(-1).
+Yield eval_rpn("500 4 *").unwrap_or(-1).

@@ -1,0 +1,21 @@
+Edition 2026.
+Require capability Process.
+Use module std::py.
+
+// Stage 4A: Capability-gated interoperability example.
+// Dynamic C ABI bindings are declared with:
+//   Require capability Ffi.
+//   Extern "C" from "<shared_lib>" fn add_i64(a: Integer, b: Integer) -> Integer.
+//   Use foreign C function mul_f64 from "<shared_lib>" given x as Float, y as Float returning Float.
+
+Let py_res be py::eval_json("data['a'] * data['b'] + 2", "{\"a\": 6, \"b\": 7}").
+Match py_res:
+    case Ok(json_out) => Yield "Python eval_json -> " + json_out.
+    case Err(err_msg) => Yield "Python unavailable or errored: " + err_msg.
+End.
+
+Let sqrt_res be py::call("math", "sqrt", "[81]").
+Match sqrt_res:
+    case Ok(val) => Yield "Python math.sqrt(81) -> " + val.
+    case Err(err_msg) => Yield "Python call fallback: " + err_msg.
+End.

@@ -1,0 +1,124 @@
+Edition 2026.
+
+Require capability FileRead, SystemEnv.
+
+Use module token.
+Use module lexer.
+Use module ast.
+Use module parser.
+Use module ir.
+
+// Self-hosting Syle compiler frontend CLI (`selfhost/main.syl`).
+// Usage:
+//   syle run selfhost/main.syl -- <input.syl>
+//   native_selfhost.exe <input.syl>
+
+fn sh_parent_dir(path: String) -> String {
+    let chars = text::chars(path).
+    Let mutable last_sep be -1.
+    Let mutable i be 0.
+    while i < len(chars) {
+        if chars[i] == '/' or chars[i] == '\\' {
+            last_sep = i.
+        }
+        i = i + 1.
+    }
+    if last_sep < 0 {
+        return "".
+    }
+    return text::substring(path, 0, last_sep + 1).
+}
+
+fn sh_is_builtin_mod(name: String) -> Boolean {
+    let builtins = [
+        "std", "math", "text", "collections", "fs", "json", "time", "sys", "net", "concurrency", "py"
+    ].
+    return builtins.contains(name).
+}
+
+fn sh_expand_tokens(
+    file_path: String,
+    base_dir: String,
+    &mut visited: List<String>,
+    &mut out_tokens: List<Tok>,
+    &mut out_errors: List<String>,
+    strip_eof: Boolean
+) {
+    let file_res = fs::read_file(file_path).
+    match file_res {
+        Ok(src) => {
+            let lex_out = lex_source(src).
+            for err in lex_out.errors {
+                out_errors.push(err).
+            }
+            let toks = lex_out.tokens.
+            let n = len(toks).
+            Let mutable i be 0.
+            while i < n {
+                let t = toks[i].
+                if strip_eof and t.kind == "Eof" {
+                    i = i + 1.
+                    continue.
+                }
+                if t.lexeme.lower() == "use" and i + 1 < n {
+                    Let mutable j be i + 1.
+                    if toks[j].lexeme.lower() == "module" and j + 1 < n {
+                        j = j + 1.
+                    }
+                    let mod_tok = toks[j].
+                    if not sh_is_builtin_mod(Clone mod_tok.lexeme) and j + 1 < n and (toks[j + 1].kind == "Dot" or toks[j + 1].kind == "Semi") {
+                        let dep_path = Clone base_dir + Clone mod_tok.lexeme + ".syl".
+                        if fs::exists(Clone dep_path) and not visited.contains(Clone dep_path) {
+                            visited.push(Clone dep_path).
+                            sh_expand_tokens(dep_path, Clone base_dir, visited, out_tokens, out_errors, true).
+                            i = j + 2.
+                            continue.
+                        }
+                    }
+                }
+                out_tokens.push(t).
+                i = i + 1.
+            }
+        },
+        Err(msg) => {
+            out_errors.push("error[E0120]: Failed to read module `" + file_path + "`: " + msg).
+        },
+    }.
+}
+
+let cli = sys::args().
+if len(cli) == 0 {
+    Yield "error[E0000]: Expected input .syl file path argument.".
+    Assert false.
+} else {
+    let target_path = cli[0].
+    let base_dir = sh_parent_dir(Clone target_path).
+    Let mutable visited: List<String> be [Clone target_path].
+    Let mutable merged_toks: List<Tok> be [].
+    Let mutable merged_errs: List<String> be [].
+    sh_expand_tokens(
+        target_path,
+        base_dir,
+        Mutably borrow visited,
+        Mutably borrow merged_toks,
+        Mutably borrow merged_errs,
+        false
+    ).
+    if len(merged_toks) == 0 {
+        for err in merged_errs {
+            Yield err.
+        }
+        Assert false.
+    } else {
+        let prog = parse_source(merged_toks, merged_errs).
+        if len(prog.errors) > 0 {
+            for err in prog.errors {
+                Yield err.
+            }
+            Assert false.
+        } else {
+            let ir_text = emit_ir(Borrow prog).
+            Yield ir_text.
+        }
+    }
+}

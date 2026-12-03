@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  test-matrix:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Setup Node.js for WASM parity and playground verification
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run Clippy with zero warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run full workspace test suite
+        run: cargo test --workspace
+
+      - name: Build release CLI binary
+        run: cargo build --release --bin syle
+
+      - name: Run Syle conformance test suite
+        shell: bash
+        run: ./target/release/syle test conformance/spec_suite.syl
+
+      - name: Verify playground JS syntax & static bundle export
+        shell: bash
+        run: |
+          node --check playground/app.js
+          node --check scripts/package-vscode.js
+          ./target/release/syle playground --export-static dist/playground

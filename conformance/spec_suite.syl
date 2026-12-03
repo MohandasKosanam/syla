@@ -1,0 +1,185 @@
+Edition 2026.
+
+Define function add_ints(a: Integer, b: Integer) returning Integer:
+    Return a + b.
+End.
+
+Define record SpecProfile with
+    handle: String,
+    level: Integer
+End.
+
+Define record SpecUser with
+    profile: SpecProfile
+End.
+
+Define choice SpecExpr with
+    Num(Integer),
+    Pair(Integer, Integer)
+End.
+
+fn safe_div(a: Integer, b: Integer) -> Result<Integer, String> {
+    if b == 0 {
+        return Err("zero").
+    }
+    return Ok(a / b).
+}
+
+fn eval_twice(a: Integer, b: Integer) -> Result<Integer, String> {
+    let q = safe_div(a, b)?.
+    return Ok(q * 2).
+}
+
+Test "controlled english and mathematical equivalence":
+    Let price be 500.
+    Let quantity be 4.
+    Calculate t1 as price multiplied by quantity.
+    t2 = price * quantity.
+    Assert t1 equals t2.
+    Assert t1 is equal to 2000.
+End.
+
+Test "control flow and functions":
+    Assert add_ints(17, 25) == 42.
+    Let mutable sum be 0.
+    For i from 1 to 5 inclusive do:
+        Set sum to sum + i.
+    End.
+    Assert sum == 15.
+End.
+
+Test "collections and higher order lambdas":
+    let nums = [1, 2, 3, 4].
+    let doubled = nums.map(|x| x * 2).
+    Assert doubled[2] == 6.
+    Assert collections::sum(doubled) == 20.
+End.
+
+Test "json roundtrip":
+    let s = json::stringify([1, 2, 3]).
+    Assert s == "[1,2,3]".
+    let parsed = json::parse("{\"ok\": true}").
+    Assert parsed.is_ok().
+End.
+
+Test "chained dot access and negative float english literals":
+    Let temp be -12.5.
+    Let delta be -5.0 plus -3.5.
+    Assert temp == -12.5.
+    Assert delta == -8.5.
+
+    Let mutable u be SpecUser { profile: SpecProfile { handle: "ada", level: 7 } }.
+    Assert u.profile.handle == "ada".
+    Set u.profile.level to 9.
+    Assert u.profile.level == 9.
+
+    Let nested be ((10, 20), (30, 40)).
+    Assert nested.0.1 == 20.
+    Assert nested.1.0 == 30.
+End.
+
+Test "choices pattern matching and closures":
+    Let base be 5.
+    let add_base = |x| x + base.
+    Assert add_base(7) == 12.
+
+    Let e1 be SpecExpr::Num(11).
+    Let e2 be SpecExpr::Pair(4, 6).
+    let v1 = match e1 {
+        SpecExpr::Num(n) => n,
+        SpecExpr::Pair(a, b) => a + b,
+    }.
+    let v2 = match e2 {
+        SpecExpr::Num(n) => n,
+        SpecExpr::Pair(a, b) => a + b,
+    }.
+    Assert v1 == 11.
+    Assert v2 == 10.
+End.
+
+Test "result option combinators and try propagation":
+    Assert eval_twice(20, 4).unwrap_or(-1) == 10.
+    Assert eval_twice(20, 0).unwrap_or(-1) == -1.
+
+    let opt = Some(10).map(|x| x + 5).and_then(|x| if x > 10 then Some(x * 2) else None).
+    Assert opt.is_some().
+    Assert not opt.is_none().
+    Assert opt.unwrap() == 30.
+    Assert None.unwrap_or(99) == 99.
+
+    let ok_res: Result<Integer, String> = Ok(4).
+    let mapped_ok = ok_res.map(|x| x * 3).and_then(|x| Ok(x + 1)).
+    Assert mapped_ok.is_ok().
+    Assert not mapped_ok.is_err().
+    Assert mapped_ok.unwrap() == 13.
+
+    let err_res: Result<Integer, Integer> = Err(404).
+    let mapped_err = err_res.map(|x| x + 1).map_err(|e| e + 1000).
+    Assert mapped_err.is_err().
+    Assert mapped_err.unwrap_or(-5) == -5.
+End.
+
+Test "deterministic sets and expanded maps":
+    Let mutable s1: Set<Integer> be Set::new().
+    Assert s1.is_empty().
+    Assert s1.insert(30).
+    Assert s1.insert(10).
+    Assert not s1.insert(10).
+    Assert s1.contains(30).
+    Assert s1.len() == 2.
+    Assert len(s1) == 2.
+
+    Let mutable s2: Set<Integer> be collections::set_new().
+    let _i1 = s2.insert(20).
+    let _i2 = s2.insert(30).
+
+    let u = collections::union(s1, s2).
+    Assert u.to_list() == [10, 20, 30].
+    let inter = collections::intersection(s1, s2).
+    Assert inter.to_list() == [30].
+    Assert s1.remove(10).
+    Assert not s1.remove(999).
+    Assert s1.len() == 1.
+
+    Let mutable m be {"b": 2, "a": 1}.
+    Assert not m.is_empty().
+    let entries = m.entries().
+    Assert len(entries) == 2.
+    Assert entries[0].0 == "a".
+    Assert entries[0].1 == 1.
+    let removed = m.remove("a").
+    Assert removed.unwrap_or(0) == 1.
+    Assert m.remove("a").is_none().
+    Assert m.len() == 1.
+End.
+
+Test "text utilities and string methods":
+    Assert text::pad_left("7", 3, "0") == "007".
+    Assert "7".pad_right(3, "0") == "700".
+    Assert text::repeat("ab", 3) == "ababab".
+    Assert "ha".repeat(2) == "haha".
+    let lines = "alpha\nbeta".lines().
+    Assert len(lines) == 2.
+    Assert lines[1] == "beta".
+    Assert text::lines("one\ntwo")[0] == "one".
+    Assert text::index_of("hello syle", "syle").unwrap_or(-1) == 6.
+    Assert "hello".index_of("xyz").is_none().
+End.
+
+Test "borrowing cloning and channel concurrency":
+    Let original be [10, 20, 30].
+    let v1 = Borrow original.
+    let v2 = Borrow original.
+    Assert len(v1) == 3.
+    Assert len(v2) == 3.
+    Let copy_list be Clone original.
+    Assert len(copy_list) == 3.
+
+    let ch = Channel::new().
+    let worker = spawn {
+        ch.send(123).
+        return 456.
+    }.
+    Assert ch.recv() == 123.
+    Assert await worker == 456.
+End.

@@ -1,0 +1,93 @@
+# Syle Language Specification (Edition 2026, v0.1)
+
+## 1. Lexical Structure & Terminators
+- Statements end with `.` or `;` (or close naturally at block boundaries `}` / `End.`).
+- Numeric literals: decimal integers (`500`, `1_000`), hex (`0xFF`), binary (`0b1010`), floats (`99.50`, `1.5e-2`). A trailing `.` after digits (e.g. `500.` or `99.50.`) is lexed as a statement terminator when not followed by digits.
+- Comments: `// line`, `# line`, and nested `/* block */`.
+
+## 2. Unified Expression Styles
+
+### Controlled English
+```syle
+Let price be 500.
+Let quantity be 4.
+Calculate total as price multiplied by quantity.
+Yield total.
+```
+
+### Conventional & Mathematical
+```syle
+price = 500.
+quantity = 4.
+total = price * quantity.
+Yield total.
+```
+
+### Explicit Type Annotations
+```syle
+Let count be an integer with value 10.
+let rate: Float = 0.15.
+Let mutable sum be 0.
+Define constant PI as 3.14159.
+```
+
+## 3. Ambiguity Guard
+Free-form ungrammatical English sentences (e.g., `Make the application better.`) are deterministically rejected with diagnostic `E0105`. Syle never guesses program intent via AI or heuristic fallbacks.
+
+## 4. Operators & Precedence (Lowest to Highest)
+1. Pipeline: `|>`
+2. Logical OR: `||`, `or`
+3. Logical AND: `&&`, `and`
+4. Relational (non-chaining): `==`, `!=`, `<`, `<=`, `>`, `>=`, `equals`, `is equal to`, `is not equal to`, `is less than`, `is greater than`, `is at least`, `is at most`
+5. Range: `..`, `..=`
+6. Additive: `+`, `-`, `plus`, `minus`
+7. Multiplicative: `*`, `/`, `%`, `times`, `multiplied by`, `divided by`, `modulo`
+8. Power (right-associative): `**`, `^`, `to the power of`
+9. Unary: `-`, `+`, `!`, `not`, `Borrow`, `Mutably borrow`, `&`, `&mut`, `Move`, `Clone`, `Await`
+10. Postfix: `(...)`, `[...]`, `.field`, `.method(...)`, `?`, `as <Type>`
+
+## 5. Control Flow & Functions
+- Conditional expression: `if cond then expr else expr`
+- Conditional block: `If cond then: ... Else: ... End.` or `if cond { ... } else { ... }`
+- Loops:
+  - `While cond do: ... End.` / `while cond { ... }`
+  - `Repeat n times: ... End.`
+  - `For each item in collection do: ... End.`
+  - `For i from start to end [inclusive] do: ... End.`
+- Functions:
+  - `Define function name(a: Integer, b: Integer) returning Integer: ... End.`
+  - `To name given a: Integer, b: Integer returning Integer: ... End.`
+  - `fn name(a: Integer, b: Integer) -> Integer { ... }`
+- Pattern Matching:
+  - `Match expr: case Pat => ... End.` / `match expr { Pat => ... }`
+
+## 6. Types, Records, Choices, and Error Handling
+- Built-in primitives: `Integer`, `Float`, `Boolean`, `Character`, `String`, `Unit` (`nothing`).
+- Composites & generics: `List<T>`, `Map<K, V>`, `Tuple`, `Option<T>`, `Result<T, E>`, `Task<T>`, `Channel<T>`.
+- User-defined algebraic types: `Define record ... End.` / `struct ... { ... }`, `Define choice ... End.` / `enum ... { ... }`, `impl Name { ... }`.
+- Error propagation via `Result<T, E>` / `Option<T>` and `?`.
+
+## 7. Ownership & Borrowing
+- Primitives and shared references implement `Copy`; heap/composite values (`String`, `List`, `Map`, `Record`, `Choice`, `Channel`, `Task`, `&mut T`) use move semantics.
+- Enforces: no use-after-move (`E0301`), exclusive mutable borrowing (`E0302`), mutability requirements (`E0303`), no moves while borrowed (`E0304`), no outer moves inside loops (`E0305`), and no dangling local reference returns (`E0306`).
+
+## 8. Capability Security
+External system capabilities are governed statically and at runtime:
+`FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `Time`, `Concurrency`, `Ffi`.
+Declare required capabilities explicitly with `Require capability FileRead, FileWrite.`.
+
+## 9. Scoped Grammar Extensions
+- Built-in domain extensions: `Use extension "finance" version "1.0".`, `Use extension "physics" version "1.0".`
+- Custom scoped rules: `Extend grammar rule "double <x>" => x * 2.` (validated against core keyword and duplicate rule collisions `E0152`).
+
+## 10. Dynamic C-ABI FFI, Python Bridge & Packages
+- External C-ABI declarations (strictly gated by `Require capability Ffi.` and `[capabilities]` in `syle.toml`):
+  - Conventional: `Extern "C" from "libname" fn add_i64(a: Integer, b: Integer) -> Integer.`
+  - Controlled English: `Use foreign C function add_i64 from "libname" given a as Integer, b as Integer returning Integer.`
+  - Supported C-ABI scalar/string types: `Integer` (`i64`), `Float` (`f64`), `Boolean` (`bool`), `Text`/`String` (`*const c_char`), `Unit` (`()`).
+- Python JSON bridge (`std::py`, gated by `Require capability Process.`):
+  - `py::eval_json(code, input_json) -> Result<String, String>`
+  - `py::call(module, func, args_json) -> Result<String, String>`
+- Package management (`syle.toml` `[dependencies]` + `syle.lock`):
+  - Local path dependencies (`[dependencies] name = { path = "../dep", version = "0.1.0" }`).
+  - `syle pkg lock` writes deterministic SHA-256 `syle.lock`; `syle pkg audit` and compiler checks enforce transitive capability bounds against root `syle.toml`.
