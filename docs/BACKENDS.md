@@ -18,12 +18,15 @@ Legend: **E** = executed and compared against an independently expected result,
 | Structural equality (list/tuple/set/map/record/choice) | E | E | E | E | `deep_equality_collections_and_ordering_parity` |
 | `Character` ordering, Unicode text storage | E | E | E | E | same test; `examples/apps/dual/text_stats_*` |
 | Sets: `insert`/`contains`/`remove`/`len`/`to_list` | E | E | E | E | `deep_equality_collections_and_ordering_parity` |
-| Maps: sorted `keys`/`values`/`entries`, `contains_key`, `remove` | E | E | E | E | same test, `conformance/spec_suite.syl` |
+| Maps: sorted `keys`/`values`/`entries`, `contains_key`, `get`, `insert`, `remove` | E | E | E | E | same test, `conformance/spec_suite.syl`, app 10 on all four backends |
+| Function types `(T) -> U`, closures, higher-order calls | E | E | E | E | `semantic_reliability::function_typed_parameters_accept_closures_on_vm_and_native`, `c99_backend_executes_application_programs_with_vm_parity`, app 10 |
+| `collections::sort`, `List.sort`, `List.reverse` | E | E | E | E | `spec_suite`, app 10 C99/VM parity |
 | Match guards, block arms, destructuring | E | E | E | E | `match_guard_scoping_and_punctuation_free_match_parity`, `conformance/spec_suite.syl` |
 | `match ... with` (punctuation-free) | E | E | E | E | `match_guard_scoping_and_punctuation_free_match_parity` |
 | Traits, default methods, bounded generics | E | E | E | E | `spec_suite`, `c99_backend_executes_traits_combinators_tuples_and_paths_matching_vm`, application 7 |
 | Lists/tuples: `map`/`filter`/`fold`/`find`/`any`/`all`/`zip`/`enumerate`/`slice` | E | E | E | E | `spec_suite`, `c99_backend_executes_...`, applications 3/7 |
 | `text::split_once`, `text::split/lines/trim/pad_left/chars`, `path::*` | E | E | E | E | `spec_suite`, application 4, dual text statistics |
+| `String` methods: codepoint `len`, Unicode `trim`, `contains`/`starts_with`/`ends_with`/`repeat`, ASCII `upper`/`lower` | E | E | E | E | app 10 C99/VM parity; C99 rejects non-ASCII `upper`/`lower` explicitly instead of using byte-wise case mapping |
 | `Option`/`Result` combinators and `?` propagation | E | E | E | E | `spec_suite`, examples 01-12 |
 | Records and choices (`Define record/choice`, `impl`) | E | E | E | E | applications 2/6/7, `spec_suite` |
 | Multi-module programs (`Use module`) | E | E | E | E | application 6 (native + VM), `module_system` tests |
@@ -47,9 +50,13 @@ Legend: **E** = executed and compared against an independently expected result,
   on the VM or native backend.
 - **C99** has no task or channel runtime; such programs exit non-zero with an
   explicit "Unsupported builtin" error instead of emulating concurrency.
-- **C99** compiles a self-contained program: no FFI, tasks or channels. Sets and
-  maps are implemented in the emitted runtime, including deterministic sorted key
-  order.
+- **C99** compiles a self-contained program: no FFI, tasks or channels.
+  Closures and function values are supported by the emitted runtime, as are sets,
+  maps with `get`/`insert`/`entries` and `collections::sort` (stable, ascending),
+  all following the VM’s semantics. String `len`, `trim`, `contains`,
+  `starts_with`, `ends_with` and `repeat` operate on UTF-8, exactly like the VM;
+  `upper`/`lower` are ASCII-only and **fail explicitly** for non-ASCII text
+  rather than silently computing a different case mapping.
 - **Native** lowers to standalone Rust and therefore inherits `rustc` availability;
   it supports the widest host surface (filesystem, Python, C ABI, concurrency).
 - Direct machine-code generation (Cranelift or a hand-written x86-64 emitter) is

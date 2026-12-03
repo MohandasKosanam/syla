@@ -1,0 +1,15 @@
+objective	outcome	evidence	limitation
+phase1_semantic_reliability	IMPLEMENTED_AND_VERIFIED	semantic_reliability.rs (9 tests): map keys E0227, -0.0 set contract, nested equality/hash, optimizer vs --no-opt corpus + traps, WASM sync warning	none for the tested surface
+phase2_ownership_borrowing	IMPLEMENTED_PARTIALLY_VERIFIED	ownership_intelligence.rs (13 tests): E0303/E0304 fixes, E0301/E0302/E0305, partial moves, reinit, method receivers, implicit borrow, reborrow	no move-then-reinitialize inside loops (E0305 still required; documented)
+phase3_controlled_english	IMPLEMENTED_PARTIALLY_VERIFIED	existing English/concise/hybrid forms; 3-form equivalence on invoice and students	no contextual pronoun inference introduced (deliberate)
+phase4_types_abstraction	IMPLEMENTED_AND_VERIFIED	function types (T)->U parse/type/format/execute; closure parameter inference; list<T> body annotations; reference reads/indexing	single-function-type arity only
+phase5_effects_capabilities	IMPLEMENTED_AND_VERIFIED	closures and generic calls enforce E0401 (probes + existing suite); no bypass through indirect paths found	-
+phase6_execution_model	IMPLEMENTED_PARTIALLY_VERIFIED	VM/native threads, channel ordering, task trap propagation; WASM deterministic inline profile with stderr warning; C99 rejects with named builtin	WASM has no true parallelism (explicit profile)
+phase7_formatter	IMPLEMENTED_AND_VERIFIED	formatter_roundtrip.rs (5), LSP protocol test, CLI refusal/staging safety	-
+phase8_stdlib_coherence	IMPLEMENTED_PARTIALLY_VERIFIED	map key restriction E0227; sorted map iteration; scalar round-trips	no shared metadata refactor across compiler/LSP/backends
+phase9_backends	IMPLEMENTED_PARTIALLY_VERIFIED	c99.rs closures, string methods, maps get/insert/entries, collections::sort; c99_backend.rs app parity (9, 10); named unsupported diagnostics	no direct machine-code backend (deferred); WASM app parity harness still import-limited
+phase10_applications	IMPLEMENTED_AND_VERIFIED	applications.rs (14 tests): apps 09-12, hybrids, 3-form IR equivalence	-
+phase11_diagnostics	IMPLEMENTED_AND_VERIFIED	E0202 reference/owned alternatives; C99 named method/builtin errors; help text probe	-
+phase12_toolchain	IMPLEMENTED_PARTIALLY_VERIFIED	LSP formatting preserves comments; formatter CLI safety	no new LSP tests for function-type hover/completion
+phase13_self_hosting	DEFERRED	existing components unchanged	compiler-generation fixpoint not attempted
+phase14_complexity	IMPLEMENTED_AND_VERIFIED	no new dependencies; bounded runtime additions; OFFline builds preserved	-

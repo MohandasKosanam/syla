@@ -1,0 +1,464 @@
+   Compiling syle_codegen v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_codegen)
+   Compiling syle_cli v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.43s
+     Running unittests src\lib.rs (target\debug\build\syle_ai_bridge/b008d09a5cbdf352\out\syle_ai_bridge-b008d09a5cbdf352.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\syle_ast/dc34a49aee7e1b2f\out\syle_ast-dc34a49aee7e1b2f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\build\syle_cli/b1c1cde561af435c\out\syle-b1c1cde561af435c.exe)
+
+running 10 tests
+test playground::tests::base64_matches_rfc4648_vectors ... ok
+test manifest::tests::rejects_unsupported_edition_and_unknown_capability ... ok
+test playground::tests::host_and_origin_loopback_guards ... ok
+test manifest::tests::parses_manifest_sections_and_multiline_arrays ... ok
+test pkg::tests::sha256_matches_nist_vectors ... ok
+test pipeline::tests::end_to_end_set_map_text_combinators_vm_exec ... ok
+test repl_tests::repl_supports_multiline_blocks_and_meta_commands ... ok
+test manifest::tests::scaffolds_and_discovers_project_upward ... ok
+test tools::tests::generates_markdown_docs_and_mermaid_graph ... ok
+test pipeline::tests::manifest_enforces_edition_capabilities_and_module_paths ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests\adversarial_compiler.rs (target\debug\build\syle_cli/2b5d7b1419d7df15\out\adversarial_compiler-2b5d7b1419d7df15.exe)
+
+running 37 tests
+test adv_16_fail_dangling_operator_in_english_expression ... ok
+test adv_06_fail_malformed_multi_dot_float_e0010 ... ok
+test adv_07_fail_missing_statement_period_after_chained_access_e0101 ... ok
+test adv_10_pass_negative_scientific_hex_and_binary_english ... ok
+test adv_02_pass_chained_record_field_mutation_english_and_conventional ... ok
+test adv_01_pass_chained_record_field_access_before_statement_period ... ok
+test adv_08_fail_unknown_chained_record_field_e0211 ... ok
+test adv_04_pass_chained_call_field_index_and_method_before_period ... ok
+test adv_09_pass_negative_float_english_let_and_calculate ... ok
+test adv_11_fail_invalid_float_exponent_e0009 ... ok
+test adv_12_fail_integer_literal_overflow_e0008 ... ok
+test adv_03_pass_chained_tuple_index_dots_and_statement_period ... ok
+test adv_14_fail_chained_symbolic_and_english_comparisons_e0107 ... ok
+test adv_15_fail_chained_range_expression_e0107 ... ok
+test adv_13_fail_free_form_english_sentences_e0105 ... ok
+test adv_05_pass_float_literal_adjacent_to_statement_period ... ok
+test adv_22_fail_conditional_move_in_branch_used_after_if_e0301 ... ok
+test adv_18_pass_nll_branch_borrow_dead_before_else_and_after_if ... ok
+test adv_17_pass_nested_hybrid_parenthesized_expressions ... ok
+test adv_23_pass_partial_record_field_move_allows_copy_sibling ... ok
+test adv_25_fail_reuse_moved_record_field_e0301 ... ok
+test adv_19_fail_branch_borrow_conflict_when_borrow_live_after_if_e0302 ... ok
+test adv_24_pass_partial_record_move_two_distinct_non_copy_fields ... ok
+test adv_20_pass_nll_match_arm_borrow_released_before_mutation ... ok
+test adv_26_fail_use_whole_record_after_partial_field_move_e0301 ... ok
+test adv_27_fail_conditional_partial_record_move_blocks_whole_record_e0301 ... ok
+test adv_21_fail_match_arm_borrow_conflict_before_match_e0302 ... ok
+test adv_31_fail_spawn_capture_move_invalidates_outer_use_e0301 ... ok
+test adv_28_fail_closure_capture_move_invalidates_outer_use_e0301 ... ok
+test adv_32_fail_spawn_inside_loop_move_outer_var_e0305 ... ok
+test adv_30_pass_closure_nll_allows_mutation_after_last_call ... ok
+test adv_29_fail_closure_borrow_blocks_outer_mutation_while_live_e0302 ... ok
+test adv_33_fail_spawn_capture_borrowed_reference_e0306 ... ok
+test adv_36_fail_capability_and_extension_errors ... ok
+test adv_35_fail_immutability_type_try_and_await_errors ... ok
+test adv_34_pass_spawn_cloning_and_channel_sharing ... ok
+test adv_37_fail_ambiguity_corpus_and_deferred_ask ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\applications.rs (target\debug\build\syle_cli/7fd9548a443504ec\out\applications-7fd9548a443504ec.exe)
+
+running 14 tests
+test filesystem_automation_application_qualifies ... ok
+test dual_form_pairs_have_expected_results ... ok
+test student_results_application_qualifies ... ok
+test json_configuration_application_qualifies ... ok
+test invoice_application_qualifies ... ok
+test multi_module_inventory_application_qualifies ... ok
+test interactive_calculator_qualifies ... ok
+test generic_collections_application_qualifies ... ok
+test csv_application_qualifies ... ok
+test sales_report_application_qualifies ... ok
+test expense_tracker_multi_module_application_qualifies ... ok
+test data_pipeline_application_qualifies ... ok
+test rule_engine_application_qualifies ... ok
+test dual_form_pairs_are_ir_and_output_equivalent ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 42.85s
+
+     Running tests\backend_parity.rs (target\debug\build\syle_cli/9d8f283331a0a4e7\out\backend_parity-9d8f283331a0a4e7.exe)
+
+running 5 tests
+test differential_parity_runtime_trap_fails_across_all_backends ... ok
+test differential_parity_explicit_console_read_line_and_parse_int ... ok
+test differential_parity_numeric_semantics_and_division_by_zero ... ok
+test differential_parity_examples_01_through_09 ... ok
+test differential_parity_closures_choices_try_sets_maps_and_combinators ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.09s
+
+     Running tests\c99_backend.rs (target\debug\build\syle_cli/06b9b44cd20d6ab6\out\c99_backend-06b9b44cd20d6ab6.exe)
+
+running 3 tests
+test c99_backend_emits_valid_c99_for_core_features_and_matches_vm_when_cc_present ... ok
+test c99_backend_executes_traits_combinators_tuples_and_paths_matching_vm ... ok
+test c99_backend_executes_application_programs_with_vm_parity ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.21s
+
+     Running tests\conformance.rs (target\debug\build\syle_cli/7815f96be86daa3d\out\conformance-7815f96be86daa3d.exe)
+
+running 10 tests
+test verifies_diagnostic_json_and_ai_bridge_isolation ... ok
+test enforces_ownership_borrowing_and_lifetimes ... ok
+test optimizer_preserves_semantics_and_folds_constants ... ok
+test supports_scoped_grammar_extensions_and_rejects_collisions ... ok
+test all_four_syntax_styles_produce_identical_ir_and_output ... ok
+test rejects_ambiguous_english_and_static_errors ... ok
+test enforces_capability_security_static_and_runtime ... ok
+test executes_concurrency_closures_records_choices_and_self_hosting_eval ... ok
+test emits_and_executes_wasm_and_native_and_c_header ... ok
+test cli_end_to_end_and_native_self_hosting_eval ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.15s
+
+     Running tests\console_io.rs (target\debug\build\syle_cli/ec60ec625335c45d\out\console_io-ec60ec625335c45d.exe)
+
+running 4 tests
+test read_line_keeps_empty_string_at_eof ... ok
+test denied_console_capability_fails_explicitly ... ok
+test console_is_default_allowed_but_privileged_capabilities_are_not ... ok
+test eof_loop_parity_across_backends ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.11s
+
+     Running tests\ffi_and_packages.rs (target\debug\build\syle_cli/991afaaa3771a171\out\ffi_and_packages-991afaaa3771a171.exe)
+
+running 3 tests
+test local_dependencies_lockfile_and_transitive_capability_audit ... ok
+test c_abi_dynamic_ffi_works_across_vm_and_native_and_enforces_capability ... ok
+test python_bridge_enforces_python_host_capability_and_executes_when_available ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.46s
+
+     Running tests\formatter_roundtrip.rs (target\debug\build\syle_cli/0c230223e98cc876\out\formatter_roundtrip-0c230223e98cc876.exe)
+
+running 5 tests
+test formatter_never_overwrites_malformed_source ... ok
+test formatter_refuses_style_conversion_that_would_drop_comments ... ok
+test formatter_write_back_is_validated_and_publishes_comments ... ok
+test formatter_places_nested_and_trailing_comments_on_their_constructs ... ok
+test formatter_preserves_comments_idempotently_and_keeps_semantics ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.03s
+
+     Running tests\fuzz_robustness.rs (target\debug\build\syle_cli/7f9bfd94929755ba\out\fuzz_robustness-7f9bfd94929755ba.exe)
+
+running 1 test
+test deterministic_zero_panic_compiler_and_lsp_fuzz_suite ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.76s
+
+     Running tests\manifest_and_lsp.rs (target\debug\build\syle_cli/ffaff5bb79336979\out\manifest_and_lsp-ffaff5bb79336979.exe)
+
+running 7 tests
+test real_syle_lsp_exit_without_shutdown_returns_nonzero ... ok
+test real_syle_lsp_stdio_completion_code_action_and_rename ... ok
+test manifest_edition_mismatch_reports_e0160 ... ok
+test real_syle_lsp_stdio_full_json_rpc_transcript ... ok
+test manifest_upward_discovery_custom_module_paths_and_standalone_compat ... ok
+test cli_syle_init_scaffolds_project_and_runs_check_run_test ... ok
+test manifest_capability_allow_and_deny_and_cli_runtime_deny_enforcement ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests\module_system.rs (target\debug\build\syle_cli/410bfd44654d8aca\out\module_system-410bfd44654d8aca.exe)
+
+running 3 tests
+test shared_diagnostics_confinement_helpers_enforce_root_boundaries ... ok
+test circular_imports_report_e0123_while_diamonds_succeed ... ok
+test module_aliases_visibility_and_colliding_names_parity ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.14s
+
+     Running tests\ownership_intelligence.rs (target\debug\build\syle_cli/f2b92893838248e1\out\ownership_intelligence-f2b92893838248e1.exe)
+
+running 13 tests
+test conflicting_shared_and_exclusive_borrows_are_rejected ... ok
+test loop_carried_moves_are_rejected_after_transfer ... ok
+test reference_argument_mismatch_explains_safe_alternatives ... ok
+test field_mutation_through_a_live_shared_borrow_is_rejected ... ok
+test reads_and_moves_while_exclusively_borrowed_are_rejected ... ok
+test partial_moves_keep_siblings_usable_and_reject_the_moved_field ... ok
+test reinitialization_after_a_move_is_allowed_and_observable ... ok
+test local_reference_reborrows_into_borrow_parameters ... ok
+test mutation_through_a_shared_borrow_parameter_is_rejected ... ok
+test implicit_borrow_arguments_do_not_move_and_mutably_borrow_updates_caller ... ok
+test borrowed_collections_are_iterable_indexable_and_length_aware ... ok
+test closure_captures_and_generic_calls_respect_ownership ... ok
+test methods_with_borrow_and_mutably_borrow_receivers_work_and_respect_aliasing ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.18s
+
+     Running tests\playground_and_bench.rs (target\debug\build\syle_cli/9759abc1c61723cd\out\playground_and_bench-9759abc1c61723cd.exe)
+
+running 2 tests
+test playground_server_compiles_and_executes_returned_wasm ... ok
+test playground_export_static_and_benchmark_smoke ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.46s
+
+     Running tests\release_v1.rs (target\debug\build\syle_cli/aa75446794ae4076\out\release_v1-aa75446794ae4076.exe)
+
+running 1 test
+test version_frozen_to_v1_and_docs_workflows_installers_complete ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+
+     Running tests\security_hardening.rs (target\debug\build\syle_cli/b46c7cf1794a71b6\out\security_hardening-b46c7cf1794a71b6.exe)
+
+running 3 tests
+test cli_and_lsp_reject_module_path_traversal_with_e0122 ... ok
+test playground_enforces_loopback_body_cap_cors_and_path_confinement ... ok
+test runtime_capability_denials_halt_operations_before_side_effects ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests\selfhost_bootstrap.rs (target\debug\build\syle_cli/4c2fa25935c90b24\out\selfhost_bootstrap-4c2fa25935c90b24.exe)
+
+running 2 tests
+test selfhost_bootstrap_parity_across_vm_native_and_rust_compiler ... ok
+test selfhost_stage2_fixpoint_parity has been running for over 60 seconds
+test selfhost_stage2_fixpoint_parity ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 61.99s
+
+     Running tests\semantic_edge_cases.rs (target\debug\build\syle_cli/202c7cd779f0bb12\out\semantic_edge_cases-202c7cd779f0bb12.exe)
+
+running 6 tests
+test duplicate_method_implementation_is_rejected ... ok
+test unrecognized_english_diagnostics_are_actionable ... ok
+test numeric_boundary_semantics_parity ... ok
+test match_guard_scoping_and_punctuation_free_match_parity ... ok
+test deep_equality_collections_and_ordering_parity ... ok
+test numeric_traps_fail_across_all_backends ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.61s
+
+     Running tests\semantic_reliability.rs (target\debug\build\syle_cli/66084e203db27ede\out\semantic_reliability-66084e203db27ede.exe)
+
+running 9 tests
+test wasm_build_warns_that_tasks_run_synchronously ... ok
+test map_keys_are_restricted_to_scalar_types_at_compile_time ... ok
+test optimizer_preserves_observable_order_and_traps ... ok
+test scalar_map_keys_round_trip_on_vm_and_native ... ok
+test optimizer_preserves_the_whole_example_corpus ... ok
+test structural_equality_covers_nested_composites ... ok
+test function_typed_parameters_accept_closures_on_vm_and_native ... ok
+test float_sets_keep_the_equality_contract_for_negative_zero ... ok
+test nested_tuple_and_list_keys_hash_consistently_in_sets ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.99s
+
+     Running unittests src\lib.rs (target\debug\build\syle_codegen/707592b5d1bc7f50\out\syle_codegen-707592b5d1bc7f50.exe)
+
+running 2 tests
+test wasm::tests::wasm_lowers_closures_variants_and_collections ... ok
+test wasm::tests::wasm_magic_and_wat_exports ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\build\syle_diagnostics/250606a385a963d3\out\syle_diagnostics-250606a385a963d3.exe)
+
+running 1 test
+test tests::renders_undefined_variable_diagnostic ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\syle_ir/564d1decba25f54d\out\syle_ir-564d1decba25f54d.exe)
+
+running 2 tests
+test tests::lowers_set_iteration_and_nested_combinator_captures ... ok
+test tests::normalizes_english_conventional_hybrid_to_identical_ir ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\build\syle_lexer/2b87dfc0b53afc21\out\syle_lexer-2b87dfc0b53afc21.exe)
+
+running 4 tests
+test tests::keeps_a_and_result_as_identifiers ... ok
+test tests::lexes_chained_member_dots_and_negative_float_english_phrase ... ok
+test tests::lexes_float_followed_by_statement_dot ... ok
+test tests::rejects_malformed_multi_dot_float ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\syle_lsp/68c956abef25961c\out\syle_lsp-68c956abef25961c.exe)
+
+running 10 tests
+test tests::framing_round_trip ... ok
+test tests::formatter_preserves_precedence_and_floats ... ok
+test tests::formatting_preserves_comments_via_lsp_protocol ... ok
+test tests::incremental_edits_utf16_json_surrogates_and_rpc_errors ... ok
+test tests::completion_code_action_and_rename_v03 ... ok
+test tests::hover_and_definition_records_methods_shadowing_and_transitive_caps ... ok
+test tests::document_symbols_and_references_work_with_and_without_decl ... ok
+test tests::full_lsp_lifecycle_diagnostics_hover_definition_formatting ... ok
+test tests::cross_file_definition_and_formatter_round_trip_examples ... ok
+test tests::manifest_discovery_enforces_capabilities_and_module_paths ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src\lib.rs (target\debug\build\syle_opt/62e6f3aa3f31340d\out\syle_opt-62e6f3aa3f31340d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\syle_parser/45f908b00df45aa3\out\syle_parser-45f908b00df45aa3.exe)
+
+running 4 tests
+test tests::rejects_ambiguous_english_sentence ... ok
+test tests::rejects_ambiguous_expressions_and_english_phrases_deterministically ... ok
+test tests::parses_all_four_syntax_styles_equivalently ... ok
+test tests::parses_chained_dot_access_and_negative_floats_and_nested_hybrid ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\syle_safety/0438a08aefaaa5c1\out\syle_safety-0438a08aefaaa5c1.exe)
+
+running 7 tests
+test tests::allows_borrow_reuse_and_yield ... ok
+test tests::detects_conflicting_mutable_borrow ... ok
+test tests::detects_use_after_move ... ok
+test tests::enforces_partial_record_field_moves_while_allowing_copy_siblings ... ok
+test tests::enforces_closure_and_spawn_capture_ownership ... ok
+test tests::nll_allows_branch_mutation_when_borrow_dead_and_rejects_when_live ... ok
+test tests::catches_indirect_reference_escape_and_alias_borrows ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\build\syle_sema/49e174e45487becf\out\syle_sema-49e174e45487becf.exe)
+
+running 6 tests
+test tests::catches_undefined_variable ... ok
+test tests::infers_types_for_spec_examples ... ok
+test tests::enforces_capability_security ... ok
+test tests::typechecks_set_map_text_and_combinators ... ok
+test tests::enforces_traits_impls_and_bounded_generics ... ok
+test tests::enforces_cast_validity_match_exhaustiveness_and_generic_impl ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\build\syle_stdlib/e654358d84a15b87\out\syle_stdlib-e654358d84a15b87.exe)
+
+running 2 tests
+test tests::text_utilities_behave_deterministically ... ok
+test tests::deterministic_set_operations ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\syle_types/ab50f25ffbf15f39\out\syle_types-ab50f25ffbf15f39.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\build\syle_vm/0b841975c23027f8\out\syle_vm-0b841975c23027f8.exe)
+
+running 2 tests
+test tests::vm_result_combinators_and_unwrap_errors ... ok
+test tests::vm_dispatches_set_map_text_and_combinators ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_ai_bridge
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_ast
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_codegen
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_diagnostics
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_ir
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_lexer
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_lsp
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_opt
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_parser
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_safety
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_sema
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_stdlib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_types
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests syle_vm
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

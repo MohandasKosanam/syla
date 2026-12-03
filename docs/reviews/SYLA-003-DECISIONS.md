@@ -102,3 +102,59 @@ runtime.
 
 Unchanged from SYLA-002: generated Rust and C99 already execute real programs;
 replacing them requires measured evidence that does not exist.
+
+## D7 — Function types use arrow syntax, parameter-position only
+
+**Requirement.** Higher-order functions need an explicit, representable signature
+without introducing pointer syntax or a second call mechanism.
+
+**Alternatives.** 1. `fn(T) -> U` types: extra keyword grammar, confusing at
+parameter positions. 2. `(T) -> U`: reuses the existing `TypeExpr` and the `->`
+token already used by function returns. 3. No function types (keep `Any`):
+loses static checking and the generic higher-order use case.
+
+**Decision.** Option 2. `(T)` remains grouping, `(A, B)` a tuple, `()` Unit and
+`() -> U` a nullary function type. Closures passed to such parameters infer their
+parameter types from the declared signature; explicit closure annotations are
+checked against it.
+
+**Evidence.** `semantic_reliability::function_typed_parameters_accept_closures_on_vm_and_native`,
+application 10 on VM, native and C99.
+
+## D8 — Map keys are canonical scalars; reject others at compile time
+
+**Requirement.** Map equality, lookup and iteration must be total and reproducible.
+
+**Finding.** Runtime maps stringify keys (`syle_display`), so Float keys depend on
+formatting and NaN breaks reflexivity. The previous behavior failed at runtime.
+
+**Decision.** Keys are limited to `String`, `Integer`, `Boolean` and `Character`
+(`E0227`). `Set` stays generic because it uses value equality (`-0.0 == 0.0`).
+Provide `Set`/encoding as alternatives for other key types.
+
+**Evidence.** `semantic_reliability::map_keys_are_restricted_to_scalar_types_at_compile_time`.
+
+## D9 — Reads go through references; writes do not
+
+**Requirement.** `borrow` parameters should not force callers to clone for read-only
+use (application ergonomics), while aliasing stays sound.
+
+**Decision.** Field access, indexing, method calls and `for each` accept `&T`; the
+checker dereferences for reading. Mutation still requires `mutably borrow`; the
+assignment path resolves the root binding first. No implicit clone.
+
+**Evidence.** `ownership_intelligence::borrowed_collections_are_iterable_indexable_and_length_aware`,
+`field_mutation_through_a_live_shared_borrow_is_rejected`.
+
+## D10 — The C99 runtime grows to match the VM, explicitly
+
+**Requirement.** Backends must agree with the VM where they claim support (Phase 9).
+
+**Decision.** Implement closures, `String` methods, map `get`/`insert`/`entries`,
+`collections::sort`, `List.sort` and `List.reverse` in the C99 emitter with
+VM-identical semantics, and verify applications 09/10 on C99 against the VM.
+Case mapping in C99 rejects non-ASCII text explicitly rather than silently applying
+byte-wise mapping, because full Unicode tables are out of scope. Concurrency, FFI,
+Python host and filesystem stay unavailable with explicit errors.
+
+**Evidence.** `c99_backend::c99_backend_executes_application_programs_with_vm_parity`.

@@ -1412,7 +1412,6 @@ static void syle_yield(SyleVal v) {
 }
 
 static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs) {
-    (void)nargs;
     if (strcmp(name, "len") == 0) {
         if (args[0].tag == SYLE_T_LIST || args[0].tag == SYLE_T_SET || args[0].tag == SYLE_T_TUPLE)
             return syle_int((int64_t)args[0].u.list->len);
@@ -1607,13 +1606,81 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
         buf[pos] = 0; free(sp_arr); free(sl_arr);
         SyleVal out = syle_str(buf); free(buf); return out;
     }
+    if (strcmp(name, "collections::sort") == 0) {
+        if (args[0].tag != SYLE_T_LIST) syle_fail("`collections::sort` expects a List");
+        SyleVal src = args[0];
+        SyleVal out = syle_new_list(src.u.list->len);
+        for (size_t i = 0; i < src.u.list->len; i++) {
+            SyleVal cur = src.u.list->items[i];
+            size_t j = out.u.list->len;
+            syle_list_push(out, cur);
+            while (j > 0 && syle_binop(SYLE_OP_LT, cur, out.u.list->items[j - 1]).u.b) {
+                out.u.list->items[j] = out.u.list->items[j - 1];
+                j--;
+            }
+            out.u.list->items[j] = cur;
+        }
+        return out;
+    }
     if (strcmp(name, "collections::sum") == 0) {
         int64_t acc = 0;
         for (size_t i = 0; i < args[0].u.list->len; i++) acc += syle_as_int(args[0].u.list->items[i]);
         return syle_int(acc);
     }
-    syle_fail("Unsupported builtin in C99 backend");
+    {
+        size_t nl = strlen("Unsupported builtin in C99 backend: ") + strlen(name) + 1;
+        char *msg = (char *)syle_xalloc(nl);
+        snprintf(msg, nl, "Unsupported builtin in C99 backend: %s", name);
+        syle_fail(msg);
+    }
     return syle_unit();
+}
+
+/* Number of Unicode scalar values in a UTF-8 string. */
+static size_t syle_utf8_count(const char *s) {
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        if ((*p & 0xC0) != 0x80) n++;
+    return n;
+}
+
+static uint32_t syle_utf8_decode(const unsigned char *p, size_t *len) {
+    if (p[0] < 0x80) { *len = 1; return p[0]; }
+    if ((p[0] & 0xE0) == 0xC0 && p[1]) {
+        *len = 2;
+        return ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
+    }
+    if ((p[0] & 0xF0) == 0xE0 && p[1] && p[2]) {
+        *len = 3;
+        return ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    }
+    if ((p[0] & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
+        *len = 4;
+        return ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12)
+             | ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+    }
+    *len = 1;
+    return p[0];
+}
+
+/* Rust `char::is_whitespace` set, used by `trim`. */
+static int syle_is_space(uint32_t c) {
+    return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680
+        || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029
+        || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+
+/* Upper/lower differ for non-ASCII text, which needs Unicode tables; reject
+   rather than silently computing a different case mapping. */
+static void syle_ascii_case_guard(const char *s, const char *method) {
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p >= 0x80) {
+            size_t nl = strlen("C99 backend supports `...` only for ASCII text") + strlen(method) + 1;
+            char *msg = (char *)syle_xalloc(nl);
+            snprintf(msg, nl, "C99 backend supports `%s` only for ASCII text", method);
+            syle_fail(msg);
+        }
+    }
 }
 
 static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args, size_t nargs) {
@@ -1632,6 +1699,65 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
         free(mangled);
         free(full);
         return out;
+    }
+    if (recv.tag == SYLE_T_STR) {
+        const char *s = recv.u.str;
+        if (strcmp(method, "len") == 0) return syle_int((int64_t)syle_utf8_count(s));
+        if (strcmp(method, "is_empty") == 0) return syle_bool(s[0] == '\0');
+        if (strcmp(method, "contains") == 0)
+            return syle_bool(strstr(s, args[0].u.str) != NULL);
+        if (strcmp(method, "starts_with") == 0) {
+            size_t n = strlen(args[0].u.str);
+            return syle_bool(strncmp(s, args[0].u.str, n) == 0);
+        }
+        if (strcmp(method, "ends_with") == 0) {
+            size_t n = strlen(args[0].u.str), total = strlen(s);
+            if (n > total) return syle_bool(0);
+            return syle_bool(strcmp(s + total - n, args[0].u.str) == 0);
+        }
+        if (strcmp(method, "upper") == 0 || strcmp(method, "uppercase") == 0
+            || strcmp(method, "lower") == 0 || strcmp(method, "lowercase") == 0) {
+            int up = method[0] == 'u';
+            syle_ascii_case_guard(s, method);
+            size_t n = strlen(s);
+            char *out = (char *)syle_xalloc(n + 1);
+            for (size_t i = 0; i < n; i++) {
+                char c = s[i];
+                if (up) out[i] = (char)((c >= 'a' && c <= 'z') ? c - 32 : c);
+                else out[i] = (char)((c >= 'A' && c <= 'Z') ? c + 32 : c);
+            }
+            out[n] = '\0';
+            SyleVal v; v.tag = SYLE_T_STR; v.u.str = out; return v;
+        }
+        if (strcmp(method, "repeat") == 0) {
+            int64_t times = args[0].u.i;
+            if (times < 0) syle_fail("Runtime error: negative repeat count");
+            size_t n = strlen(s), total = n * (size_t)times;
+            char *out = (char *)syle_xalloc(total + 1);
+            size_t at = 0;
+            for (int64_t i = 0; i < times; i++) { memcpy(out + at, s, n); at += n; }
+            out[total] = '\0';
+            SyleVal v; v.tag = SYLE_T_STR; v.u.str = out; return v;
+        }
+        if (strcmp(method, "trim") == 0) {
+            const unsigned char *start = (const unsigned char *)s;
+            const unsigned char *end = start + strlen(s);
+            size_t step;
+            while (start < end && syle_is_space(syle_utf8_decode(start, &step))) start += step;
+            while (end > start) {
+                const unsigned char *prev = end - 1;
+                while (prev > start && ((*prev & 0xC0) == 0x80)) prev--;
+                size_t n;
+                uint32_t c = syle_utf8_decode(prev, &n);
+                if (prev + n != end || !syle_is_space(c)) break;
+                end = prev;
+            }
+            size_t len = (size_t)(end - start);
+            char *out = (char *)syle_xalloc(len + 1);
+            memcpy(out, start, len);
+            out[len] = '\0';
+            SyleVal v; v.tag = SYLE_T_STR; v.u.str = out; return v;
+        }
     }
     if (recv.tag == SYLE_T_LIST) {
         if (strcmp(method, "len") == 0) return syle_int((int64_t)recv.u.list->len);
@@ -1679,6 +1805,26 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
             size_t en = e < (int64_t)st ? st : ((size_t)e > len ? len : (size_t)e);
             SyleVal out = syle_new_list(en - st);
             for (size_t i = st; i < en; i++) syle_list_push(out, recv.u.list->items[i]);
+            return out;
+        }
+        if (strcmp(method, "reverse") == 0) {
+            size_t n = recv.u.list->len;
+            SyleVal out = syle_new_list(n);
+            for (size_t i = n; i > 0; i--) syle_list_push(out, recv.u.list->items[i - 1]);
+            return out;
+        }
+        if (strcmp(method, "sort") == 0) {
+            SyleVal out = syle_new_list(recv.u.list->len);
+            for (size_t i = 0; i < recv.u.list->len; i++) {
+                SyleVal cur = recv.u.list->items[i];
+                size_t j = out.u.list->len;
+                syle_list_push(out, cur);
+                while (j > 0 && syle_binop(SYLE_OP_LT, cur, out.u.list->items[j - 1]).u.b) {
+                    out.u.list->items[j] = out.u.list->items[j - 1];
+                    j--;
+                }
+                out.u.list->items[j] = cur;
+            }
             return out;
         }
         if (strcmp(method, "fold") == 0) {
@@ -1791,6 +1937,40 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
             for (size_t i = 0; i < m->len; i++) syle_list_push(out, m->entries[i].val);
             return out;
         }
+        if (strcmp(method, "get") == 0) {
+            char *ks = syle_display(args[0]);
+            for (size_t i = 0; i < m->len; i++) {
+                if (strcmp(m->entries[i].key, ks) == 0) {
+                    SyleVal val = m->entries[i].val;
+                    free(ks);
+                    return syle_new_variant("Option", "Some", &val, 1);
+                }
+            }
+            free(ks);
+            return syle_new_variant("Option", "None", NULL, 0);
+        }
+        if (strcmp(method, "insert") == 0) {
+            char *ks = syle_display(args[0]);
+            int found = 0;
+            SyleVal previous = syle_unit();
+            for (size_t i = 0; i < m->len; i++) {
+                if (strcmp(m->entries[i].key, ks) == 0) { previous = m->entries[i].val; found = 1; break; }
+            }
+            free(ks);
+            syle_map_insert(recv, args[0], args[1]);
+            if (found) return syle_new_variant("Option", "Some", &previous, 1);
+            return syle_new_variant("Option", "None", NULL, 0);
+        }
+        if (strcmp(method, "entries") == 0) {
+            SyleVal out = syle_new_list(m->len);
+            for (size_t i = 0; i < m->len; i++) {
+                SyleVal pair[2];
+                pair[0] = syle_str(m->entries[i].key);
+                pair[1] = m->entries[i].val;
+                syle_list_push(out, syle_new_tuple(pair, 2));
+            }
+            return out;
+        }
         if (strcmp(method, "remove") == 0) {
             char *ks = syle_display(args[0]);
             for (size_t i = 0; i < m->len; i++) {
@@ -1856,7 +2036,12 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
             return syle_new_variant("Result", "Err", &s, 1);
         }
     }
-    syle_fail("Unsupported method in C99 backend");
+    {
+        size_t nl = strlen("Unsupported method in C99 backend: .") + strlen(method) + 1;
+        char *msg = (char *)syle_xalloc(nl);
+        snprintf(msg, nl, "Unsupported method in C99 backend: %s", method);
+        syle_fail(msg);
+    }
     return syle_unit();
 }
 "#;

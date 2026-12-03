@@ -293,3 +293,62 @@ Yield path::join("workspace/sub", "file.syl").
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Application-level C99 parity: the rule engine (records, loops, string
+/// building) and the data pipeline (closures, maps, sorting, Unicode-correct
+/// string methods) must produce exactly the VM's output through the C backend.
+#[test]
+fn c99_backend_executes_application_programs_with_vm_parity() {
+    if c99::find_c_compiler().is_none() {
+        if std::env::var("SYLE_REQUIRE_CC").as_deref() == Ok("1") {
+            panic!("SYLE_REQUIRE_CC=1 is set but no C compiler was found on PATH");
+        }
+        eprintln!("SKIPPED live C99 application parity: no C compiler found");
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let dir = unique_temp_dir("syle_c99_apps");
+    for app in ["09_rule_engine.syl", "10_data_pipeline.syl"] {
+        let program = root.join("examples").join("apps").join(app);
+        let vm = Command::new(syle_bin())
+            .args(["run", &program.to_string_lossy()])
+            .output()
+            .expect("run vm");
+        assert!(vm.status.success(), "VM run failed for {}: {}", app, String::from_utf8_lossy(&vm.stderr));
+
+        let exe = dir.join(format!("{}.exe", app.trim_end_matches(".syl")));
+        let build = Command::new(syle_bin())
+            .args([
+                "build",
+                &program.to_string_lossy(),
+                "--target",
+                "native-c",
+                "-o",
+                &exe.to_string_lossy(),
+            ])
+            .output()
+            .expect("build native-c");
+        assert!(
+            build.status.success(),
+            "native-c build failed for {}: {}",
+            app,
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let native = Command::new(&exe).output().expect("run c99 binary");
+        assert!(
+            native.status.success(),
+            "C99 run failed for {}: {}",
+            app,
+            String::from_utf8_lossy(&native.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&native.stdout).replace("\r\n", "\n").trim(),
+            String::from_utf8_lossy(&vm.stdout).replace("\r\n", "\n").trim(),
+            "C99 vs VM output mismatch for {}",
+            app
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

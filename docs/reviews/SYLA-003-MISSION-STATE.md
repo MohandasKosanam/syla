@@ -3,7 +3,7 @@
 - **Workspace:** `C:\Users\mohan\Downloads\syla`
 - **Branch:** `syle-autonomous-correction`
 - **Base checkpoint:** `0a81041` (SYLA-002 close)
-- **Current phase:** Phase 2 complete; Phase 7 complete; continuing.
+- **Current phase:** Complete; final report written (`SYLA-003-ENGINEERING-REPORT.md`).
 - **Last verified commit:** recorded below after each checkpoint (see "Checkpoints").
 
 ## Verified baseline (reproduced at mission start)
@@ -87,6 +87,14 @@ Evidence: `crates/syle_cli/tests/ownership_intelligence.rs` (11 tests, VM + nati
 - Hybrid surface forms added for the invoice and students pairs; all three forms
   lower to byte-identical IR and identical output.
 - Evidence: `crates/syle_cli/tests/applications.rs` (14 tests, VM + native).
+
+## Final status
+
+`SYLA_ADVANCED_SEMANTIC_MATURITY_PARTIALLY_VERIFIED`
+
+Verified phases: 1, 4, 5, 7, 10, 11, 14. Partially verified: 2, 3, 6, 8, 9, 12.
+Deferred: 13. Full gate: 178 tests, 0 failed, 0 ignored; Clippy `-D warnings`
+clean; release binary built; C99 applications 09/10 match the VM.
 
 ## Pending / next
 

@@ -200,9 +200,11 @@ End.
 - Function values are `Copy`. They may be stored in lists, passed to functions and
   returned, subject to the same capability rules as direct calls: calling a closure
   whose body performs a host operation requires the corresponding capability.
-- Function types are supported on the VM and the native backend; C99 and WASM
-  reject values whose signature cannot be represented and report the unsupported
-  operation rather than miscompiling it.
+- Function types, closures and higher-order calls execute on all four backends.
+  The C99 backend implements closures in its emitted runtime and, like WASM,
+  rejects operations it cannot represent with an explicit diagnostic instead of
+  miscompiling them. String `upper`/`lower` in C99 are limited to ASCII and
+  fail explicitly on other text; every other string method follows UTF-8 rules.
 
 ## 14. Execution Profiles
 
