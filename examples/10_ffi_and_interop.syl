@@ -1,5 +1,5 @@
 Edition 2026.
-Require capability Process.
+Require capability PythonHost.
 Use module std::py.
 
 // Stage 4A: Capability-gated interoperability example.

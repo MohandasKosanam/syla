@@ -366,3 +366,203 @@ fn differential_parity_runtime_trap_fails_across_all_backends() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn differential_parity_numeric_semantics_and_division_by_zero() {
+    let tmp = std::env::temp_dir().join(format!("syle_diff_numeric_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let num_file = tmp.join("numeric.syl");
+    let src = r#"Edition 2026.
+Yield -7 / 2.
+Yield -7 % 2.
+Yield 7 / -2.
+Yield 7 % -2.
+Yield 2 + 3 * 4.
+Yield 2 ** 3 ** 2.
+Yield to_int("  -42  ").
+Yield match parse_int("  123\t\n") { Ok(n) => n, Err(_) => -1 }.
+Yield match text::parse_int(" +77 ") { Ok(n) => n, Err(_) => -1 }.
+Yield match text::parse_int("abc") { Ok(n) => n, Err(_) => -999 }.
+"#;
+    fs::write(&num_file, src).unwrap();
+
+    let actual = assert_all_three_backends_match(&num_file, &tmp, "numeric");
+    assert_eq!(
+        actual,
+        vec!["-3", "-1", "-3", "1", "14", "512", "-42", "123", "77", "-999"]
+    );
+
+    // Divide-by-zero trap must fail cleanly across VM, Native, and WASM
+    let div0_file = tmp.join("div0.syl");
+    fs::write(&div0_file, "Edition 2026.\nLet z be 0.\nYield 10 / z.\n").unwrap();
+
+    let vm_div0 = Command::new(syle_bin())
+        .args(["run", div0_file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!vm_div0.status.success(), "Expected VM div-by-zero error");
+
+    let nat_div0_exe = tmp.join(if cfg!(windows) { "div0.exe" } else { "div0" });
+    let nb = Command::new(syle_bin())
+        .args(["build", div0_file.to_str().unwrap(), "--target", "native", "-o", nat_div0_exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(nb.status.success());
+    let n_div0 = Command::new(&nat_div0_exe).output().unwrap();
+    assert!(!n_div0.status.success(), "Expected Native div-by-zero error");
+
+    let wasm_div0 = tmp.join("div0.wasm");
+    let wb = Command::new(syle_bin())
+        .args(["build", div0_file.to_str().unwrap(), "--target", "wasm", "-o", wasm_div0.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(wb.status.success());
+    let w_div0 = Command::new("node")
+        .arg("-e")
+        .arg("const fs=require('fs');const b=fs.readFileSync(process.argv[1]);let m;WebAssembly.instantiate(b,{env:{syle_yield_i64:()=>{},syle_yield_f64:()=>{},syle_yield_bool:()=>{},syle_yield_str:()=>{}}}).then(r=>{m=r.instance.exports.memory;r.instance.exports._start();}).catch(()=>process.exit(1));")
+        .arg(&wasm_div0)
+        .output()
+        .unwrap();
+    assert!(!w_div0.status.success(), "Expected WASM div-by-zero trap in Node");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn differential_parity_explicit_console_read_line_and_parse_int() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = std::env::temp_dir().join(format!("syle_diff_readline_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let prog = tmp.join("even_odd.syl");
+    let src = r#"Edition 2026.
+Require capability Console.
+Use module std::sys.
+Use module std::text.
+
+Let raw be sys::read_line("Number: ").
+Match text::parse_int(raw):
+    case Ok(n) => Yield if n % 2 == 0 then "Even" else "Odd".
+    case Err(msg) => Yield "Invalid: " + msg.
+End.
+"#;
+    fs::write(&prog, src).unwrap();
+
+    // Native binary + WASM binary
+    let nat_exe = tmp.join(if cfg!(windows) { "even_odd.exe" } else { "even_odd" });
+    let nb = Command::new(syle_bin())
+        .args(["build", prog.to_str().unwrap(), "--target", "native", "-o", nat_exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(nb.status.success(), "{}", String::from_utf8_lossy(&nb.stderr));
+
+    let wasm_path = tmp.join("even_odd.wasm");
+    let wb = Command::new(syle_bin())
+        .args(["build", prog.to_str().unwrap(), "--target", "wasm", "-o", wasm_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(wb.status.success(), "{}", String::from_utf8_lossy(&wb.stderr));
+
+    // Also verify C99 source contains sys::read_line and text::parse_int handlers
+    let c_out = Command::new(syle_bin())
+        .args(["emit", "c", prog.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(c_out.status.success());
+    let c_src = String::from_utf8_lossy(&c_out.stdout);
+    assert!(c_src.contains("sys::read_line") && c_src.contains("text::parse_int"));
+
+    let host_js = r#"
+const fs = require('fs');
+const bin = fs.readFileSync(process.argv[1]);
+const inputVal = process.argv[2];
+let mem;
+const enc = new TextEncoder();
+const fmtF64 = v => Number.isInteger(v) ? v.toFixed(1) : String(v);
+WebAssembly.instantiate(bin, {
+  env: {
+    syle_yield_i64: v => console.log(v.toString()),
+    syle_yield_f64: v => console.log(fmtF64(v)),
+    syle_yield_bool: v => console.log(v !== 0 ? 'true' : 'false'),
+    syle_yield_str: (p, l) => console.log(Buffer.from(mem.buffer, p, l).toString('utf8')),
+    syle_read_line: (pp, pl, op, oc) => {
+      const b = enc.encode(inputVal);
+      const n = Math.min(b.length, oc);
+      new Uint8Array(mem.buffer, op, oc).set(b.subarray(0, n));
+      return n;
+    },
+  }
+}).then(res => {
+  mem = res.instance.exports.memory;
+  res.instance.exports._start();
+}).catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"#;
+
+    for (stdin_line, expected_line) in [("42", "Even"), (" 7 ", "Odd")] {
+        // VM
+        let mut vm_child = Command::new(syle_bin())
+            .args(["run", prog.to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        vm_child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(format!("{}\n", stdin_line).as_bytes())
+            .unwrap();
+        let vm_out = vm_child.wait_with_output().unwrap();
+        assert!(vm_out.status.success());
+        let vm_s = String::from_utf8_lossy(&vm_out.stdout);
+        assert!(
+            vm_s.lines().any(|l| l.trim().ends_with(expected_line)),
+            "VM expected `{}` in `{}`",
+            expected_line,
+            vm_s
+        );
+
+        // Native
+        let mut nat_child = Command::new(&nat_exe)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        nat_child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(format!("{}\n", stdin_line).as_bytes())
+            .unwrap();
+        let nat_out = nat_child.wait_with_output().unwrap();
+        assert!(nat_out.status.success());
+        let nat_s = String::from_utf8_lossy(&nat_out.stdout);
+        assert!(
+            nat_s.lines().any(|l| l.trim().ends_with(expected_line)),
+            "Native expected `{}` in `{}`",
+            expected_line,
+            nat_s
+        );
+
+        // WASM in Node
+        let wasm_out = Command::new("node")
+            .arg("-e")
+            .arg(host_js)
+            .arg(&wasm_path)
+            .arg(stdin_line)
+            .output()
+            .unwrap();
+        assert!(wasm_out.status.success(), "{}", String::from_utf8_lossy(&wasm_out.stderr));
+        assert_eq!(normalize_lines(&wasm_out.stdout), vec![expected_line]);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}

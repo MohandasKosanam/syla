@@ -1,4 +1,6 @@
-# Syle Language Specification (Edition 2026, v0.1)
+# Syle Language Specification (Edition 2026 — Reference v1.0.0)
+
+> See [`docs/COMPATIBILITY.md`](COMPATIBILITY.md) for feature stability tiers and [`docs/SECURITY.md`](SECURITY.md) for capability and host-boundary guarantees.
 
 ## 1. Lexical Structure & Terminators
 - Statements end with `.` or `;` (or close naturally at block boundaries `}` / `End.`).
@@ -63,7 +65,7 @@ Free-form ungrammatical English sentences (e.g., `Make the application better.`)
 
 ## 6. Types, Records, Choices, and Error Handling
 - Built-in primitives: `Integer`, `Float`, `Boolean`, `Character`, `String`, `Unit` (`nothing`).
-- Composites & generics: `List<T>`, `Map<K, V>`, `Tuple`, `Option<T>`, `Result<T, E>`, `Task<T>`, `Channel<T>`.
+- Composites & generics: `List<T>`, `Map<K, V>`, `Set<T>`, `Tuple`, `Option<T>`, `Result<T, E>`, `Task<T>`, `Channel<T>`.
 - User-defined algebraic types: `Define record ... End.` / `struct ... { ... }`, `Define choice ... End.` / `enum ... { ... }`, `impl Name { ... }`.
 - Error propagation via `Result<T, E>` / `Option<T>` and `?`.
 
@@ -72,9 +74,9 @@ Free-form ungrammatical English sentences (e.g., `Make the application better.`)
 - Enforces: no use-after-move (`E0301`), exclusive mutable borrowing (`E0302`), mutability requirements (`E0303`), no moves while borrowed (`E0304`), no outer moves inside loops (`E0305`), and no dangling local reference returns (`E0306`).
 
 ## 8. Capability Security
-External system capabilities are governed statically and at runtime:
-`FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `Time`, `Concurrency`, `Ffi`.
-Declare required capabilities explicitly with `Require capability FileRead, FileWrite.`.
+External and host-interacting operations are governed statically and at runtime:
+`Console` (default allowed, deniable), `FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `PythonHost`, `Time`, `Concurrency`, `Ffi`.
+Declare required capabilities explicitly with `Require capability FileRead, FileWrite.`. See [`docs/SECURITY.md`](SECURITY.md) for sandbox vs unsandboxed host boundaries (`PythonHost`, `Ffi`, `Process`).
 
 ## 9. Scoped Grammar Extensions
 - Built-in domain extensions: `Use extension "finance" version "1.0".`, `Use extension "physics" version "1.0".`
@@ -85,7 +87,7 @@ Declare required capabilities explicitly with `Require capability FileRead, File
   - Conventional: `Extern "C" from "libname" fn add_i64(a: Integer, b: Integer) -> Integer.`
   - Controlled English: `Use foreign C function add_i64 from "libname" given a as Integer, b as Integer returning Integer.`
   - Supported C-ABI scalar/string types: `Integer` (`i64`), `Float` (`f64`), `Boolean` (`bool`), `Text`/`String` (`*const c_char`), `Unit` (`()`).
-- Python JSON bridge (`std::py`, gated by `Require capability Process.`):
+- Python JSON bridge (`std::py`, strictly gated by `Require capability PythonHost.` — full unsandboxed child host Python interpreter boundary):
   - `py::eval_json(code, input_json) -> Result<String, String>`
   - `py::call(module, func, args_json) -> Result<String, String>`
 - Package management (`syle.toml` `[dependencies]` + `syle.lock`):

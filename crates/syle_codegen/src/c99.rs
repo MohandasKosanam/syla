@@ -1121,7 +1121,17 @@ static SyleVal syle_cast(SyleVal v, SyleTag target) {
         if (v.tag == SYLE_T_FLOAT) return syle_int((int64_t)v.u.f);
         if (v.tag == SYLE_T_BOOL) return syle_int(v.u.b ? 1 : 0);
         if (v.tag == SYLE_T_CHAR) return syle_int((int64_t)v.u.ch);
-        if (v.tag == SYLE_T_STR) return syle_int(strtoll(v.u.str, NULL, 10));
+        if (v.tag == SYLE_T_STR) {
+            const char *s = v.u.str;
+            while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+            if (*s == 0) syle_fail("Invalid integer conversion");
+            char *endp = NULL;
+            int64_t val = strtoll(s, &endp, 10);
+            if (endp == s) syle_fail("Invalid integer conversion");
+            while (*endp == ' ' || *endp == '\t' || *endp == '\r' || *endp == '\n') endp++;
+            if (*endp != 0) syle_fail("Invalid integer conversion");
+            return syle_int(val);
+        }
     }
     if (target == SYLE_T_FLOAT) {
         if (v.tag == SYLE_T_FLOAT) return v;
@@ -1159,16 +1169,45 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
     if (strcmp(name, "str") == 0 || strcmp(name, "to_string") == 0) return syle_cast(args[0], SYLE_T_STR);
     if (strcmp(name, "to_int") == 0) return syle_cast(args[0], SYLE_T_INT);
     if (strcmp(name, "to_float") == 0) return syle_cast(args[0], SYLE_T_FLOAT);
-    if (strcmp(name, "parse_int") == 0) {
+    if (strcmp(name, "parse_int") == 0 || strcmp(name, "text::parse_int") == 0) {
         const char *s = syle_as_str(args[0]);
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
         char *endp = NULL;
         int64_t val = strtoll(s, &endp, 10);
-        if (endp != s && *endp == 0) {
-            SyleVal v = syle_int(val);
-            return syle_new_variant("Result", "Ok", &v, 1);
+        if (endp != s) {
+            while (*endp == ' ' || *endp == '\t' || *endp == '\r' || *endp == '\n') endp++;
+            if (*endp == 0) {
+                SyleVal v = syle_int(val);
+                return syle_new_variant("Result", "Ok", &v, 1);
+            }
         }
         SyleVal e = syle_str("Invalid integer");
         return syle_new_variant("Result", "Err", &e, 1);
+    }
+    if (strcmp(name, "sys::read_line") == 0) {
+        const char *prompt = syle_as_str(args[0]);
+        if (prompt && *prompt) {
+            printf("%s", prompt);
+            fflush(stdout);
+        }
+        size_t cap = 256, len = 0;
+        char *buf = (char *)syle_xalloc(cap);
+        buf[0] = 0;
+        while (fgets(buf + len, (int)(cap - len), stdin) != NULL) {
+            len += strlen(buf + len);
+            if (len > 0 && buf[len - 1] == '\n') break;
+            if (len + 1 < cap) break;
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) syle_fail("Out of memory in sys::read_line");
+            buf = nb;
+        }
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+            buf[--len] = 0;
+        }
+        SyleVal out = syle_str(buf);
+        free(buf);
+        return out;
     }
     if (strcmp(name, "range") == 0) {
         int64_t a = syle_as_int(args[0]), b = syle_as_int(args[1]);

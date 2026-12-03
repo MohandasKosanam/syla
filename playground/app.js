@@ -32,7 +32,10 @@
     const bytes = decodeBase64ToBytes(wasmBase64);
     let mem = null;
     const decoder = new TextDecoder("utf-8");
+    const encoder = new TextEncoder();
     const lines = [];
+    const rawStdin = el("stdin-input") ? el("stdin-input").value : "";
+    const stdinQueue = rawStdin ? rawStdin.split(/\r?\n/) : [];
     const imports = {
       env: {
         syle_yield_i64: (v) => lines.push(v.toString()),
@@ -41,6 +44,20 @@
         syle_yield_str: (ptr, len) => {
           const slice = new Uint8Array(mem.buffer, ptr, len);
           lines.push(decoder.decode(slice));
+        },
+        syle_read_line: (promptPtr, promptLen, outPtr, outCap) => {
+          const promptText =
+            promptLen > 0
+              ? decoder.decode(new Uint8Array(mem.buffer, promptPtr, promptLen))
+              : "Input:";
+          const answer =
+            stdinQueue.length > 0
+              ? stdinQueue.shift()
+              : (window.prompt(promptText) ?? "");
+          const encoded = encoder.encode(answer);
+          const n = Math.min(encoded.length, outCap);
+          new Uint8Array(mem.buffer, outPtr, outCap).set(encoded.subarray(0, n));
+          return n;
         },
       },
     };

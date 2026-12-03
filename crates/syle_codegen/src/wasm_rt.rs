@@ -205,6 +205,11 @@ pub struct RtIndices {
     pub json_parse: u32,
     pub call_builtin: u32,
     pub call_method: u32,
+    /// Index of the first user function in the function index space (i.e. the module's
+    /// import count). Table slot `k` maps to function index `user_fn_base + k`.
+    pub user_fn_base: u32,
+    /// Optional 5th import index for `env.syle_read_line(prompt_ptr, prompt_len, out_ptr, out_cap) -> i32`.
+    pub read_line_import: Option<u32>,
 }
 
 /// Small helper to assemble a `WasmFunc` body ergonomically.
@@ -283,6 +288,22 @@ pub fn base_imports() -> Vec<WasmImport> {
     ]
 }
 
+pub fn imports_for(with_read_line: bool) -> Vec<WasmImport> {
+    use crate::wasm_asm::FuncSig;
+    let mut imports = base_imports();
+    if with_read_line {
+        imports.push(WasmImport {
+            module: "env".into(),
+            name: "syle_read_line".into(),
+            sig: FuncSig {
+                params: vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+                result: Some(ValType::I32),
+            },
+        });
+    }
+    imports
+}
+
 /// Appends all runtime helper functions to `module`, returning their resolved indices.
 /// Must be called after `pool.finalize()` and after placing IR user functions or computing `tramp_type_idx`.
 pub fn emit_runtime_helpers(
@@ -291,6 +312,12 @@ pub fn emit_runtime_helpers(
     tramp_type_idx: u32,
     record_methods: &[(i32, i32, u32)], // (type_name_id, method_name_id, table_idx)
 ) -> RtIndices {
+    let user_fn_base = module.imports.len() as u32;
+    let read_line_import = module
+        .imports
+        .iter()
+        .position(|imp| imp.name == "syle_read_line")
+        .map(|i| i as u32);
     let base_fn_idx = (module.imports.len() + module.funcs.len()) as u32;
     let alloc_idx = base_fn_idx;
     let memcpy_idx = base_fn_idx + 1;
@@ -390,6 +417,8 @@ pub fn emit_runtime_helpers(
         json_parse: json_parse_idx,
         call_builtin: call_builtin_idx,
         call_method: call_method_idx,
+        user_fn_base,
+        read_line_import,
     };
 
     // Global 0 = $heap_ptr (i32)
@@ -2685,6 +2714,174 @@ fn build_unary(rt: &RtIndices) -> WasmFunc {
     b.build("__rt_unary", None, Some(ValType::I64))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_parse_i64_str(
+    b: &mut FnBuilder,
+    p: u32,
+    l: u32,
+    idx: u32,
+    acc: u32,
+    neg: u32,
+    ok: u32,
+    ch: u32,
+) {
+    let emit_is_ws = |b: &mut FnBuilder, ch_local: u32| {
+        b.emit(WInstr::LocalGet(ch_local));
+        b.emit(WInstr::I32Const(32));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::LocalGet(ch_local));
+        b.emit(WInstr::I32Const(9));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::I32Or);
+        b.emit(WInstr::LocalGet(ch_local));
+        b.emit(WInstr::I32Const(10));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::I32Or);
+        b.emit(WInstr::LocalGet(ch_local));
+        b.emit(WInstr::I32Const(13));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::I32Or);
+    };
+
+    b.emit(WInstr::I32Const(0));
+    b.emit(WInstr::LocalSet(idx));
+    b.emit(WInstr::I64Const(0));
+    b.emit(WInstr::LocalSet(acc));
+    b.emit(WInstr::I32Const(0));
+    b.emit(WInstr::LocalSet(neg));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::LocalSet(ok));
+
+    // Skip leading ASCII whitespace
+    b.emit(WInstr::Block(BlockType::Void));
+    b.emit(WInstr::Loop(BlockType::Void));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::LocalGet(l));
+    b.emit(WInstr::I32GeU);
+    b.emit(WInstr::BrIf(1));
+    b.emit(WInstr::LocalGet(p));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::I32Add);
+    b.emit(WInstr::I32Load8U(0));
+    b.emit(WInstr::LocalSet(ch));
+    emit_is_ws(b, ch);
+    b.emit(WInstr::I32Eqz);
+    b.emit(WInstr::BrIf(1));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::I32Add);
+    b.emit(WInstr::LocalSet(idx));
+    b.emit(WInstr::Br(0));
+    b.emit(WInstr::End);
+    b.emit(WInstr::End);
+
+    // Skip trailing ASCII whitespace
+    b.emit(WInstr::Block(BlockType::Void));
+    b.emit(WInstr::Loop(BlockType::Void));
+    b.emit(WInstr::LocalGet(l));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::I32LeU);
+    b.emit(WInstr::BrIf(1));
+    b.emit(WInstr::LocalGet(p));
+    b.emit(WInstr::LocalGet(l));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::I32Sub);
+    b.emit(WInstr::I32Add);
+    b.emit(WInstr::I32Load8U(0));
+    b.emit(WInstr::LocalSet(ch));
+    emit_is_ws(b, ch);
+    b.emit(WInstr::I32Eqz);
+    b.emit(WInstr::BrIf(1));
+    b.emit(WInstr::LocalGet(l));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::I32Sub);
+    b.emit(WInstr::LocalSet(l));
+    b.emit(WInstr::Br(0));
+    b.emit(WInstr::End);
+    b.emit(WInstr::End);
+
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::LocalGet(l));
+    b.emit(WInstr::I32GeU);
+    b.emit(WInstr::If(BlockType::Void));
+    b.emit(WInstr::I32Const(0));
+    b.emit(WInstr::LocalSet(ok));
+    b.emit(WInstr::Else);
+    b.emit(WInstr::LocalGet(p));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::I32Add);
+    b.emit(WInstr::I32Load8U(0));
+    b.emit(WInstr::LocalTee(ch));
+    b.emit(WInstr::I32Const(b'-' as i32));
+    b.emit(WInstr::I32Eq);
+    b.emit(WInstr::If(BlockType::Void));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::LocalSet(neg));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::I32Add);
+    b.emit(WInstr::LocalSet(idx));
+    b.emit(WInstr::Else);
+    b.emit(WInstr::LocalGet(ch));
+    b.emit(WInstr::I32Const(b'+' as i32));
+    b.emit(WInstr::I32Eq);
+    b.emit(WInstr::If(BlockType::Void));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::I32Add);
+    b.emit(WInstr::LocalSet(idx));
+    b.emit(WInstr::End);
+    b.emit(WInstr::End);
+
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::LocalGet(l));
+    b.emit(WInstr::I32GeU);
+    b.emit(WInstr::If(BlockType::Void));
+    b.emit(WInstr::I32Const(0));
+    b.emit(WInstr::LocalSet(ok));
+    b.emit(WInstr::Else);
+    b.emit(WInstr::Block(BlockType::Void));
+    b.emit(WInstr::Loop(BlockType::Void));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::LocalGet(l));
+    b.emit(WInstr::I32GeU);
+    b.emit(WInstr::BrIf(1));
+    b.emit(WInstr::LocalGet(p));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::I32Add);
+    b.emit(WInstr::I32Load8U(0));
+    b.emit(WInstr::LocalTee(ch));
+    b.emit(WInstr::I32Const(b'0' as i32));
+    b.emit(WInstr::I32LtU);
+    b.emit(WInstr::LocalGet(ch));
+    b.emit(WInstr::I32Const(b'9' as i32));
+    b.emit(WInstr::I32GtU);
+    b.emit(WInstr::I32Or);
+    b.emit(WInstr::If(BlockType::Void));
+    b.emit(WInstr::I32Const(0));
+    b.emit(WInstr::LocalSet(ok));
+    b.emit(WInstr::Br(2));
+    b.emit(WInstr::End);
+    b.emit(WInstr::LocalGet(acc));
+    b.emit(WInstr::I64Const(10));
+    b.emit(WInstr::I64Mul);
+    b.emit(WInstr::LocalGet(ch));
+    b.emit(WInstr::I32Const(b'0' as i32));
+    b.emit(WInstr::I32Sub);
+    b.emit(WInstr::I64ExtendI32U);
+    b.emit(WInstr::I64Add);
+    b.emit(WInstr::LocalSet(acc));
+    b.emit(WInstr::LocalGet(idx));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::I32Add);
+    b.emit(WInstr::LocalSet(idx));
+    b.emit(WInstr::Br(0));
+    b.emit(WInstr::End);
+    b.emit(WInstr::End);
+    b.emit(WInstr::End);
+    b.emit(WInstr::End);
+}
+
 fn build_cast(rt: &RtIndices) -> WasmFunc {
     // (val: i64, target: i32) -> val: i64
     let mut b = FnBuilder::new(vec![ValType::I64, ValType::I32]);
@@ -2756,6 +2953,39 @@ fn build_cast(rt: &RtIndices) -> WasmFunc {
     b.emit(WInstr::I32Or);
     b.emit(WInstr::If(BlockType::Void));
     b.emit(WInstr::LocalGet(pa));
+    b.emit(WInstr::Call(rt.new_int));
+    b.emit(WInstr::Return);
+    b.emit(WInstr::End);
+    b.emit(WInstr::LocalGet(t));
+    b.emit(WInstr::I32Const(TAG_STR));
+    b.emit(WInstr::I32Eq);
+    b.emit(WInstr::If(BlockType::Void));
+    let sp = b.local(ValType::I32);
+    let sl = b.local(ValType::I32);
+    let sidx = b.local(ValType::I32);
+    let sacc = b.local(ValType::I64);
+    let sneg = b.local(ValType::I32);
+    let sok = b.local(ValType::I32);
+    let sch = b.local(ValType::I32);
+    b.emit(WInstr::LocalGet(pa));
+    b.emit(WInstr::I32WrapI64);
+    b.emit(WInstr::LocalSet(sp));
+    load_aux(&mut b, 0);
+    b.emit(WInstr::LocalSet(sl));
+    emit_parse_i64_str(&mut b, sp, sl, sidx, sacc, sneg, sok, sch);
+    b.emit(WInstr::LocalGet(sok));
+    b.emit(WInstr::I32Eqz);
+    b.emit(WInstr::If(BlockType::Void));
+    b.emit(WInstr::Unreachable);
+    b.emit(WInstr::End);
+    b.emit(WInstr::LocalGet(sneg));
+    b.emit(WInstr::If(BlockType::Val(ValType::I64)));
+    b.emit(WInstr::I64Const(0));
+    b.emit(WInstr::LocalGet(sacc));
+    b.emit(WInstr::I64Sub);
+    b.emit(WInstr::Else);
+    b.emit(WInstr::LocalGet(sacc));
+    b.emit(WInstr::End);
     b.emit(WInstr::Call(rt.new_int));
     b.emit(WInstr::Return);
     b.emit(WInstr::End);
@@ -4354,11 +4584,21 @@ fn build_call_builtin(pool: &NamePool, rt: &RtIndices) -> WasmFunc {
         b.emit(WInstr::End);
     }
 
-    // parse_int
-    if let Some(&id) = pool.ids.get("parse_int") {
+    // parse_int | text::parse_int
+    let parse_int_ids: Vec<i32> = ["parse_int", "text::parse_int"]
+        .iter()
+        .filter_map(|k| pool.ids.get(*k).copied())
+        .collect();
+    if !parse_int_ids.is_empty() {
         b.emit(WInstr::LocalGet(0));
-        b.emit(WInstr::I32Const(id));
+        b.emit(WInstr::I32Const(parse_int_ids[0]));
         b.emit(WInstr::I32Eq);
+        for &pid in &parse_int_ids[1..] {
+            b.emit(WInstr::LocalGet(0));
+            b.emit(WInstr::I32Const(pid));
+            b.emit(WInstr::I32Eq);
+            b.emit(WInstr::I32Or);
+        }
         b.emit(WInstr::If(BlockType::Void));
         let p = b.local(ValType::I32);
         let l = b.local(ValType::I32);
@@ -4372,76 +4612,7 @@ fn build_call_builtin(pool: &NamePool, rt: &RtIndices) -> WasmFunc {
         b.emit(WInstr::LocalSet(p));
         load_aux(&mut b, arg0);
         b.emit(WInstr::LocalSet(l));
-        b.emit(WInstr::I32Const(0));
-        b.emit(WInstr::LocalSet(tmp_i));
-        b.emit(WInstr::I64Const(0));
-        b.emit(WInstr::LocalSet(acc));
-        b.emit(WInstr::I32Const(0));
-        b.emit(WInstr::LocalSet(neg));
-        b.emit(WInstr::I32Const(1));
-        b.emit(WInstr::LocalSet(ok));
-        b.emit(WInstr::LocalGet(l));
-        b.emit(WInstr::I32Eqz);
-        b.emit(WInstr::If(BlockType::Void));
-        b.emit(WInstr::I32Const(0));
-        b.emit(WInstr::LocalSet(ok));
-        b.emit(WInstr::Else);
-        b.emit(WInstr::LocalGet(p));
-        b.emit(WInstr::I32Load8U(0));
-        b.emit(WInstr::I32Const(b'-' as i32));
-        b.emit(WInstr::I32Eq);
-        b.emit(WInstr::If(BlockType::Void));
-        b.emit(WInstr::I32Const(1));
-        b.emit(WInstr::LocalSet(neg));
-        b.emit(WInstr::I32Const(1));
-        b.emit(WInstr::LocalSet(tmp_i));
-        b.emit(WInstr::LocalGet(l));
-        b.emit(WInstr::I32Const(1));
-        b.emit(WInstr::I32LeU);
-        b.emit(WInstr::If(BlockType::Void));
-        b.emit(WInstr::I32Const(0));
-        b.emit(WInstr::LocalSet(ok));
-        b.emit(WInstr::End);
-        b.emit(WInstr::End);
-        b.emit(WInstr::End);
-        b.emit(WInstr::Block(BlockType::Void));
-        b.emit(WInstr::Loop(BlockType::Void));
-        b.emit(WInstr::LocalGet(tmp_i));
-        b.emit(WInstr::LocalGet(l));
-        b.emit(WInstr::I32GeU);
-        b.emit(WInstr::BrIf(1));
-        b.emit(WInstr::LocalGet(p));
-        b.emit(WInstr::LocalGet(tmp_i));
-        b.emit(WInstr::I32Add);
-        b.emit(WInstr::I32Load8U(0));
-        b.emit(WInstr::LocalTee(ch));
-        b.emit(WInstr::I32Const(b'0' as i32));
-        b.emit(WInstr::I32LtU);
-        b.emit(WInstr::LocalGet(ch));
-        b.emit(WInstr::I32Const(b'9' as i32));
-        b.emit(WInstr::I32GtU);
-        b.emit(WInstr::I32Or);
-        b.emit(WInstr::If(BlockType::Void));
-        b.emit(WInstr::I32Const(0));
-        b.emit(WInstr::LocalSet(ok));
-        b.emit(WInstr::Br(2));
-        b.emit(WInstr::End);
-        b.emit(WInstr::LocalGet(acc));
-        b.emit(WInstr::I64Const(10));
-        b.emit(WInstr::I64Mul);
-        b.emit(WInstr::LocalGet(ch));
-        b.emit(WInstr::I32Const(b'0' as i32));
-        b.emit(WInstr::I32Sub);
-        b.emit(WInstr::I64ExtendI32U);
-        b.emit(WInstr::I64Add);
-        b.emit(WInstr::LocalSet(acc));
-        b.emit(WInstr::LocalGet(tmp_i));
-        b.emit(WInstr::I32Const(1));
-        b.emit(WInstr::I32Add);
-        b.emit(WInstr::LocalSet(tmp_i));
-        b.emit(WInstr::Br(0));
-        b.emit(WInstr::End);
-        b.emit(WInstr::End);
+        emit_parse_i64_str(&mut b, p, l, tmp_i, acc, neg, ok, ch);
 
         b.emit(WInstr::LocalGet(ok));
         b.emit(WInstr::If(BlockType::Void));
@@ -5794,6 +5965,78 @@ fn build_call_builtin(pool: &NamePool, rt: &RtIndices) -> WasmFunc {
         b.emit(WInstr::End);
     }
 
+    // sys::read_line(prompt) -> String (uses conditional 5th import env.syle_read_line)
+    if let (Some(&id), Some(imp_idx)) = (pool.ids.get("sys::read_line"), rt.read_line_import) {
+        b.emit(WInstr::LocalGet(0));
+        b.emit(WInstr::I32Const(id));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        let p = b.local(ValType::I32);
+        let l = b.local(ValType::I32);
+        let out_ptr = b.local(ValType::I32);
+        let nread = b.local(ValType::I32);
+        load_pa(&mut b, arg0);
+        b.emit(WInstr::I32WrapI64);
+        b.emit(WInstr::LocalSet(p));
+        load_aux(&mut b, arg0);
+        b.emit(WInstr::LocalSet(l));
+        b.emit(WInstr::I32Const(4096));
+        b.emit(WInstr::Call(rt.alloc));
+        b.emit(WInstr::LocalSet(out_ptr));
+        b.emit(WInstr::LocalGet(p));
+        b.emit(WInstr::LocalGet(l));
+        b.emit(WInstr::LocalGet(out_ptr));
+        b.emit(WInstr::I32Const(4096));
+        b.emit(WInstr::Call(imp_idx));
+        b.emit(WInstr::LocalSet(nread));
+        b.emit(WInstr::LocalGet(nread));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::I32LtS);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::LocalSet(nread));
+        b.emit(WInstr::End);
+        b.emit(WInstr::LocalGet(nread));
+        b.emit(WInstr::I32Const(4096));
+        b.emit(WInstr::I32GtU);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I32Const(4096));
+        b.emit(WInstr::LocalSet(nread));
+        b.emit(WInstr::End);
+        b.emit(WInstr::Block(BlockType::Void));
+        b.emit(WInstr::Loop(BlockType::Void));
+        b.emit(WInstr::LocalGet(nread));
+        b.emit(WInstr::I32Eqz);
+        b.emit(WInstr::BrIf(1));
+        b.emit(WInstr::LocalGet(out_ptr));
+        b.emit(WInstr::LocalGet(nread));
+        b.emit(WInstr::I32Const(1));
+        b.emit(WInstr::I32Sub);
+        b.emit(WInstr::I32Add);
+        b.emit(WInstr::I32Load8U(0));
+        b.emit(WInstr::LocalTee(tmp_i));
+        b.emit(WInstr::I32Const(b'\n' as i32));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::LocalGet(tmp_i));
+        b.emit(WInstr::I32Const(b'\r' as i32));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::I32Or);
+        b.emit(WInstr::I32Eqz);
+        b.emit(WInstr::BrIf(1));
+        b.emit(WInstr::LocalGet(nread));
+        b.emit(WInstr::I32Const(1));
+        b.emit(WInstr::I32Sub);
+        b.emit(WInstr::LocalSet(nread));
+        b.emit(WInstr::Br(0));
+        b.emit(WInstr::End);
+        b.emit(WInstr::End);
+        b.emit(WInstr::LocalGet(out_ptr));
+        b.emit(WInstr::LocalGet(nread));
+        b.emit(WInstr::Call(rt.new_str_copy));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+
     b.emit(WInstr::Call(rt.new_unit));
     b.build("__rt_call_builtin", None, Some(ValType::I64))
 }
@@ -5878,9 +6121,9 @@ fn build_call_method(
             b.emit(WInstr::I32Const(1));
             b.emit(WInstr::I32Add);
             b.emit(WInstr::I32Const(table_idx as i32));
-            // Use direct function index = 4 + table_idx since table[k] == func (4 + k)!
+            // Use direct function index = user_fn_base + table_idx since table[k] == func (user_fn_base + k)!
             b.emit(WInstr::Drop);
-            b.emit(WInstr::Call(4 + table_idx));
+            b.emit(WInstr::Call(rt.user_fn_base + table_idx));
             b.emit(WInstr::Return);
             b.emit(WInstr::End);
         }

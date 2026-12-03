@@ -5,7 +5,7 @@
 - **Repository**: [github.com/MohandasKosanam/syle-a](https://github.com/MohandasKosanam/syle-a)
 - **Live Browser WASM Playground**: [mohandaskosanam.github.io/syle-a](https://mohandaskosanam.github.io/syle-a/)
 
-Syle is a general-purpose, deterministic, zero-external-dependency compiled programming language implemented in Rust. It unifies **Controlled English**, **mathematical notation**, **conventional syntax**, and **hybrid combinations** on top of a single static type system, non-lexical ownership/borrow checker, capability security sandbox, Common Register/CFG IR, deterministic VM, WebAssembly 1.0 backend, native Rust/executable backend, portable ISO C99 backend, and Language Server Protocol (`syle lsp`).
+Syle is a general-purpose, deterministic, **zero-external-Cargo-dependency** programming language toolchain implemented in Rust (Rust standard library only). It unifies three core statement dialects (**Controlled English**, **mathematical notation**, and **conventional syntax**) — composable statement-by-statement in **hybrid** programs — on top of a single static type system, move/borrow checker with NLL expiry, capability authorization model, Common Register/CFG IR, deterministic VM, handwritten WebAssembly 1.0 binary backend, Rust-emitted native compiler backend (requires `rustc`), portable ISO C99 emitter (`native-c` requires host `cc`/`clang`/`gcc`/`cl`), and Language Server Protocol (`syle lsp`).
 
 ---
 
@@ -41,11 +41,11 @@ syle run examples/01_four_styles.syl
 # Static check with human or JSON diagnostics
 syle check examples/03_types_records_choices.syl --diagnostic-format json
 
-# Compile to WebAssembly (.wasm), portable ISO C99 (.c), or native binary
+# Compile to WebAssembly (.wasm directly), portable ISO C99 (.c), or native binary (via host C compiler / rustc)
 syle build examples/01_four_styles.syl --target wasm -o app.wasm
 syle build examples/01_four_styles.syl --target c -o app.c
-syle build examples/01_four_styles.syl --target native-c -o app_c.exe
-syle build examples/01_four_styles.syl --target native -o app.exe
+syle build examples/01_four_styles.syl --target native-c -o app_c.exe   # requires cc/clang/gcc/cl
+syle build examples/01_four_styles.syl --target native -o app.exe       # lowers to Rust via rustc
 
 # Run .syl language tests, launch interactive browser WASM playground, or benchmark
 syle test conformance/spec_suite.syl
@@ -55,9 +55,9 @@ syle bench benchmarks --iterations 5
 
 ---
 
-## Four Equivalent Syntax Styles
+## Three Dialects, Composable Hybrid Syntax
 
-All four representations lower to the exact same Syle Common IR (`syle emit ir`):
+The AST models three surface dialects (`English`, `Conventional`, `Mathematical`), which can be freely mixed statement-by-statement ("hybrid") and all lower to the exact same Syle Common IR (`syle emit ir`):
 
 | Controlled English | Mathematical | Conventional | Hybrid |
 | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ Match res:
 End.
 ```
 
-Local `[dependencies]` declared in `syle.toml` support deterministic SHA-256 lockfiles (`syle pkg lock` -> `syle.lock`) and compile-time transitive capability audits (`syle pkg audit`).
+Local `[dependencies]` declared in `syle.toml` support deterministic SHA-256 integrity lockfiles (`syle pkg lock` -> `syle.lock`) and compile-time transitive capability audits (`syle pkg audit`). See [`docs/SECURITY.md`](docs/SECURITY.md) for capability and host-boundary guarantees and [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for edition stability tiers.
 
 ---
 
@@ -103,9 +103,12 @@ Measured via `syle bench benchmarks --iterations 5` (process-per-run wall time f
 
 - [Getting Started Tutorial](docs/TUTORIAL.md)
 - [Language Specification](docs/LANGUAGE_SPEC.md)
+- [Semantics Reference](docs/SEMANTICS.md)
+- [Security Architecture & Boundaries](docs/SECURITY.md)
+- [Compatibility & Stability Policy](docs/COMPATIBILITY.md)
 - [Formal Grammar (EBNF)](docs/GRAMMAR.ebnf)
 - [Diagnostic Code Reference (`E0001`–`E0403`)](docs/DIAGNOSTICS.md)
-- [Compiler Architecture & Self-Hosting](docs/ARCHITECTURE.md)
+- [Compiler Architecture & Bootstrap Status](docs/ARCHITECTURE.md)
 - [Benchmarks](docs/BENCHMARKS.md)
 - [Live Browser WASM Playground (GitHub Pages)](https://mohandaskosanam.github.io/syle-a/) / [Source](playground/index.html)
 - [VS Code Extension](editors/vscode/)

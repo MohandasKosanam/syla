@@ -381,6 +381,19 @@ impl<'a> Parser<'a> {
             TokenKind::KwImpl => self.parse_impl_block(start),
             TokenKind::KwTest => self.parse_test_block(start),
             TokenKind::KwAssert => self.parse_assert_stmt(start),
+            TokenKind::Ident(ref s) if s.eq_ignore_ascii_case("ask") => {
+                // `Ask ...` was prototyped but is deferred for Edition 2026.
+                // It must never silently become a stdin read or a hidden capability grant.
+                self.error(
+                    "E0110",
+                    "`Ask` console-input syntax is not supported",
+                    "`Ask` is reserved for a future edition and is deliberately not implemented.",
+                    start,
+                    Some("Read one line explicitly with `Require capability Console.` and `sys::read_line(prompt)`."),
+                );
+                self.synchronize_to_next_stmt();
+                None
+            }
             TokenKind::Ident(ref s) if s == "mutable" => self.parse_mutable_short_decl(start),
             TokenKind::Ident(ref s) if s == "To" && matches!(self.peek_next(), TokenKind::Ident(_)) => {
                 self.parse_english_to_fn(start)
@@ -1046,7 +1059,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_yield_stmt(&mut self, start: Span) -> Option<Stmt> {
-        self.advance(); // Yield / Print
+        self.advance(); // Yield / Print / Say
         let value = self.parse_expr()?;
         let end = value.span;
         self.consume_stmt_terminator(start);

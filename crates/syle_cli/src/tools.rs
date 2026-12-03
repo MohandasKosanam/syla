@@ -787,29 +787,10 @@ fn collect_expr_caps(expr: &Expr, caps: &mut BTreeSet<Capability>) {
                 _ => None,
             };
             if let Some(ref name) = full_name {
-                match name.as_str() {
-                    "fs::read_file" | "fs::exists" => {
-                        caps.insert(Capability::FileRead);
-                    }
-                    "fs::write_file" | "fs::remove_file" => {
-                        caps.insert(Capability::FileWrite);
-                    }
-                    "net::http_get" => {
-                        caps.insert(Capability::Network);
-                    }
-                    "time::now_millis" | "time::sleep_ms" => {
-                        caps.insert(Capability::Time);
-                    }
-                    "sys::env" | "sys::args" => {
-                        caps.insert(Capability::SystemEnv);
-                    }
-                    "sys::exec" | "py::eval_json" | "py::call" => {
-                        caps.insert(Capability::Process);
-                    }
-                    "channel" | "Channel::new" => {
-                        caps.insert(Capability::Concurrency);
-                    }
-                    _ => {}
+                if let Some(cap) = syle_sema::lookup_builtin_function(name).and_then(|s| s.required_cap) {
+                    caps.insert(cap);
+                } else if matches!(name.as_str(), "channel" | "Channel::new") {
+                    caps.insert(Capability::Concurrency);
                 }
             }
             collect_expr_caps(callee, caps);

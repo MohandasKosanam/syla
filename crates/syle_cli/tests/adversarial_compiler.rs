@@ -492,3 +492,35 @@ fn adv_36_fail_capability_and_extension_errors() {
     assert_fail_code("Use extension \"quantum\" version \"1.0\".", "E0151");
     assert_fail_code("Extend grammar rule \"yield <x>\" => x.", "E0152");
 }
+
+#[test]
+fn adv_37_fail_ambiguity_corpus_and_deferred_ask() {
+    // Free-form ungrammatical English corpus must deterministically emit E0105
+    for phrase in [
+        "Make the application better.",
+        "Summarize everything automatically.",
+        "Sort this list nicely.",
+        "Open that file quickly.",
+        "Send the result somewhere.",
+        "Check whether it works.",
+        "display \"hello\".",
+    ] {
+        assert_fail_code(phrase, "E0105");
+    }
+    assert_fail_code("Compute everything automatically.", "E0104");
+
+    // Chained comparison/range and >64 nesting depth must emit E0107
+    assert_fail_code("Let ok be 1 < 2 < 3.", "E0107");
+    assert_fail_code("Assert 10 is greater than 5 is greater than 1.", "E0107");
+    assert_fail_code("Let r be 1..5..10.", "E0107");
+    let deep = format!("Let d be {}{}.", "(".repeat(70), "1".to_string() + &")".repeat(70));
+    assert_fail_code(&deep, "E0107");
+
+    // Decision F-04: `Ask` is explicitly deferred (E0110) and `Let` never secretly reads stdin
+    assert_fail_code("Ask \"Enter a number:\".", "E0110");
+    assert_fail_code("Let number be an integer.", "E0104");
+    assert_fail_code("if 1 == 1\nYield \"yes\".", "E0104");
+
+    // Normal `Let` with explicit English type retains ordinary pure declaration semantics
+    assert_pass_and_yields("Let number be an integer with value 42.\nYield number.", &["42"]);
+}

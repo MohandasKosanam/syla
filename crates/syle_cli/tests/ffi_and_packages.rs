@@ -187,10 +187,11 @@ Yield add_i64(1, 2).
 }
 
 #[test]
-fn python_bridge_enforces_process_capability_and_executes_when_available() {
+fn python_bridge_enforces_python_host_capability_and_executes_when_available() {
     let dir = unique_temp_dir("syle_py_bridge");
 
-    // Compile-time check MUST reject py::call / py::eval_json when `Process` capability is omitted.
+    // 1. Compile-time check MUST reject py::call / py::eval_json when `PythonHost` is omitted,
+    // EVEN if `Process` is granted (`Process` does not imply arbitrary Python host execution).
     let no_cap_path = dir.join("py_no_cap.syl");
     fs::write(
         &no_cap_path,
@@ -202,37 +203,71 @@ Yield res.
     )
     .expect("write py_no_cap.syl");
     let chk = run_syle(&["check", &no_cap_path.to_string_lossy()], Some(&dir));
-    assert!(!chk.status.success(), "Expected E0401 without Process capability");
+    assert!(!chk.status.success(), "Expected E0401 without PythonHost capability");
     let err_txt = format!(
         "{}{}",
         String::from_utf8_lossy(&chk.stdout),
         String::from_utf8_lossy(&chk.stderr)
     );
     assert!(
-        err_txt.contains("E0401") && err_txt.contains("Process"),
-        "Expected E0401 mentioning Process, got:\n{}",
+        err_txt.contains("E0401") && err_txt.contains("PythonHost"),
+        "Expected E0401 mentioning PythonHost, got:\n{}",
         err_txt
     );
 
-    // Check if a working python3/python interpreter exists on PATH.
-    let Some(py_exe) = syle_stdlib::find_python_executable() else {
-        eprintln!("Skipping live Python bridge execution: python3/python not found on PATH");
-        return;
-    };
-    let probe = Command::new(&py_exe).args(["-c", "print('ok')"]).output();
-    let Ok(probe_out) = probe else {
-        return;
-    };
-    if !probe_out.status.success() {
-        eprintln!("Skipping live Python bridge execution: python stub non-functional");
-        return;
-    }
-
-    let ok_path = dir.join("py_ok.syl");
+    let proc_only_path = dir.join("py_proc_only.syl");
     fs::write(
-        &ok_path,
+        &proc_only_path,
         r#"Edition 2026.
 Require capability Process.
+Use module std::py.
+Let res be py::eval_json("1 + 1", "").
+Yield res.
+"#,
+    )
+    .expect("write py_proc_only.syl");
+    let chk_proc = run_syle(&["check", &proc_only_path.to_string_lossy()], Some(&dir));
+    assert!(!chk_proc.status.success(), "Process alone must NOT authorize py::eval_json");
+    let proc_err = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk_proc.stdout),
+        String::from_utf8_lossy(&chk_proc.stderr)
+    );
+    assert!(
+        proc_err.contains("E0401") && proc_err.contains("PythonHost"),
+        "Expected E0401 mentioning PythonHost for Process-only program, got:\n{}",
+        proc_err
+    );
+
+    // Conversely, `PythonHost` alone must NOT authorize `sys::exec` (`Process`).
+    let py_only_exec = dir.join("exec_needs_proc.syl");
+    fs::write(
+        &py_only_exec,
+        r#"Edition 2026.
+Require capability PythonHost.
+Use module std::sys.
+Let res be sys::exec("echo", ["hi"]).
+Yield res.
+"#,
+    )
+    .expect("write exec_needs_proc.syl");
+    let chk_exec = run_syle(&["check", &py_only_exec.to_string_lossy()], Some(&dir));
+    assert!(!chk_exec.status.success(), "PythonHost alone must NOT authorize sys::exec");
+    let exec_err = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk_exec.stdout),
+        String::from_utf8_lossy(&chk_exec.stderr)
+    );
+    assert!(
+        exec_err.contains("E0401") && exec_err.contains("Process"),
+        "Expected E0401 mentioning Process for PythonHost-only sys::exec, got:\n{}",
+        exec_err
+    );
+
+    // 2. Runtime capability denial (`--deny-capability=PythonHost`) MUST halt execution with E0403
+    // BEFORE invoking Python (checked even if Python is absent or present).
+    let py_ok_src = r#"Edition 2026.
+Require capability PythonHost.
 Use module std::py.
 
 Let a be py::call("math", "sqrt", "[16]").
@@ -246,9 +281,42 @@ Match b:
     case Ok(v) => Yield v.
     case Err(e) => Yield "ERR:" + e.
 End.
-"#,
-    )
-    .expect("write py_ok.syl");
+"#;
+    let ok_path = dir.join("py_ok.syl");
+    fs::write(&ok_path, py_ok_src).expect("write py_ok.syl");
+
+    let denied_run = run_syle(
+        &["run", &ok_path.to_string_lossy(), "--deny-capability", "PythonHost"],
+        Some(&dir),
+    );
+    assert!(
+        !denied_run.status.success(),
+        "Expected runtime denial with --deny-capability PythonHost"
+    );
+    let deny_txt = format!(
+        "{}{}",
+        String::from_utf8_lossy(&denied_run.stdout),
+        String::from_utf8_lossy(&denied_run.stderr)
+    );
+    assert!(
+        deny_txt.contains("E0403") || deny_txt.contains("PythonHost"),
+        "Expected E0403/PythonHost denial, got:\n{}",
+        deny_txt
+    );
+
+    // Check if a working python3/python interpreter exists on PATH.
+    let Some(py_exe) = syle_stdlib::find_python_executable() else {
+        eprintln!("SKIPPED live Python bridge execution: python3/python not found on PATH");
+        return;
+    };
+    let probe = Command::new(&py_exe).args(["-c", "print('ok')"]).output();
+    let Ok(probe_out) = probe else {
+        return;
+    };
+    if !probe_out.status.success() {
+        eprintln!("SKIPPED live Python bridge execution: python stub non-functional");
+        return;
+    }
 
     // Verify VM execution
     let vm_out = run_syle(&["run", &ok_path.to_string_lossy()], Some(&dir));

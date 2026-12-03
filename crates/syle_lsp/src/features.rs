@@ -75,6 +75,7 @@ fn stdlib_namespace_items(ns: &str) -> Vec<(&'static str, &'static str, &'static
             ("index_of", "fn(&String, &String) -> Option<Integer>", "Find substring char index"),
             ("chars", "fn(&String) -> List<Character>", "Collect Unicode characters"),
             ("substring", "fn(&String, Integer, Integer) -> String", "Extract character slice"),
+            ("parse_int", "fn(&String) -> Result<Integer, String>", "Parse trimmed integer from string"),
         ],
         "collections" => vec![
             ("set_new", "fn() -> Set<T>", "Create a deterministic ordered Set"),
@@ -102,14 +103,15 @@ fn stdlib_namespace_items(ns: &str) -> Vec<(&'static str, &'static str, &'static
             ("platform", "fn() -> String", "Target operating system name"),
             ("env", "fn(&String) -> Option<String>", "Read environment variable [SystemEnv]"),
             ("args", "fn() -> List<String>", "Command-line arguments [SystemEnv]"),
+            ("read_line", "fn(&String) -> String", "Print prompt and read one line from stdin [Console]"),
             ("exec", "fn(&String, &List<String>) -> Result<String, String>", "Run OS command [Process]"),
         ],
         "net" => vec![
             ("http_get", "fn(&String) -> Result<String, String>", "HTTP GET request [Network]"),
         ],
         "py" => vec![
-            ("eval_json", "fn(&String, &String) -> Result<String, String>", "Evaluate Python code with JSON input [Process]"),
-            ("call", "fn(&String, &String, &String) -> Result<String, String>", "Call Python module function with JSON args [Process]"),
+            ("eval_json", "fn(&String, &String) -> Result<String, String>", "Evaluate Python code with JSON input [PythonHost]"),
+            ("call", "fn(&String, &String, &String) -> Result<String, String>", "Call Python module function with JSON args [PythonHost]"),
         ],
         "Set" => vec![("new", "fn() -> Set<T>", "Create empty Set")],
         "Channel" => vec![("new", "fn() -> Channel<T>", "Create typed message channel [Concurrency]")],
@@ -380,22 +382,23 @@ fn push_member_completions(
         other => other,
     });
 
-    if let Some(Type::Record { name, .. }) = bare {
-        if name == "Set" {
-            for (m, det) in [
-                ("insert", "fn(&mut self, item: T) -> Boolean"),
-                ("contains", "fn(&self, item: &T) -> Boolean"),
-                ("remove", "fn(&mut self, item: &T) -> Boolean"),
-                ("to_list", "fn(&self) -> List<T>"),
-                ("len", "fn(&self) -> Integer"),
-                ("is_empty", "fn(&self) -> Boolean"),
-            ] {
-                if m.starts_with(prefix) && seen.insert(m.to_string()) {
-                    items.push(completion_item(m, 2, det, None, false));
-                }
+    if matches!(bare, Some(Type::Set(_))) {
+        for (m, det) in [
+            ("insert", "fn(&mut self, item: T) -> Boolean"),
+            ("contains", "fn(&self, item: &T) -> Boolean"),
+            ("remove", "fn(&mut self, item: &T) -> Boolean"),
+            ("to_list", "fn(&self) -> List<T>"),
+            ("len", "fn(&self) -> Integer"),
+            ("is_empty", "fn(&self) -> Boolean"),
+        ] {
+            if m.starts_with(prefix) && seen.insert(m.to_string()) {
+                items.push(completion_item(m, 2, det, None, false));
             }
-            return;
         }
+        return;
+    }
+
+    if let Some(Type::Record { name, .. }) = bare {
         if let Some(checked) = &analysis.checked
             && let Some(rec) = checked.records.get(name) {
                 for (fname, fty) in &rec.fields {
@@ -464,6 +467,14 @@ fn push_member_completions(
             ("keys", "fn(&self) -> List<K>"),
             ("values", "fn(&self) -> List<V>"),
             ("entries", "fn(&self) -> List<(K, V)>"),
+            ("len", "fn(&self) -> Integer"),
+            ("is_empty", "fn(&self) -> Boolean"),
+        ],
+        Some(Type::Set(_)) => &[
+            ("insert", "fn(&mut self, item: T) -> Boolean"),
+            ("contains", "fn(&self, item: &T) -> Boolean"),
+            ("remove", "fn(&mut self, item: &T) -> Boolean"),
+            ("to_list", "fn(&self) -> List<T>"),
             ("len", "fn(&self) -> Integer"),
             ("is_empty", "fn(&self) -> Boolean"),
         ],

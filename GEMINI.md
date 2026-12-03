@@ -28,7 +28,7 @@ Core design invariants:
 | `syle_opt` | `crates/syle_opt` | Semantics-preserving passes (`OptLevel::None` / `Standard`): constant folding, algebraic identities, branch simplification, DCE, unreachable block pruning |
 | `syle_stdlib` | `crates/syle_stdlib` | Runtime `Value`, `RuntimePolicy` sandbox, builtin modules (`math`, `text`, `collections`, `fs`, `json`, `time`, `sys`, `net`, `concurrency`) |
 | `syle_vm` | `crates/syle_vm` | Deterministic multi-threaded register IR virtual machine (`execute`) and `.syl` `Test` runner (`run_tests`) |
-| `syle_codegen` | `crates/syle_codegen` | Native Rust-emitted executable builder (`native`), WebAssembly `.wasm`/`.wat` emitter (`wasm`), and C ABI header generator (`emit_c_header`) |
+| `syle_codegen` | `crates/syle_codegen` | Rust-source native emitter (`native` + `rustc`), portable ISO C99 emitter (`c`/`native-c`), direct WebAssembly `.wasm`/`.wat` emitter (`wasm`), and C ABI header generator (`emit_c_header`) |
 | `syle_ai_bridge` | `crates/syle_ai_bridge` | Isolated optional prompt-to-source interface (`OfflineRuleTranslator`, `suggest_and_verify`) gated by the deterministic compiler |
 | `syle_lsp` | `crates/syle_lsp` | Zero-dependency JSON-RPC 2.0 LSP server (`run_stdio`, `handle_message`) with `publishDiagnostics`, `hover`, `definition`, `formatting`, and `syle.toml` awareness |
 | `syle_cli` | `crates/syle_cli` | Unified `syle` binary (`init`, `run`, `check`, `build`, `emit`, `fmt`, `test`, `lsp`, `repl`, `assist`) and pure-std `syle.toml` manifest support (`manifest.rs`) |
@@ -36,8 +36,8 @@ Core design invariants:
 ## Diagnostic Code Taxonomy
 
 - `E0001`–`E0011`: Lexical errors (unterminated comments/strings/chars, invalid escapes, numeric literal errors/overflows, unexpected characters)
-- `E0101`–`E0108`: Syntax/parser errors (`E0101` missing `.`/`;` terminator, `E0105` unrecognized/ambiguous English statement, `E0107` malformed expression/punctuation)
-- `E0120`–`E0121`: Local module loading/resolution errors
+- `E0101`–`E0110`: Syntax/parser errors (`E0101` missing `.`/`;` terminator, `E0105` unrecognized/ambiguous English statement, `E0107` ambiguous chained comparisons/ranges or nesting depth > 64, `E0110` deferred `Ask` syntax rejected)
+- `E0120`–`E0122`: Local module loading/resolution errors and path-confinement escape rejection (`E0122`)
 - `E0150`–`E0152`: Scoped grammar extension syntax, unknown extension, and keyword/duplicate collision errors
 - `E0160`: Manifest edition mismatch between `.syl` `Edition` declaration and `syle.toml` `[package].edition`
 - `E0201`–`E0221`: Semantic & type errors (undefined variables, type mismatches, immutability, unknown fields/methods, pattern/arity errors)
@@ -46,8 +46,8 @@ Core design invariants:
 
 ## Capability Security Model
 
-Capabilities govern external and privileged operations statically (`Require capability ...`) and dynamically (`RuntimePolicy` / CLI `--deny-capability=...` / `syle.toml` policy):
-`Console` (default allowed), `FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `Time`, `Concurrency`, `Ffi`.
+Capabilities govern external and host operations statically (`Require capability ...`) and dynamically (`RuntimePolicy` / CLI `--deny-capability=...` / `syle.toml` policy):
+`Console` (default allowed, deniable), `FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `PythonHost`, `Time`, `Concurrency`, `Ffi`.
 
 ## Build, Test, and Verification Commands
 

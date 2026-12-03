@@ -465,6 +465,23 @@ fn resolve_local_modules(
                     p
                 };
 
+                if rel_path_has_escape(&rel_path) {
+                    bag.push(
+                        Diagnostic::error(
+                            "E0122",
+                            "Module path escapes the permitted root",
+                            format!(
+                                "Module `{}` contains disallowed traversal or rooted path segments.",
+                                path.join("::")
+                            ),
+                            stmt.span,
+                        )
+                        .with_help("Use relative module paths confined inside the project directory or `[paths].module_paths`."),
+                    );
+                    merged.push(stmt);
+                    continue;
+                }
+
                 let mut candidate = base_dir.join(&rel_path);
                 if !candidate.exists() && path.len() == 1
                     && let Some(entry) = dep_entries.get(&path[0])
@@ -497,6 +514,26 @@ fn resolve_local_modules(
                 }
 
                 if candidate.exists() {
+                    // Module paths are logical names: they must resolve inside the project
+                    // directory, a configured search path, or a dependency root. The check runs
+                    // on the canonicalized path, so neither `..` nor a symlink can escape.
+                    if !module_path_is_permitted(&candidate, base_dir, search_paths, dep_roots) {
+                        bag.push(
+                            Diagnostic::error(
+                                "E0122",
+                                "Module path escapes the permitted root",
+                                format!(
+                                    "Module `{}` resolves to `{}`, which is outside the project directory, `[paths].module_paths`, and dependency roots.",
+                                    path.join("::"),
+                                    candidate.display()
+                                ),
+                                stmt.span,
+                            )
+                            .with_help("Move the module inside the permitted roots, or add its directory to `[paths].module_paths` in `syle.toml`."),
+                        );
+                        merged.push(stmt);
+                        continue;
+                    }
                     if let Ok(canon) = std::fs::canonicalize(&candidate)
                         && visited.insert(canon.clone()) {
                             match std::fs::read_to_string(&canon) {
@@ -544,6 +581,40 @@ fn resolve_local_modules(
         merged.push(stmt);
     }
     program.statements = merged;
+}
+
+fn rel_path_has_escape(rel: &Path) -> bool {
+    rel.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    })
+}
+
+/// True when `candidate` (an existing module file) canonicalizes to a path inside the
+/// project directory, a configured `[paths].module_paths` entry, or a dependency root.
+///
+/// Canonicalization resolves `..` and symlinks first, so a module cannot reach outside the
+/// permitted roots through either. Fails closed if canonicalization cannot verify confinement.
+fn module_path_is_permitted(
+    candidate: &Path,
+    base_dir: &Path,
+    search_paths: &[PathBuf],
+    dep_roots: &BTreeMap<String, PathBuf>,
+) -> bool {
+    let Ok(target) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    let mut roots: Vec<&Path> = vec![base_dir];
+    roots.extend(search_paths.iter().map(PathBuf::as_path));
+    roots.extend(dep_roots.values().map(PathBuf::as_path));
+    roots
+        .into_iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .any(|root| target.starts_with(&root))
 }
 
 fn is_builtin_std_module(name: &str) -> bool {

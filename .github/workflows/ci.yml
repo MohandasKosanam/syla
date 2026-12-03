@@ -38,6 +38,14 @@ jobs:
       - name: Run full workspace test suite
         run: cargo test --workspace
 
+      - name: Verify C99 native backend execution when C compiler present
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ] || [ "${{ runner.os }}" = "macOS" ]; then
+            cc --version
+            SYLE_REQUIRE_CC=1 cargo test -p syle_cli --test c99_backend -- --nocapture
+          fi
+
       - name: Build release CLI binary
         run: cargo build --release --bin syle
 

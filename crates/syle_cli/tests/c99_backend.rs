@@ -174,6 +174,12 @@ End.
             .trim()
             .to_string();
         assert_eq!(nat_stdout, vm_stdout, "C99 native vs VM parity mismatch");
+    } else if std::env::var("SYLE_REQUIRE_CC").as_deref() == Ok("1") {
+        panic!("SYLE_REQUIRE_CC=1 is set but no C compiler (`cc`/`clang`/`gcc`/`cl`) was found on PATH");
+    } else {
+        eprintln!(
+            "SKIPPED live C99 runtime differential execution: no C compiler found on PATH (`--target c` structure verified only)"
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);

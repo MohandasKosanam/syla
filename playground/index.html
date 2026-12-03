@@ -59,6 +59,10 @@ Yield sum.</textarea>
             <span id="wasm-stats" class="meta">No WASM run yet</span>
             <button id="btn-clear" class="btn small secondary" type="button">Clear</button>
           </div>
+          <div style="padding:6px 10px;border-bottom:1px solid #222b35;display:flex;gap:8px;align-items:center;">
+            <label for="stdin-input" style="font-size:12px;color:#93c5fd;white-space:nowrap;">Stdin (optional, one line per prompt):</label>
+            <input id="stdin-input" type="text" placeholder="e.g. 42" style="flex:1;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:4px 8px;font-family:var(--mono);font-size:12px;" />
+          </div>
           <pre id="wasm-stdout" class="code-view output-console"></pre>
         </div>
 

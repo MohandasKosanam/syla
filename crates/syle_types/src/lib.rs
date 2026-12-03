@@ -15,6 +15,9 @@ pub enum Capability {
     Time,
     Concurrency,
     Ffi,
+    /// Arbitrary host Python execution (`py::eval_json`, `py::call`). This is a full
+    /// host-code boundary, not a sandbox, and is deliberately distinct from `Process`.
+    PythonHost,
 }
 
 impl Capability {
@@ -29,6 +32,7 @@ impl Capability {
             "time" | "clock" => Some(Capability::Time),
             "concurrency" | "threads" => Some(Capability::Concurrency),
             "ffi" | "extern" => Some(Capability::Ffi),
+            "pythonhost" | "python_host" | "python" => Some(Capability::PythonHost),
             _ => None,
         }
     }
@@ -44,6 +48,7 @@ impl Capability {
             Capability::Time => "Time",
             Capability::Concurrency => "Concurrency",
             Capability::Ffi => "Ffi",
+            Capability::PythonHost => "PythonHost",
         }
     }
 }
@@ -59,6 +64,7 @@ pub enum Type {
     Unit,
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
+    Set(Box<Type>),
     Tuple(Vec<Type>),
     Option(Box<Type>),
     Result(Box<Type>, Box<Type>),
@@ -95,6 +101,7 @@ impl Type {
             Type::String
             | Type::List(_)
             | Type::Map(_, _)
+            | Type::Set(_)
             | Type::Task(_)
             | Type::Channel(_)
             | Type::Record { .. }
@@ -113,6 +120,7 @@ impl Type {
             Type::GenericParam(name) => subst.get(name).cloned().unwrap_or_else(|| self.clone()),
             Type::List(t) => Type::List(Box::new(t.substitute(subst))),
             Type::Map(k, v) => Type::Map(Box::new(k.substitute(subst)), Box::new(v.substitute(subst))),
+            Type::Set(t) => Type::Set(Box::new(t.substitute(subst))),
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|t| t.substitute(subst)).collect()),
             Type::Option(t) => Type::Option(Box::new(t.substitute(subst))),
             Type::Result(o, e) => Type::Result(Box::new(o.substitute(subst)), Box::new(e.substitute(subst))),
@@ -150,6 +158,7 @@ impl fmt::Display for Type {
             Type::Unit => f.write_str("Unit"),
             Type::List(inner) => write!(f, "List<{}>", inner),
             Type::Map(k, v) => write!(f, "Map<{}, {}>", k, v),
+            Type::Set(inner) => write!(f, "Set<{}>", inner),
             Type::Tuple(elems) => {
                 let parts: Vec<String> = elems.iter().map(|t| t.to_string()).collect();
                 write!(f, "({})", parts.join(", "))
@@ -237,6 +246,7 @@ impl TypeCtx {
             }
             Type::List(t) => Type::List(Box::new(self.resolve(t))),
             Type::Map(k, v) => Type::Map(Box::new(self.resolve(k)), Box::new(self.resolve(v))),
+            Type::Set(t) => Type::Set(Box::new(self.resolve(t))),
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|t| self.resolve(t)).collect()),
             Type::Option(t) => Type::Option(Box::new(self.resolve(t))),
             Type::Result(o, e) => Type::Result(Box::new(self.resolve(o)), Box::new(self.resolve(e))),
@@ -288,6 +298,7 @@ impl TypeCtx {
             (Type::Unit, Type::Unit) => Ok(Type::Unit),
             (Type::GenericParam(x), Type::GenericParam(y)) if x == y => Ok(a),
             (Type::List(x), Type::List(y)) => Ok(Type::List(Box::new(self.unify(x, y)?))),
+            (Type::Set(x), Type::Set(y)) => Ok(Type::Set(Box::new(self.unify(x, y)?))),
             (Type::Option(x), Type::Option(y)) => Ok(Type::Option(Box::new(self.unify(x, y)?))),
             (Type::Task(x), Type::Task(y)) => Ok(Type::Task(Box::new(self.unify(x, y)?))),
             (Type::Channel(x), Type::Channel(y)) => Ok(Type::Channel(Box::new(self.unify(x, y)?))),
@@ -363,6 +374,7 @@ impl TypeCtx {
         match self.resolve(ty) {
             Type::TypeVar(id) => id == var_id,
             Type::List(t)
+            | Type::Set(t)
             | Type::Option(t)
             | Type::Task(t)
             | Type::Channel(t)

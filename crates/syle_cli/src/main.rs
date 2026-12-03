@@ -90,7 +90,7 @@ fn print_help() {
     println!("  check [<file.syl>] [--diagnostic-format human|json]");
     println!("      Lex, parse, typecheck, and verify ownership/capabilities without running");
     println!("  build [<file.syl>] [-o <out>] [--target native|native-c|c|wasm|wat|rust|c-header] [--no-opt]");
-    println!("      Compile a Syle program into a native executable, C99 source, WebAssembly, or header");
+    println!("      Compile Syle IR (`native` emits Rust via rustc; `native-c` emits ISO C99 via cc/clang/gcc/cl; `wasm` emits direct binary)");
     println!("  emit <tokens|ast|ir|ir-opt|wat|c|rust|c-header> <file.syl>");
     println!("      Inspect intermediate compiler representations");
     println!("  fmt <file.syl> [--write] [--style preserve|english|conventional]");

@@ -3,8 +3,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use syle_codegen::{native, wasm};
 use syle_diagnostics::Severity;
@@ -18,9 +21,48 @@ const EMBED_INDEX_HTML: &str = include_str!("../../../playground/index.html");
 const EMBED_STYLE_CSS: &str = include_str!("../../../playground/style.css");
 const EMBED_APP_JS: &str = include_str!("../../../playground/app.js");
 
-/// CLI entrypoint for `syle playground [--port <N>] [--host <IP>] [--export-static <dir>]`.
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 256 * 1024;
+const MAX_CONCURRENT_REQUESTS: usize = 16;
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
+const COMPILE_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct ActiveWorkerGuard(Arc<AtomicUsize>);
+impl Drop for ActiveWorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    trimmed.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"));
+    let Some(authority) = rest else {
+        return false;
+    };
+    let authority = authority.split('/').next().unwrap_or("");
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    is_loopback_host(host)
+}
+
+/// CLI entrypoint for `syle playground [--port <N>] [--host <IP>] [--allow-remote] [--export-static <dir>]`.
 pub fn cmd_playground(args: &[String]) -> i32 {
     let mut host = "127.0.0.1".to_string();
+    let mut allow_remote = false;
     let mut port: u16 = 7878;
     let mut export_static: Option<PathBuf> = None;
     let mut examples_dir: Option<PathBuf> = None;
@@ -49,6 +91,10 @@ pub fn cmd_playground(args: &[String]) -> i32 {
                 }
                 host = args[i + 1].clone();
                 i += 2;
+            }
+            "--allow-remote" => {
+                allow_remote = true;
+                i += 1;
             }
             "--export-static" => {
                 if i + 1 >= args.len() {
@@ -95,6 +141,14 @@ pub fn cmd_playground(args: &[String]) -> i32 {
         }
     }
 
+    if !is_loopback_host(&host) && !allow_remote {
+        eprintln!(
+            "Refusing to bind unauthenticated playground server to non-loopback address `{}` without `--allow-remote`.",
+            host
+        );
+        return 1;
+    }
+
     let bind_addr = format!("{}:{}", host, port);
     let listener = match TcpListener::bind(&bind_addr) {
         Ok(l) => l,
@@ -112,13 +166,29 @@ pub fn cmd_playground(args: &[String]) -> i32 {
 
     let resolved_examples = find_examples_dir(examples_dir.as_deref());
     let resolved_assets = find_playground_dir();
+    let active_workers = Arc::new(AtomicUsize::new(0));
 
     for stream in listener.incoming() {
         match stream {
-            Ok(conn) => {
+            Ok(mut conn) => {
+                let prev = active_workers.fetch_add(1, Ordering::SeqCst);
+                if prev >= MAX_CONCURRENT_REQUESTS {
+                    active_workers.fetch_sub(1, Ordering::SeqCst);
+                    let _ = conn.set_write_timeout(Some(SOCKET_TIMEOUT));
+                    let _ = write_http_response(
+                        &mut conn,
+                        503,
+                        "application/json; charset=utf-8",
+                        br#"{"ok":false,"error":"Playground server busy; too many concurrent requests"}"#,
+                        None,
+                    );
+                    continue;
+                }
+                let guard = ActiveWorkerGuard(Arc::clone(&active_workers));
                 let ex_dir = resolved_examples.clone();
                 let assets_dir = resolved_assets.clone();
                 std::thread::spawn(move || {
+                    let _guard = guard;
                     let _ = handle_connection(conn, ex_dir.as_deref(), assets_dir.as_deref());
                 });
             }
@@ -135,7 +205,8 @@ fn print_playground_help() {
     println!();
     println!("OPTIONS:");
     println!("  --port <N>              TCP port to listen on (default: 7878; 0 picks an ephemeral port)");
-    println!("  --host <IP>             Bind address (default: 127.0.0.1)");
+    println!("  --host <IP>             Bind address (default: 127.0.0.1; non-loopback requires --allow-remote)");
+    println!("  --allow-remote          Explicitly allow binding to a non-loopback address");
     println!("  --export-static <dir>   Pre-compile examples to `.wasm` + `static_bundle.json` for static hosting");
     println!("  --examples-dir <dir>    Override directory containing `.syl` playground examples");
 }
@@ -397,22 +468,65 @@ fn handle_connection(
     examples_dir: Option<&Path>,
     assets_dir: Option<&Path>,
 ) -> std::io::Result<()> {
-    let Some((method, target, body)) = read_http_request(&mut stream)? else {
-        return Ok(());
-    };
-    let path = target.split('?').next().unwrap_or("/");
+    let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
 
-    match (method.as_str(), path) {
-        ("OPTIONS", _) => {
-            write_http_response(&mut stream, 204, "text/plain; charset=utf-8", b"")
+    let req = match read_http_request(&mut stream)? {
+        ReadRequestResult::Ok(req) => req,
+        ReadRequestResult::HeaderTooLarge => {
+            return write_http_response(
+                &mut stream,
+                431,
+                "application/json; charset=utf-8",
+                br#"{"ok":false,"error":"Request headers exceed maximum allowed size"}"#,
+                None,
+            );
         }
+        ReadRequestResult::PayloadTooLarge => {
+            return write_http_response(
+                &mut stream,
+                413,
+                "application/json; charset=utf-8",
+                br#"{"ok":false,"error":"Request payload exceeds 256 KiB limit"}"#,
+                None,
+            );
+        }
+        ReadRequestResult::Empty => return Ok(()),
+    };
+
+    let allowed_cors = req
+        .origin
+        .as_deref()
+        .filter(|o| is_loopback_origin(o));
+    let path = req.target.split('?').next().unwrap_or("/");
+
+    match (req.method.as_str(), path) {
+        ("OPTIONS", _) => write_http_response(
+            &mut stream,
+            204,
+            "text/plain; charset=utf-8",
+            b"",
+            allowed_cors,
+        ),
         ("GET", "/" | "/index.html") => {
             let html = load_asset(assets_dir, "index.html", EMBED_INDEX_HTML);
-            write_http_response(&mut stream, 200, "text/html; charset=utf-8", html.as_bytes())
+            write_http_response(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+                allowed_cors,
+            )
         }
         ("GET", "/style.css") => {
             let css = load_asset(assets_dir, "style.css", EMBED_STYLE_CSS);
-            write_http_response(&mut stream, 200, "text/css; charset=utf-8", css.as_bytes())
+            write_http_response(
+                &mut stream,
+                200,
+                "text/css; charset=utf-8",
+                css.as_bytes(),
+                allowed_cors,
+            )
         }
         ("GET", "/app.js") => {
             let js = load_asset(assets_dir, "app.js", EMBED_APP_JS);
@@ -421,6 +535,7 @@ fn handle_connection(
                 200,
                 "application/javascript; charset=utf-8",
                 js.as_bytes(),
+                allowed_cors,
             )
         }
         ("GET", "/api/examples") => {
@@ -441,10 +556,11 @@ fn handle_connection(
                 200,
                 "application/json; charset=utf-8",
                 json.as_bytes(),
+                allowed_cors,
             )
         }
         ("POST", "/api/compile") => {
-            let body_str = String::from_utf8_lossy(&body);
+            let body_str = String::from_utf8_lossy(&req.body);
             match parse_json(&body_str) {
                 Ok(val) => {
                     let source = val
@@ -461,14 +577,37 @@ fn handle_connection(
                         .get("opt")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(true);
-                    let res = compile_payload("playground.syl", &source, examples_dir, style, opt);
-                    let json = JsonValue::Object(res.into_json_map()).to_string();
-                    write_http_response(
-                        &mut stream,
-                        200,
-                        "application/json; charset=utf-8",
-                        json.as_bytes(),
-                    )
+                    let ex_dir = examples_dir.map(Path::to_path_buf);
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    std::thread::spawn(move || {
+                        let res = compile_payload(
+                            "playground.syl",
+                            &source,
+                            ex_dir.as_deref(),
+                            style,
+                            opt,
+                        );
+                        let _ = tx.send(res);
+                    });
+                    match rx.recv_timeout(COMPILE_TIMEOUT) {
+                        Ok(res) => {
+                            let json = JsonValue::Object(res.into_json_map()).to_string();
+                            write_http_response(
+                                &mut stream,
+                                200,
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                                allowed_cors,
+                            )
+                        }
+                        Err(_) => write_http_response(
+                            &mut stream,
+                            504,
+                            "application/json; charset=utf-8",
+                            br#"{"ok":false,"error":"Compilation timed out"}"#,
+                            allowed_cors,
+                        ),
+                    }
                 }
                 Err(e) => {
                     let mut obj = BTreeMap::new();
@@ -480,15 +619,36 @@ fn handle_connection(
                         400,
                         "application/json; charset=utf-8",
                         json.as_bytes(),
+                        allowed_cors,
                     )
                 }
             }
         }
-        _ => write_http_response(&mut stream, 404, "text/plain; charset=utf-8", b"Not Found"),
+        _ => write_http_response(
+            &mut stream,
+            404,
+            "text/plain; charset=utf-8",
+            b"Not Found",
+            allowed_cors,
+        ),
     }
 }
 
-fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Option<(String, String, Vec<u8>)>> {
+struct HttpRequest {
+    method: String,
+    target: String,
+    origin: Option<String>,
+    body: Vec<u8>,
+}
+
+enum ReadRequestResult {
+    Ok(HttpRequest),
+    Empty,
+    HeaderTooLarge,
+    PayloadTooLarge,
+}
+
+fn read_http_request(stream: &mut TcpStream) -> std::io::Result<ReadRequestResult> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let header_end;
@@ -496,7 +656,7 @@ fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Option<(String, 
         let n = stream.read(&mut tmp)?;
         if n == 0 {
             if buf.is_empty() {
-                return Ok(None);
+                return Ok(ReadRequestResult::Empty);
             }
             header_end = buf.len();
             break;
@@ -506,39 +666,62 @@ fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Option<(String, 
             header_end = pos;
             break;
         }
-        if buf.len() > 256 * 1024 {
-            return Ok(None);
+        if buf.len() > MAX_HEADER_BYTES {
+            return Ok(ReadRequestResult::HeaderTooLarge);
         }
+    }
+
+    if header_end > MAX_HEADER_BYTES {
+        return Ok(ReadRequestResult::HeaderTooLarge);
     }
 
     let head_str = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = head_str.split("\r\n");
     let Some(req_line) = lines.next() else {
-        return Ok(None);
+        return Ok(ReadRequestResult::Empty);
     };
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("/").to_string();
 
     let mut content_len = 0usize;
+    let mut origin: Option<String> = None;
     for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse::<usize>().unwrap_or(0);
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse::<usize>().unwrap_or(usize::MAX);
+            } else if k.trim().eq_ignore_ascii_case("origin") {
+                origin = Some(v.trim().to_string());
             }
+        }
+    }
+
+    if content_len > MAX_BODY_BYTES {
+        return Ok(ReadRequestResult::PayloadTooLarge);
     }
 
     let body_start = (header_end + 4).min(buf.len());
     let mut body = buf[body_start..].to_vec();
+    if body.len() > MAX_BODY_BYTES {
+        return Ok(ReadRequestResult::PayloadTooLarge);
+    }
     while body.len() < content_len {
         let n = stream.read(&mut tmp)?;
         if n == 0 {
             break;
         }
+        if body.len() + n > MAX_BODY_BYTES {
+            return Ok(ReadRequestResult::PayloadTooLarge);
+        }
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(content_len);
-    Ok(Some((method, target, body)))
+    Ok(ReadRequestResult::Ok(HttpRequest {
+        method,
+        target,
+        origin,
+        body,
+    }))
 }
 
 fn find_double_crlf(data: &[u8]) -> Option<usize> {
@@ -550,20 +733,34 @@ fn write_http_response(
     status: u16,
     content_type: &str,
     body: &[u8],
+    allowed_origin: Option<&str>,
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
         404 => "Not Found",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         _ => "Error",
     };
+    let cors_headers = if let Some(orig) = allowed_origin {
+        format!(
+            "Access-Control-Allow-Origin: {}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n",
+            orig
+        )
+    } else {
+        "Vary: Origin\r\n".to_string()
+    };
     let header = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
         status,
         reason,
         content_type,
-        body.len()
+        body.len(),
+        cors_headers
     );
     stream.write_all(header.as_bytes())?;
     stream.write_all(body)?;
@@ -606,5 +803,20 @@ mod tests {
         assert_eq!(base64_encode(b"Ma"), "TWE=");
         assert_eq!(base64_encode(b"Man"), "TWFu");
         assert_eq!(base64_encode(b"\x00asm\x01\x00\x00\x00"), "AGFzbQEAAAA=");
+    }
+
+    #[test]
+    fn host_and_origin_loopback_guards() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("0.0.0.0"));
+        assert!(!is_loopback_host("192.168.1.5"));
+
+        assert!(is_loopback_origin("http://127.0.0.1:7878"));
+        assert!(is_loopback_origin("http://localhost:3000"));
+        assert!(!is_loopback_origin("https://evil.example.com"));
+        assert!(!is_loopback_origin("null"));
     }
 }

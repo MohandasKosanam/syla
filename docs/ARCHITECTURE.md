@@ -29,8 +29,9 @@
        │               (folding, algebraic IDs, DCE, CFG prune)
        │
        ├──▶ syle_vm       (Deterministic multi-threaded VM & `Test` runner)
-       ├──▶ syle_codegen  (Native machine-code binary via Rust emitter + rustc)
-       ├──▶ syle_codegen  (WebAssembly 1.0 `.wasm` binary & `.wat` text format)
+       ├──▶ syle_codegen  (Native Rust-source emitter + `rustc` invocation)
+       ├──▶ syle_codegen  (Portable ISO C99 emitter + optional host `cc`/`clang`/`gcc`/`cl`)
+       ├──▶ syle_codegen  (Direct WebAssembly 1.0 `.wasm` binary & `.wat` text emitter)
        └──▶ syle_codegen  (C ABI `.h` header for external FFI interoperability)
 ```
 
@@ -64,9 +65,9 @@ Project discovery and configuration are implemented without external dependencie
 - `syle graph <file.syl>`: Recursively resolves local `Use module` imports and capability usage into a Mermaid `flowchart LR` dependency diagram.
 - `editors/vscode/`: Zero-dependency VS Code extension with TextMate syntax highlighting (`syntaxes/syle.tmLanguage.json`), language configuration, and stdio JSON-RPC client for `syle lsp`.
 
-## Self-Hosting Bootstrap (`selfhost/`)
+## Self-Hosting Frontend Bootstrap (`selfhost/`)
 
-Syle includes a pure-`.syl` modular compiler frontend under `selfhost/` using explicit `FileRead` and `SystemEnv` capabilities:
+Syle includes a pure-`.syl` modular **compiler frontend** under `selfhost/` using explicit `FileRead` and `SystemEnv` capabilities (compiled by the Rust toolchain as Stage 0):
 
 - `selfhost/token.syl`: Token types and case-insensitive keyword classification.
 - `selfhost/lexer.syl`: Deterministic scanner supporting comments, strings/escapes, chars, hex (`0x`), binary (`0b`), floats, multi-char operators, and statement periods.
@@ -75,15 +76,17 @@ Syle includes a pure-`.syl` modular compiler frontend under `selfhost/` using ex
 - `selfhost/ir.syl`: Normalized Register/CFG IR generator emitting `; capabilities: [...]`, `fn ... [regs=...]`, `bb*`, IR instructions, and scope-exit `Drop`s.
 - `selfhost/main.syl`: CLI entrypoint reading a target `.syl` file via `sys::args()` + `fs::read_file()` and emitting canonical Syle Common IR to stdout across both `syle run` (VM) and `syle build --target native`.
 
+> **Important architectural boundary**: The full compiler pipeline (`syle_sema`, `syle_safety`, `syle_opt`, `syle_codegen`) remains implemented in Rust. Syle cannot yet self-compile its full compiler end-to-end; `selfhost/` verifies deterministic frontend execution and structural IR parity against `syle emit ir`, forming a concrete bootstrap stepping stone toward implementing static checking and WASM/C99 emission in Syle.
+
 ## Live Interoperability & Package Lockfiles (Stage 4A)
 
-- **Zero-Dependency Dynamic C-ABI FFI (`syle_stdlib::ffi`, `syle_codegen/src/native.rs`)**: Both `syle_vm` and native binaries resolve shared libraries at runtime using raw OS loaders (`LoadLibraryA`/`GetProcAddress`/`FreeLibrary` via `kernel32` on Windows; `dlopen`/`dlsym`/`dlclose` on Unix), enforcing `Capability::Ffi` statically and dynamically.
-- **Capability-Gated Python Bridge (`std::py`)**: `py::eval_json` and `py::call` communicate over deterministic stdio JSON subprocess invocation, gated by `Capability::Process`.
-- **Package Dependencies & Transitive Audits (`crates/syle_cli/src/pkg.rs`)**: Resolves local `[dependencies]` from `syle.toml`, generates deterministic SHA-256 `syle.lock` lockfiles (`syle pkg lock`), verifies lockfile integrity, and audits transitive capabilities (`syle pkg audit` and compile-time `E0403` diagnostics).
+- **Zero-Dependency Dynamic C-ABI FFI (`syle_stdlib::ffi`, `syle_codegen/src/native.rs`)**: Both `syle_vm` and generated Rust native binaries resolve shared libraries at runtime using raw OS loaders (`LoadLibraryA`/`GetProcAddress`/`FreeLibrary` via `kernel32` on Windows; `dlopen`/`dlsym`/`dlclose` on Unix), enforcing `Capability::Ffi` statically and dynamically.
+- **Capability-Gated Python Bridge (`std::py`)**: `py::eval_json` and `py::call` communicate over stdio JSON child-process invocation and are strictly gated by `Capability::PythonHost` (distinct from `Process`) as an explicit unsandboxed host-code boundary.
+- **Package Dependencies & Integrity Lockfiles (`crates/syle_cli/src/pkg.rs`)**: Resolves local `[dependencies]` from `syle.toml`, generates deterministic SHA-256 `syle.lock` integrity lockfiles (`syle pkg lock`), and audits transitive capabilities (`syle pkg audit` and compile-time `E0403` diagnostics). Local `Use module` resolution enforces canonical root confinement (`E0122`) identically across both `syle_cli` and `syle_lsp`, while `syle_sema::lookup_builtin_function` provides the single authoritative built-in signature table shared across sema, LSP, and CLI tools.
 
 ## Browser WASM Playground & Benchmarks (Stage 4B)
 
-- **Interactive Browser WASM Playground (`playground/`, `crates/syle_cli/src/playground.rs`)**: Served via `syle playground` (`std::net::TcpListener` HTTP/1.1) and exportable via `--export-static <dir>`. `POST /api/compile` returns diagnostics, Common IR, Mermaid capability graph, generated Rust source, formatted Syle source, and base64-encoded `.wasm`, executed client-side via browser `WebAssembly.instantiate`.
+- **Interactive Browser WASM Playground (`playground/`, `crates/syle_cli/src/playground.rs`)**: Served via `syle playground` (`std::net::TcpListener` HTTP/1.1, loopback-only by default unless `--allow-remote`) and exportable via `--export-static <dir>`. Enforces 64 KiB header / 256 KiB body limits (`431`/`413`), 16-request concurrency bounds (`503`), 5-second socket/compile timeouts (`504`), loopback-only CORS, and `E0122` module confinement. Client-side WebAssembly execution wires the 4 `env.syle_yield_*` imports and optional 5th `env.syle_read_line` import when `sys::read_line` is used.
 - **Comparative Benchmark Suite (`benchmarks/`, `crates/syle_cli/src/bench.rs`, `docs/BENCHMARKS.md`)**: `syle bench` measures execution latency and checks output parity across `syle_vm`, Native `-O0`, Native `-O2`, and WebAssembly (Node.js).
 
 ## AI Independence Boundary

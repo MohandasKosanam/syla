@@ -432,7 +432,7 @@ pub fn call_builtin(
                 .map_err(|e| format!("Invalid float conversion: {}", e)),
             other => Err(format!("Cannot convert `{}` to Float", other.type_name())),
         },
-        "parse_int" => match deref(0) {
+        "parse_int" | "text::parse_int" => match deref(0) {
             Value::String(s) => match s.trim().parse::<i64>() {
                 Ok(n) => Ok(make_ok(Value::Int(n))),
                 Err(e) => Ok(make_err(format!("Failed to parse integer '{}': {}", s, e))),
@@ -673,6 +673,23 @@ pub fn call_builtin(
             let list: Vec<Value> = policy.cli_args.iter().cloned().map(Value::String).collect();
             Ok(Value::List(Arc::new(Mutex::new(list))))
         }
+        "sys::read_line" => {
+            // Console input is gated by the narrow `Console` capability, not the broad
+            // `SystemEnv` capability. `Console` is granted by default and may be denied.
+            policy.check(Capability::Console)?;
+            let prompt = as_str(&deref(0))?;
+            if !prompt.is_empty() {
+                print!("{}", prompt);
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+            let mut line = String::new();
+            std::io::stdin()
+                .read_line(&mut line)
+                .map_err(|e| format!("Failed to read line from stdin: {}", e))?;
+            Ok(Value::String(
+                line.trim_end_matches(&['\r', '\n'][..]).to_string(),
+            ))
+        }
         "sys::exec" => {
             policy.check(Capability::Process)?;
             let cmd = as_str(&deref(0))?;
@@ -703,8 +720,13 @@ pub fn call_builtin(
         }
 
         // std::py (capability-gated Python stdio JSON bridge)
+        //
+        // SECURITY: `py::eval_json` executes *arbitrary* Python source in a child interpreter
+        // (it is `eval` with an `exec` fallback). `py::call` imports and invokes arbitrary
+        // modules. Both are full host-code execution boundaries, not sandboxes, and both
+        // require the narrow `PythonHost` capability -- `Process` alone is not sufficient.
         "py::eval_json" => {
-            policy.check(Capability::Process)?;
+            policy.check(Capability::PythonHost)?;
             let code = as_str(&deref(0))?;
             let input_json = as_str(&deref(1))?;
             Ok(match run_python_eval(&code, &input_json) {
@@ -713,7 +735,7 @@ pub fn call_builtin(
             })
         }
         "py::call" => {
-            policy.check(Capability::Process)?;
+            policy.check(Capability::PythonHost)?;
             let module = as_str(&deref(0))?;
             let func = as_str(&deref(1))?;
             let args_json = as_str(&deref(2))?;

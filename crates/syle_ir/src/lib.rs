@@ -1611,6 +1611,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 fn is_set_type(ty: &Type) -> bool {
     match ty {
         Type::Reference { inner, .. } => is_set_type(inner),
+        Type::Set(_) => true,
         Type::Record { name, .. } => name == "Set",
         _ => false,
     }

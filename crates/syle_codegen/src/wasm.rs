@@ -35,12 +35,27 @@ struct PoolAndMethods {
     record_methods: Vec<(i32, i32, u32)>,
 }
 
+fn ir_uses_read_line(ir: &IrModule) -> bool {
+    ir.functions.iter().any(|func| {
+        func.blocks.iter().any(|block| {
+            block.instrs.iter().any(|instr| {
+                matches!(
+                    instr,
+                    IrInstr::Call {
+                        callee: CallTarget::Named(name),
+                        ..
+                    } if name == "sys::read_line"
+                )
+            })
+        })
+    })
+}
+
 fn collect_pool_and_methods(
     module: &IrModule,
     pool: &mut NamePool,
+    import_count: u32,
 ) -> PoolAndMethods {
-    let imports = wasm_rt::base_imports();
-    let import_count = imports.len() as u32;
     let mut fn_map = HashMap::new();
     let mut table_map = HashMap::new();
     let mut record_methods = Vec::new();
@@ -128,17 +143,18 @@ fn collect_pool_and_methods(
 }
 
 fn build_wasm_module(ir: &IrModule) -> WasmModule {
+    let uses_read_line = ir_uses_read_line(ir);
+    let imports = wasm_rt::imports_for(uses_read_line);
+    let import_count = imports.len() as u32;
+
     let mut pool = NamePool::new();
     let PoolAndMethods {
         fn_map,
         table_map,
         record_methods,
-    } = collect_pool_and_methods(ir, &mut pool);
+    } = collect_pool_and_methods(ir, &mut pool, import_count);
     let heap_start = pool.finalize().max(4096);
     let init_pages = heap_start.div_ceil(65536).max(4);
-
-    let imports = wasm_rt::base_imports();
-    let import_count = imports.len() as u32;
     let table_funcs: Vec<u32> = (0..ir.functions.len())
         .map(|i| import_count + i as u32)
         .collect();

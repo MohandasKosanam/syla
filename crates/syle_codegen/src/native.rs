@@ -1,4 +1,5 @@
-//! Native machine-code backend lowering Syle IR to standalone optimized Rust and native binaries.
+//! Native-binary compiler backend lowering Syle Common IR to standalone Rust
+//! source code and invoking `rustc` (`find_rustc()`).
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -1431,7 +1432,7 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
         "str" | "to_string" => SyleVal::Str(args[0].display()),
         "to_int" => syle_cast(&args[0], "Int"),
         "to_float" => syle_cast(&args[0], "Float"),
-        "parse_int" => {
+        "parse_int" | "text::parse_int" => {
             let s = as_str(&args[0]);
             match s.trim().parse::<i64>() {
                 Ok(n) => make_ok(SyleVal::Int(n)),
@@ -1629,6 +1630,18 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
         "sys::args" => {
             let list: Vec<SyleVal> = std::env::args().skip(1).map(SyleVal::Str).collect();
             SyleVal::List(Arc::new(Mutex::new(list)))
+        }
+        "sys::read_line" => {
+            let prompt = as_str(&args[0]);
+            if !prompt.is_empty() {
+                print!("{}", prompt);
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+            let mut line = String::new();
+            if let Err(e) = std::io::stdin().read_line(&mut line) {
+                syle_fail(&format!("Failed to read line from stdin: {}", e));
+            }
+            SyleVal::Str(line.trim_end_matches(&['\r', '\n'][..]).to_string())
         }
         "sys::exec" => {
             let cmd = as_str(&args[0]);

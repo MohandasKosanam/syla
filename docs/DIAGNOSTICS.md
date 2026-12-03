@@ -43,8 +43,10 @@ Let good be 12.5.
 | `E0106` | Unclosed block | `End.` or `}` expected before EOF. |
 | `E0107` | Ambiguous precedence / nesting exceeded | Chained comparisons (`a < b < c`), chained ranges (`1..5..10`), or nesting depth > 64. |
 | `E0108` | Unexpected token in expression | Incomplete or invalid expression syntax. |
+| `E0110` | Deferred `Ask` syntax unsupported | Experimental `Ask` statement is deferred from Edition 2026; use `Require capability Console.` + `sys::read_line(prompt)`. |
 | `E0120` | Module / dependency load error | I/O error reading imported `.syl` file or resolving package dependency. |
 | `E0121` | Module not found | `Use module ...` path does not resolve locally, in `[paths].module_paths`, or in `[dependencies]`. |
+| `E0122` | Module path escapes permitted root | `Use module ...` contains `..`/rooted segments or canonicalizes outside project/search/dependency roots (enforced in CLI and LSP). |
 | `E0150` | Invalid grammar extension syntax | Malformed `Extend grammar rule "..." => ...`. |
 | `E0151` | Unknown grammar extension | Unregistered `Use extension "..."` bundle. |
 | `E0152` | Ambiguous grammar extension | Rule collides with core keyword or duplicate rule. |
@@ -133,7 +135,7 @@ Yield items.
 
 | Code | Title | Cause |
 | --- | --- | --- |
-| `E0401` | Missing required capability | Calling `fs::*`, `net::*`, `sys::*`, `py::*`, `time::*`, `Channel::new`, or `Extern "C"` without `Require capability ...` (or outside `syle.toml` `[capabilities].allow`). |
+| `E0401` | Missing required capability | Calling `fs::*`, `net::*`, `sys::*`, `py::*`, `time::*`, `Channel::new`, or `Extern "C"` without required `Require capability ...` (`FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `PythonHost`, `Time`, `Concurrency`, `Ffi`, or `Console`) or outside `syle.toml` `[capabilities].allow`. |
 | `E0402` | Unknown security capability | Unrecognized capability name in `Require capability ...` or `syle.toml`. |
 | `E0403` | Capability denied by sandbox / audit | Capability blocked by `syle.toml` `[capabilities].deny`, `--deny-capability`, or a transitive `[dependencies]` capability policy violation. |
 

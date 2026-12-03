@@ -1,6 +1,7 @@
 //! Semantic analysis, deterministic type inference, scope resolution, and capability checking.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 use syle_ast::*;
 use syle_diagnostics::{Diagnostic, Span};
 use syle_types::{Capability, ChoiceDef, ChoiceVariantDef, RecordDef, Type, TypeCtx};
@@ -41,6 +42,22 @@ pub struct CheckedProgram {
     /// Marks conventional `x = val` statements that resolved to mutating an existing variable.
     pub reassignments: HashSet<(usize, usize)>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+static BUILTIN_FN_TABLE: OnceLock<HashMap<String, FnSig>> = OnceLock::new();
+
+/// Looks up a built-in standard-library function signature from the single
+/// authoritative `syle_sema` registry (shared across sema, LSP, and CLI tools).
+pub fn lookup_builtin_function(name: &str) -> Option<&'static FnSig> {
+    let table = BUILTIN_FN_TABLE.get_or_init(|| {
+        SemanticAnalyzer::new(Program {
+            edition: None,
+            module_name: None,
+            statements: Vec::new(),
+        })
+        .functions
+    });
+    table.get(name)
 }
 
 pub fn analyze(program: &Program) -> CheckedProgram {
@@ -269,12 +286,10 @@ impl SemanticAnalyzer {
         add_fn(funcs, "text::repeat", vec![("s", OwnershipMode::Borrow, Type::String), ("count", OwnershipMode::Default, Type::Integer)], Type::String, None);
         add_fn(funcs, "text::lines", vec![("s", OwnershipMode::Borrow, Type::String)], Type::List(Box::new(Type::String)), None);
         add_fn(funcs, "text::index_of", vec![("s", OwnershipMode::Borrow, Type::String), ("sub", OwnershipMode::Borrow, Type::String)], Type::Option(Box::new(Type::Integer)), None);
+        add_fn(funcs, "text::parse_int", vec![("s", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Integer), Box::new(Type::String)), None);
 
         // std::collections
-        let set_t = Type::Record {
-            name: "Set".to_string(),
-            type_args: vec![Type::GenericParam("T".to_string())],
-        };
+        let set_t = Type::Set(Box::new(Type::GenericParam("T".to_string())));
         add_generic_fn(funcs, "Set::new", vec!["T"], vec![], set_t.clone(), None);
         add_generic_fn(funcs, "collections::set_new", vec!["T"], vec![], set_t.clone(), None);
         add_generic_fn(funcs, "collections::union", vec!["T"], vec![("a", OwnershipMode::Borrow, set_t.clone()), ("b", OwnershipMode::Borrow, set_t.clone())], set_t.clone(), None);
@@ -301,14 +316,15 @@ impl SemanticAnalyzer {
         add_fn(funcs, "sys::platform", vec![], Type::String, None);
         add_fn(funcs, "sys::env", vec![("key", OwnershipMode::Borrow, Type::String)], Type::Option(Box::new(Type::String)), Some(Capability::SystemEnv));
         add_fn(funcs, "sys::args", vec![], Type::List(Box::new(Type::String)), Some(Capability::SystemEnv));
+        add_fn(funcs, "sys::read_line", vec![("prompt", OwnershipMode::Borrow, Type::String)], Type::String, Some(Capability::Console));
         add_fn(funcs, "sys::exec", vec![("cmd", OwnershipMode::Borrow, Type::String), ("args", OwnershipMode::Borrow, Type::List(Box::new(Type::String)))], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::Process));
 
         // std::net
         add_fn(funcs, "net::http_get", vec![("url", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::Network));
 
         // std::py (capability-gated Python stdio JSON bridge)
-        add_fn(funcs, "py::eval_json", vec![("code", OwnershipMode::Borrow, Type::String), ("input_json", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::Process));
-        add_fn(funcs, "py::call", vec![("module", OwnershipMode::Borrow, Type::String), ("func", OwnershipMode::Borrow, Type::String), ("args_json", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::Process));
+        add_fn(funcs, "py::eval_json", vec![("code", OwnershipMode::Borrow, Type::String), ("input_json", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::PythonHost));
+        add_fn(funcs, "py::call", vec![("module", OwnershipMode::Borrow, Type::String), ("func", OwnershipMode::Borrow, Type::String), ("args_json", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::PythonHost));
 
         // Built-in constants
         self.define_var("math::PI".into(), VarInfo { ty: Type::Float, mutable: false, is_const: true, decl_span: Span::dummy() });
@@ -338,6 +354,16 @@ impl SemanticAnalyzer {
                     }
                 }
                 StmtKind::RecordDecl { name, type_params, fields } => {
+                    if is_reserved_builtin_type_name(name) {
+                        self.error(
+                            "E0210",
+                            "Reserved built-in type name",
+                            format!("Cannot declare record `{}` because `{}` is a built-in type.", name, name),
+                            stmt.span,
+                            Some("Choose a non-reserved record name."),
+                        );
+                        continue;
+                    }
                     let mut resolved_fields = Vec::new();
                     for f in fields {
                         let fty = self.resolve_type_expr(&f.ty, type_params);
@@ -353,6 +379,16 @@ impl SemanticAnalyzer {
                     );
                 }
                 StmtKind::ChoiceDecl { name, type_params, variants } => {
+                    if is_reserved_builtin_type_name(name) {
+                        self.error(
+                            "E0210",
+                            "Reserved built-in type name",
+                            format!("Cannot declare choice `{}` because `{}` is a built-in type.", name, name),
+                            stmt.span,
+                            Some("Choose a non-reserved choice name."),
+                        );
+                        continue;
+                    }
                     let mut resolved_variants = Vec::new();
                     for v in variants {
                         let payload = v
@@ -513,10 +549,7 @@ impl SemanticAnalyzer {
                             .first()
                             .map(|g| self.resolve_type_expr(g, type_params))
                             .unwrap_or_else(|| self.tctx.fresh_var());
-                        Type::Record {
-                            name: "Set".to_string(),
-                            type_args: vec![inner],
-                        }
+                        Type::Set(Box::new(inner))
                     }
                     "Option" => {
                         let inner = generics
@@ -855,9 +888,7 @@ impl SemanticAnalyzer {
                 let it_ty = self.check_expr(iterable);
                 let elem_ty = match self.tctx.resolve(&it_ty) {
                     Type::List(t) => *t,
-                    Type::Record { name, type_args } if name == "Set" && !type_args.is_empty() => {
-                        type_args[0].clone()
-                    }
+                    Type::Set(t) => *t,
                     Type::String => Type::Character,
                     Type::Error => Type::Error,
                     other => {
@@ -1127,17 +1158,18 @@ impl SemanticAnalyzer {
                 let ot = self.check_expr(object);
                 let inner = self.deref_type(&ot);
                 match inner {
+                    Type::Set(_) => {
+                        self.error(
+                            "E0211",
+                            "Unknown field",
+                            format!("Type `Set` has no field `{}`.", field),
+                            expr.span,
+                            None,
+                        );
+                        Type::Error
+                    }
                     Type::Record { name, type_args } => {
-                        if name == "Set" {
-                            self.error(
-                                "E0211",
-                                "Unknown field",
-                                format!("Type `Set` has no field `{}`.", field),
-                                expr.span,
-                                None,
-                            );
-                            Type::Error
-                        } else if let Some(rec) = self.records.get(&name).cloned() {
+                        if let Some(rec) = self.records.get(&name).cloned() {
                             let subst: HashMap<String, Type> = rec
                                 .type_params
                                 .iter()
@@ -1796,8 +1828,7 @@ impl SemanticAnalyzer {
             }
 
         match inner {
-            Type::Record { name, type_args } if name == "Set" => {
-                let elem = type_args.into_iter().next().unwrap_or_else(|| self.tctx.fresh_var());
+            Type::Set(elem) => {
                 match method {
                     "insert" | "contains" | "remove" => {
                         if self.expect_method_arity("Set", method, 1, arg_types.len(), span) {
@@ -2196,6 +2227,26 @@ impl SemanticAnalyzer {
     }
 }
 
+fn is_reserved_builtin_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Integer"
+            | "Float"
+            | "Boolean"
+            | "Character"
+            | "String"
+            | "Unit"
+            | "List"
+            | "Map"
+            | "Set"
+            | "Option"
+            | "Result"
+            | "Task"
+            | "Channel"
+            | "Any"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2279,5 +2330,8 @@ let _v = r3.unwrap_or(0).
 
         let bad_and_then = check_src("let _ = Some(1).and_then(|x| x + 1).\n");
         assert_eq!(bad_and_then.diagnostics[0].code, "E0202");
+
+        let bad_redecl = check_src("Define record List with x: Integer End.\n");
+        assert_eq!(bad_redecl.diagnostics[0].code, "E0210");
     }
 }

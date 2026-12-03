@@ -405,7 +405,41 @@ fn resolve_modules_recursive(
     for stmt in existing {
         if let StmtKind::UseModule { ref path, ref alias } = stmt.kind
             && !path.is_empty() && path[0] != "std" && !is_builtin_std_module(&path[0]) {
+                let rel_path = build_module_rel_path(path);
+                if rel_path_has_escape(&rel_path) {
+                    bag.push(
+                        Diagnostic::error(
+                            "E0122",
+                            "Module path escapes the permitted root",
+                            format!(
+                                "Module `{}` contains disallowed traversal or rooted path segments.",
+                                path.join("::")
+                            ),
+                            stmt.span,
+                        )
+                        .with_help("Use relative module paths confined inside the project directory or `[paths].module_paths`."),
+                    );
+                    merged.push(stmt);
+                    continue;
+                }
                 if let Some(found_path) = find_module_file(path, base_dir, search_dirs) {
+                    if !lsp_module_path_is_permitted(&found_path, base_dir, search_dirs) {
+                        bag.push(
+                            Diagnostic::error(
+                                "E0122",
+                                "Module path escapes the permitted root",
+                                format!(
+                                    "Module `{}` resolves to `{}`, which is outside the permitted workspace and module paths.",
+                                    path.join("::"),
+                                    found_path.display()
+                                ),
+                                stmt.span,
+                            )
+                            .with_help("Move the module inside the project root or add its directory to `[paths].module_paths` in `syle.toml`."),
+                        );
+                        merged.push(stmt);
+                        continue;
+                    }
                     let canon = normalize_path_key(&found_path);
                     let mod_uri = path_to_uri(&canon);
                     if visited.insert(canon.clone()) {
@@ -505,6 +539,29 @@ fn build_module_rel_path(path: &[String]) -> PathBuf {
         p.set_extension("syl");
         p
     }
+}
+
+fn rel_path_has_escape(rel: &Path) -> bool {
+    rel.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    })
+}
+
+fn lsp_module_path_is_permitted(candidate: &Path, base_dir: &Path, search_dirs: &[PathBuf]) -> bool {
+    let Ok(target) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    let mut roots: Vec<&Path> = vec![base_dir];
+    roots.extend(search_dirs.iter().map(PathBuf::as_path));
+    roots
+        .into_iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .any(|root| target.starts_with(&root))
 }
 
 fn find_module_file(path: &[String], base_dir: &Path, search_dirs: &[PathBuf]) -> Option<PathBuf> {
@@ -2849,6 +2906,9 @@ fn type_expr_to_type(ty: &TypeExpr) -> Type {
                 Box::new(generics.first().map(type_expr_to_type).unwrap_or(Type::Any)),
                 Box::new(generics.get(1).map(type_expr_to_type).unwrap_or(Type::Any)),
             ),
+            "Set" => Type::Set(Box::new(
+                generics.first().map(type_expr_to_type).unwrap_or(Type::Any),
+            )),
             "Option" => Type::Option(Box::new(
                 generics.first().map(type_expr_to_type).unwrap_or(Type::Any),
             )),
@@ -2930,6 +2990,7 @@ fn capability_description(cap: Capability) -> &'static str {
         Capability::Time => "Wall-clock time and sleeping (`time::now_millis`, `time::sleep_ms`).",
         Capability::Concurrency => "Concurrent tasks and channels (`spawn`, `Channel::new`).",
         Capability::Ffi => "Foreign Function Interface (`extern \"C\" fn ...`).",
+        Capability::PythonHost => "Arbitrary host Python execution (`py::eval_json`, `py::call`). Full host-code access, not a sandbox; separate from `Process`.",
     }
 }
 
@@ -3300,15 +3361,7 @@ fn collect_expr_caps(expr: &Expr, fn_caps: &HashMap<String, Vec<Capability>>) ->
 }
 
 fn builtin_required_cap(name: &str) -> Option<Capability> {
-    match name {
-        "fs::read_file" | "fs::exists" => Some(Capability::FileRead),
-        "fs::write_file" | "fs::remove_file" => Some(Capability::FileWrite),
-        "time::now_millis" | "time::sleep_ms" => Some(Capability::Time),
-        "sys::env" | "sys::args" => Some(Capability::SystemEnv),
-        "sys::exec" | "py::eval_json" | "py::call" => Some(Capability::Process),
-        "net::http_get" => Some(Capability::Network),
-        _ => None,
-    }
+    syle_sema::lookup_builtin_function(name).and_then(|sig| sig.required_cap)
 }
 
 fn lookup_builtin_const_ty(name: &str) -> Option<Type> {
@@ -3320,77 +3373,7 @@ fn lookup_builtin_const_ty(name: &str) -> Option<Type> {
 }
 
 fn lookup_builtin_fn_sig(name: &str) -> Option<FnSig> {
-    let mk = |params: Vec<(&str, OwnershipMode, Type)>, ret: Type, cap: Option<Capability>| FnSig {
-        name: name.to_string(),
-        type_params: vec![],
-        params: params
-            .into_iter()
-            .map(|(n, o, t)| (n.to_string(), o, t))
-            .collect(),
-        ret,
-        required_cap: cap,
-        is_builtin: true,
-        span: Span::dummy(),
-    };
-    Some(match name {
-        "len" => mk(vec![("value", OwnershipMode::Borrow, Type::Any)], Type::Integer, None),
-        "str" | "to_string" | "type_of" => mk(vec![("value", OwnershipMode::Borrow, Type::Any)], Type::String, None),
-        "to_int" => mk(vec![("value", OwnershipMode::Borrow, Type::Any)], Type::Integer, None),
-        "to_float" => mk(vec![("value", OwnershipMode::Borrow, Type::Any)], Type::Float, None),
-        "parse_int" => mk(vec![("text", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Integer), Box::new(Type::String)), None),
-        "parse_float" => mk(vec![("text", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Float), Box::new(Type::String)), None),
-        "range" => mk(vec![("start", OwnershipMode::Default, Type::Integer), ("end", OwnershipMode::Default, Type::Integer)], Type::List(Box::new(Type::Integer)), None),
-        "join" => mk(vec![("task", OwnershipMode::Owned, Type::Task(Box::new(Type::Any)))], Type::Any, None),
-        "channel" | "Channel::new" => mk(vec![], Type::Channel(Box::new(Type::Any)), None),
-        "Set::new" | "collections::set_new" => mk(vec![], Type::Record { name: "Set".into(), type_args: vec![Type::GenericParam("T".into())] }, None),
-        "collections::union" | "collections::intersection" => mk(
-            vec![
-                ("a", OwnershipMode::Borrow, Type::Record { name: "Set".into(), type_args: vec![Type::GenericParam("T".into())] }),
-                ("b", OwnershipMode::Borrow, Type::Record { name: "Set".into(), type_args: vec![Type::GenericParam("T".into())] }),
-            ],
-            Type::Record { name: "Set".into(), type_args: vec![Type::GenericParam("T".into())] },
-            None,
-        ),
-        "Some" | "Option::Some" => mk(vec![("value", OwnershipMode::Default, Type::Any)], Type::Option(Box::new(Type::Any)), None),
-        "Ok" | "Result::Ok" => mk(vec![("value", OwnershipMode::Default, Type::Any)], Type::Result(Box::new(Type::Any), Box::new(Type::String)), None),
-        "Err" | "Result::Err" => mk(vec![("error", OwnershipMode::Default, Type::Any)], Type::Result(Box::new(Type::Any), Box::new(Type::Any)), None),
-        "math::abs" | "math::sqrt" | "math::sin" | "math::cos" | "math::tan" | "math::floor" | "math::ceil" | "math::round" | "math::log" => {
-            mk(vec![("x", OwnershipMode::Default, Type::Float)], Type::Float, None)
-        }
-        "math::abs_int" => mk(vec![("x", OwnershipMode::Default, Type::Integer)], Type::Integer, None),
-        "math::pow" => mk(vec![("base", OwnershipMode::Default, Type::Float), ("exp", OwnershipMode::Default, Type::Float)], Type::Float, None),
-        "math::min" | "math::max" => mk(vec![("a", OwnershipMode::Default, Type::Integer), ("b", OwnershipMode::Default, Type::Integer)], Type::Integer, None),
-        "text::len" => mk(vec![("s", OwnershipMode::Borrow, Type::String)], Type::Integer, None),
-        "text::upper" | "text::lower" | "text::trim" => mk(vec![("s", OwnershipMode::Borrow, Type::String)], Type::String, None),
-        "text::split" => mk(vec![("s", OwnershipMode::Borrow, Type::String), ("sep", OwnershipMode::Borrow, Type::String)], Type::List(Box::new(Type::String)), None),
-        "text::join" => mk(vec![("items", OwnershipMode::Borrow, Type::List(Box::new(Type::String))), ("sep", OwnershipMode::Borrow, Type::String)], Type::String, None),
-        "text::contains" | "text::starts_with" | "text::ends_with" => mk(vec![("s", OwnershipMode::Borrow, Type::String), ("sub", OwnershipMode::Borrow, Type::String)], Type::Boolean, None),
-        "text::replace" => mk(vec![("s", OwnershipMode::Borrow, Type::String), ("from", OwnershipMode::Borrow, Type::String), ("to", OwnershipMode::Borrow, Type::String)], Type::String, None),
-        "text::substring" => mk(vec![("s", OwnershipMode::Borrow, Type::String), ("start", OwnershipMode::Default, Type::Integer), ("end", OwnershipMode::Default, Type::Integer)], Type::String, None),
-        "text::chars" => mk(vec![("s", OwnershipMode::Borrow, Type::String)], Type::List(Box::new(Type::Character)), None),
-        "text::pad_left" | "text::pad_right" => mk(vec![("s", OwnershipMode::Borrow, Type::String), ("width", OwnershipMode::Default, Type::Integer), ("pad", OwnershipMode::Borrow, Type::String)], Type::String, None),
-        "text::repeat" => mk(vec![("s", OwnershipMode::Borrow, Type::String), ("count", OwnershipMode::Default, Type::Integer)], Type::String, None),
-        "text::lines" => mk(vec![("s", OwnershipMode::Borrow, Type::String)], Type::List(Box::new(Type::String)), None),
-        "text::index_of" => mk(vec![("s", OwnershipMode::Borrow, Type::String), ("sub", OwnershipMode::Borrow, Type::String)], Type::Option(Box::new(Type::Integer)), None),
-        "collections::sort" | "collections::reverse" => mk(vec![("list", OwnershipMode::Borrow, Type::List(Box::new(Type::Any)))], Type::List(Box::new(Type::Any)), None),
-        "collections::sum" => mk(vec![("list", OwnershipMode::Borrow, Type::List(Box::new(Type::Integer)))], Type::Integer, None),
-        "fs::read_file" => mk(vec![("path", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::FileRead)),
-        "fs::write_file" => mk(vec![("path", OwnershipMode::Borrow, Type::String), ("content", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Unit), Box::new(Type::String)), Some(Capability::FileWrite)),
-        "fs::exists" => mk(vec![("path", OwnershipMode::Borrow, Type::String)], Type::Boolean, Some(Capability::FileRead)),
-        "fs::remove_file" => mk(vec![("path", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Unit), Box::new(Type::String)), Some(Capability::FileWrite)),
-        "json::stringify" => mk(vec![("value", OwnershipMode::Borrow, Type::Any)], Type::String, None),
-        "json::parse" => mk(vec![("text", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Any), Box::new(Type::String)), None),
-        "time::now_millis" => mk(vec![], Type::Integer, Some(Capability::Time)),
-        "time::sleep_ms" => mk(vec![("ms", OwnershipMode::Default, Type::Integer)], Type::Unit, Some(Capability::Time)),
-        "sys::platform" => mk(vec![], Type::String, None),
-        "sys::env" => mk(vec![("key", OwnershipMode::Borrow, Type::String)], Type::Option(Box::new(Type::String)), Some(Capability::SystemEnv)),
-        "sys::args" => mk(vec![], Type::List(Box::new(Type::String)), Some(Capability::SystemEnv)),
-        "sys::exec" => mk(vec![("cmd", OwnershipMode::Borrow, Type::String), ("args", OwnershipMode::Borrow, Type::List(Box::new(Type::String)))], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::Process)),
-        "py::eval_json" => mk(vec![("code", OwnershipMode::Borrow, Type::String), ("input_json", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::Process)),
-        "py::call" => mk(vec![("module", OwnershipMode::Borrow, Type::String), ("func", OwnershipMode::Borrow, Type::String), ("args_json", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::Process)),
-        "net::http_get" => mk(vec![("url", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::Network)),
-        _ => return None,
-    })
+    syle_sema::lookup_builtin_function(name).cloned()
 }
 
 fn lookup_builtin_method(receiver_ty: &Type, method: &str) -> Option<ResolvedTarget> {
@@ -3473,15 +3456,14 @@ fn lookup_builtin_method(receiver_ty: &Type, method: &str) -> Option<ResolvedTar
             ),
             _ => None,
         },
-        Type::Record { name, type_args } if name == "Set" => {
-            let elem = type_args.first().cloned().unwrap_or(Type::Any);
+        Type::Set(elem) => {
             match method {
                 "insert" => mk(format!("fn Set.insert(&mut self, item: {}) -> Boolean", elem), Type::Boolean, true),
                 "contains" => mk(format!("fn Set.contains(&self, item: &{}) -> Boolean", elem), Type::Boolean, false),
                 "remove" => mk(format!("fn Set.remove(&mut self, item: &{}) -> Boolean", elem), Type::Boolean, true),
                 "len" => mk("fn Set.len(&self) -> Integer".into(), Type::Integer, false),
                 "is_empty" => mk("fn Set.is_empty(&self) -> Boolean".into(), Type::Boolean, false),
-                "to_list" => mk(format!("fn Set.to_list(&self) -> List<{}>", elem), Type::List(Box::new(elem)), false),
+                "to_list" => mk(format!("fn Set.to_list(&self) -> List<{}>", elem), Type::List(elem.clone()), false),
                 _ => None,
             }
         }
