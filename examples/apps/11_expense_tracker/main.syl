@@ -1,0 +1,39 @@
+Edition 2026.
+Use module ledger.
+
+// Application 11: multi-module expense tracking.
+//
+// Inputs include one invalid record to exercise error handling. Expected:
+//   valid 4 rejected 1
+//   total 174300 average 43575
+//   largest rent 120000
+//   category food 48300 / housing 120000 / utilities 6000
+
+let raw = [
+    Expense { label: "rent", amount: 120000, category: "housing" },
+    Expense { label: "groceries", amount: 43500, category: "food" },
+    Expense { label: "internet", amount: 6000, category: "utilities" },
+    Expense { label: "coffee", amount: 4800, category: "food" },
+    Expense { label: "adjustment", amount: -100, category: "food" },
+].
+
+let mutable accepted: List<Expense> = [].
+for each expense in raw {
+    match validate(expense):
+        case Ok(clean) => accepted.push(clean)
+        case Err(reason) => Yield "rejected: " + reason
+    End.
+}
+let rejected = len(raw) - len(accepted).
+
+Yield "valid " + to_string(len(accepted)) + " rejected " + to_string(rejected).
+Yield "total " + to_string(total(accepted)) + " average " + to_string(averages(accepted)).
+
+match largest(accepted):
+    case Some(top) => Yield "largest " + top.label + " " + to_string(top.amount).
+    case None => Yield "largest none".
+End.
+
+for each entry in by_category(accepted).entries() {
+    Yield "category " + entry.0 + " " + to_string(entry.1).
+}

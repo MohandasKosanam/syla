@@ -1,0 +1,129 @@
+Edition 2026.
+
+// Application 9: rule-based business validation.
+//
+// Each order is evaluated against an explicit rule list. A rule contributes its
+// severity when it fails. Scores classify the order:
+//   0        approve
+//   1 .. 4   review
+//   5+       block
+// Expected sample results: O-100 approve 0, O-200 block 8, O-300 review 3,
+// O-400 approve 0; summary approved 2, review 1, blocked 1, blocked exposure
+// 240000.
+
+Define record Order with
+    id: String,
+    total_cents: Integer,
+    country: String,
+    items: Integer,
+    expedited: Boolean
+End.
+
+Define record Rule with
+    name: String,
+    severity: Integer,
+    reason: String
+End.
+
+fn minimum_total(borrow order: Order) -> Integer {
+    if order.total_cents < 5000 {
+        return 2.
+    }
+    return 0.
+}
+
+fn approved_country(borrow order: Order) -> Integer {
+    let approved = ["US", "DE", "CA"].
+    if len(approved.filter(|c| c == order.country)) == 0 {
+        return 5.
+    }
+    return 0.
+}
+
+fn item_limit(borrow order: Order) -> Integer {
+    if order.items > 10 {
+        return 1.
+    }
+    return 0.
+}
+
+fn expedited_review(borrow order: Order) -> Integer {
+    if order.expedited and order.total_cents > 100000 {
+        return 3.
+    }
+    return 0.
+}
+
+fn evaluate(borrow order: Order) -> List<Rule> {
+    let mutable failures: List<Rule> = [].
+    let total = minimum_total(order).
+    if total > 0 {
+        failures.push(Rule { name: "minimum total", severity: total, reason: "order below 5000 cents" }).
+    }
+    let country = approved_country(order).
+    if country > 0 {
+        failures.push(Rule { name: "approved country", severity: country, reason: "country not on the approved list" }).
+    }
+    let items = item_limit(order).
+    if items > 0 {
+        failures.push(Rule { name: "item limit", severity: items, reason: "more than 10 items" }).
+    }
+    let review = expedited_review(order).
+    if review > 0 {
+        failures.push(Rule { name: "expedited review", severity: review, reason: "expedited order above 100000 cents" }).
+    }
+    return failures.
+}
+
+fn score(borrow failures: List<Rule>) -> Integer {
+    let mutable total = 0.
+    for each failure in failures {
+        total = total + failure.severity.
+    }
+    return total.
+}
+
+fn classify(value: Integer) -> String {
+    if value == 0 {
+        return "approve".
+    }
+    if value < 5 {
+        return "review".
+    }
+    return "block".
+}
+
+let orders = [
+    Order { id: "O-100", total_cents: 12999, country: "US", items: 3, expedited: false },
+    Order { id: "O-200", total_cents: 240000, country: "KP", items: 1, expedited: true },
+    Order { id: "O-300", total_cents: 4500, country: "US", items: 12, expedited: false },
+    Order { id: "O-400", total_cents: 89900, country: "DE", items: 2, expedited: true },
+].
+
+let mutable approved = 0.
+let mutable review = 0.
+let mutable blocked = 0.
+let mutable exposure = 0.
+
+for each order in orders {
+    let failures = evaluate(order).
+    let finding_count = len(failures).
+    let total = score(failures).
+    let decision = classify(total).
+    Yield order.id + " " + decision + " score " + to_string(total) + " findings " + to_string(finding_count).
+    for each failure in failures {
+        Yield "  - " + failure.name + " (" + to_string(failure.severity) + "): " + failure.reason.
+    }
+    if decision == "approve" {
+        approved = approved + 1.
+    }
+    if decision == "review" {
+        review = review + 1.
+    }
+    if decision == "block" {
+        blocked = blocked + 1.
+        exposure = exposure + order.total_cents.
+    }
+}
+
+Yield "summary approved " + to_string(approved) + " review " + to_string(review) + " blocked " + to_string(blocked) + " exposure " + to_string(exposure).

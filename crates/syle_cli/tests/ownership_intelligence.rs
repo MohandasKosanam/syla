@@ -458,3 +458,70 @@ Yield base.
     assert_vm_and_native(&capture, &dir, &["15", "10"]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn borrowed_collections_are_iterable_indexable_and_length_aware() {
+    let dir = work_dir("borrow_iter");
+    let path = write_program(
+        &dir,
+        "borrow_iter.syl",
+        r#"Edition 2026.
+
+record Entry { label: String, amount: Integer.}
+
+fn first_label(borrow items: List<Entry>) -> String {
+    return items[0].label.
+}
+
+fn total(borrow items: List<Entry>) -> Integer {
+    let mutable sum = 0.
+    for each item in items {
+        sum = sum + item.amount.
+    }
+    return sum.
+}
+
+fn describe(borrow items: List<Entry>) -> String {
+    return first_label(items) + " " + to_string(total(items)) + " of " + to_string(len(items)).
+}
+
+let entries = [
+    Entry { label: "a", amount: 4 },
+    Entry { label: "b", amount: 6 },
+].
+let view = Borrow entries.
+Yield describe(view).
+Yield entries[1].amount.
+"#,
+    );
+    assert_vm_and_native(&path, &dir, &["a 10 of 2", "6"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reference_argument_mismatch_explains_safe_alternatives() {
+    let dir = work_dir("ref_diag");
+    let path = write_program(
+        &dir,
+        "ref_diag.syl",
+        r#"Edition 2026.
+
+fn shout(text: String) -> String {
+    return text.upper().
+}
+
+let name = "Ada".
+Yield shout(Borrow name).
+"#,
+    );
+    let out = check(&path);
+    assert!(!out.status.success());
+    let rendered = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(rendered.contains("E0202"), "got: {}", rendered);
+    assert!(
+        rendered.contains("shared reference") && rendered.contains("borrow"),
+        "expected an explanation of the shared-reference mismatch, got: {}",
+        rendered
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

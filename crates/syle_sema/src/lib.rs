@@ -136,6 +136,9 @@ struct SemanticAnalyzer {
     diagnostics: Vec<Diagnostic>,
     current_return_type: Option<Type>,
     current_generic_bounds: HashMap<String, Vec<String>>,
+    /// Type parameters of the function whose body is being checked, so body
+    /// annotations such as `List<T>` resolve instead of reporting `T` unknown.
+    active_type_params: Vec<String>,
     current_self_type: Option<Type>,
     current_file_id: u32,
     loop_depth: usize,
@@ -170,6 +173,7 @@ impl SemanticAnalyzer {
             diagnostics: Vec::new(),
             current_return_type: None,
             current_generic_bounds: HashMap::new(),
+            active_type_params: Vec::new(),
             current_self_type: None,
             current_file_id: 0,
             loop_depth: 0,
@@ -434,6 +438,49 @@ impl SemanticAnalyzer {
             d = d.with_help(h);
         }
         self.diagnostics.push(d);
+    }
+
+    /// Resolves the element type produced when iterating a value. A shared or
+    /// exclusive reference is read through, so `for each` can consume a borrowed
+    /// collection without forcing `Clone`.
+    fn iterable_element_type(&mut self, ty: &Type) -> Type {
+        let mut current = self.tctx.resolve(ty);
+        loop {
+            match current {
+                Type::Reference { inner, .. } => current = self.tctx.resolve(&inner),
+                other => return other,
+            }
+        }
+    }
+
+    /// Map keys are compared through their canonical scalar form at runtime, so
+    /// only scalar key types are sound. Rejecting unsupported keys here prevents a
+    /// program that type-checks from failing only when it executes.
+    fn check_map_key_type(&mut self, key: &Type, span: Span) {
+        let resolved = self.tctx.resolve(key);
+        let supported = matches!(
+            resolved,
+            Type::Integer
+                | Type::Boolean
+                | Type::Character
+                | Type::String
+                | Type::Any
+                | Type::Error
+                | Type::TypeVar(_)
+                | Type::GenericParam(_)
+        );
+        if !supported {
+            self.error(
+                "E0227",
+                "Unsupported map key type",
+                format!(
+                    "Type `{}` cannot be used as a map key; keys must be `String`, `Integer`, `Boolean` or `Character`.",
+                    resolved
+                ),
+                span,
+                Some("Use `Set` for other element types, or encode the key as a `String`."),
+            );
+        }
     }
 
     fn push_scope(&mut self) {
@@ -1136,6 +1183,7 @@ impl SemanticAnalyzer {
                             .get(1)
                             .map(|g| self.resolve_type_expr(g, type_params))
                             .unwrap_or_else(|| self.tctx.fresh_var());
+                        self.check_map_key_type(&k, *span);
                         Type::Map(Box::new(k), Box::new(v))
                     }
                     "Set" => {
@@ -1266,7 +1314,8 @@ impl SemanticAnalyzer {
             StmtKind::ConstDecl { name, ty, value } => {
                 let val_ty = self.check_expr(value);
                 let final_ty = if let Some(ann) = ty {
-                    let ann_ty = self.resolve_type_expr(ann, &[]);
+                    let active = self.active_type_params.clone();
+                    let ann_ty = self.resolve_type_expr(ann, &active);
                     self.expect_type(&val_ty, &ann_ty, value.span, "constant declaration")
                 } else {
                     val_ty
@@ -1338,7 +1387,8 @@ impl SemanticAnalyzer {
                 }
 
                 let final_ty = if let Some(ann) = ty {
-                    let ann_ty = self.resolve_type_expr(ann, &[]);
+                    let active = self.active_type_params.clone();
+                    let ann_ty = self.resolve_type_expr(ann, &active);
                     let unified = self.expect_type(&val_ty, &ann_ty, value.span, "variable declaration");
                     self.verify_resolved_type_bounds(&unified, stmt.span);
                     unified
@@ -1364,7 +1414,8 @@ impl SemanticAnalyzer {
             StmtKind::LetPattern { pattern, ty, value } => {
                 let val_ty = self.check_expr(value);
                 let final_ty = if let Some(ann) = ty {
-                    let ann_ty = self.resolve_type_expr(ann, &[]);
+                    let active = self.active_type_params.clone();
+                    let ann_ty = self.resolve_type_expr(ann, &active);
                     let unified = self.expect_type(&val_ty, &ann_ty, value.span, "destructuring binding");
                     self.verify_resolved_type_bounds(&unified, stmt.span);
                     unified
@@ -1734,7 +1785,7 @@ impl SemanticAnalyzer {
                 body,
             } => {
                 let it_ty = self.check_expr(iterable);
-                let elem_ty = match self.tctx.resolve(&it_ty) {
+                let elem_ty = match self.iterable_element_type(&it_ty) {
                     Type::List(t) => *t,
                     Type::Set(t) => *t,
                     Type::Map(k, v) => Type::Tuple(vec![*k, *v]),
@@ -1775,7 +1826,7 @@ impl SemanticAnalyzer {
                 body,
             } => {
                 let it_ty = self.check_expr(iterable);
-                let elem_ty = match self.tctx.resolve(&it_ty) {
+                let elem_ty = match self.iterable_element_type(&it_ty) {
                     Type::List(t) => *t,
                     Type::Set(t) => *t,
                     Type::Map(k, v) => Type::Tuple(vec![*k, *v]),
@@ -1876,6 +1927,8 @@ impl SemanticAnalyzer {
             }
         }
         self.current_generic_bounds = active_bounds;
+        let prev_type_params = std::mem::take(&mut self.active_type_params);
+        self.active_type_params = f.type_params.clone();
         self.push_scope();
         for (pname, ownership, pty) in &sig.params {
             let final_pty = match ownership {
@@ -1905,6 +1958,49 @@ impl SemanticAnalyzer {
         self.pop_scope();
         self.current_return_type = prev_ret;
         self.current_generic_bounds = prev_bounds;
+        self.active_type_params = prev_type_params;
+    }
+
+    /// Checks an expression, using an expected type as a hint where it can make
+    /// inference more precise without guessing. Currently this gives closure
+    /// parameters the types declared by a callee's function-typed parameter.
+    fn check_expr_with_hint(&mut self, expr: &Expr, hint: &Type) -> Type {
+        if let ExprKind::Lambda { params, body, .. } = &expr.kind
+            && let Type::Function {
+                params: expected,
+                ret,
+            } = self.tctx.resolve(hint)
+            && expected.len() == params.len()
+        {
+            self.push_scope();
+            for (param, ty) in params.iter().zip(expected.iter()) {
+                let declared = param
+                    .ty
+                    .as_ref()
+                    .map(|t| {
+                        let active = self.active_type_params.clone();
+                        self.resolve_type_expr(t, &active)
+                    })
+                    .unwrap_or_else(|| ty.clone());
+                self.define_var(
+                    param.name.clone(),
+                    VarInfo {
+                        ty: declared,
+                        mutable: false,
+                        is_const: false,
+                        decl_span: param.span,
+                    },
+                );
+            }
+            let body_ty = self.check_expr(body);
+            self.pop_scope();
+            self.expect_type(&body_ty, &ret, body.span, "lambda result");
+            return Type::Function {
+                params: expected,
+                ret,
+            };
+        }
+        self.check_expr(expr)
     }
 
     fn check_expr(&mut self, expr: &Expr) -> Type {
@@ -2279,7 +2375,13 @@ impl SemanticAnalyzer {
             ExprKind::Index { object, index } => {
                 let ot = self.check_expr(object);
                 let it = self.check_expr(index);
-                match self.tctx.resolve(&ot) {
+                // Reading through a reference is allowed: `items[0]` on a `borrow`
+                // parameter indexes the borrowed collection.
+                let mut ot = self.tctx.resolve(&ot);
+                while let Type::Reference { inner, .. } = ot {
+                    ot = self.tctx.resolve(&inner);
+                }
+                match ot {
                     Type::List(elem) => {
                         self.expect_type(&it, &Type::Integer, index.span, "list index");
                         *elem
@@ -2324,6 +2426,7 @@ impl SemanticAnalyzer {
                     kt = self.expect_type(&k_ty, &kt, k.span, "map key");
                     vt = self.expect_type(&v_ty, &vt, v.span, "map value");
                 }
+                self.check_map_key_type(&kt, expr.span);
                 Type::Map(
                     Box::new(self.tctx.resolve(&kt)),
                     Box::new(self.tctx.resolve(&vt)),
@@ -2795,7 +2898,6 @@ impl SemanticAnalyzer {
     }
 
     fn check_call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> Type {
-        let arg_types: Vec<Type> = args.iter().map(|a| self.check_expr(a)).collect();
 
         // Direct named function or path
         let direct_name: Option<String> = match &callee.kind {
@@ -2859,7 +2961,7 @@ impl SemanticAnalyzer {
                         );
                     }
 
-                if sig.params.len() != arg_types.len() {
+                if sig.params.len() != args.len() {
                     self.error(
                         "E0208",
                         "Wrong number of arguments",
@@ -2867,11 +2969,14 @@ impl SemanticAnalyzer {
                             "Function `{}` expects {} argument(s), but {} were supplied.",
                             fname,
                             sig.params.len(),
-                            arg_types.len()
+                            args.len()
                         ),
                         span,
                         None,
                     );
+                    let arg_types: Vec<Type> =
+                        args.iter().map(|a| self.check_expr(a)).collect();
+                    let _ = arg_types;
                     return sig.ret;
                 }
 
@@ -2880,10 +2985,18 @@ impl SemanticAnalyzer {
                     .iter()
                     .map(|tp| (tp.clone(), self.tctx.fresh_var()))
                     .collect();
-                for ((_, param_mode, expected), (arg_expr, arg_ty)) in
-                    sig.params.iter().zip(args.iter().zip(arg_types.iter()))
+                let mut arg_types: Vec<Type> = Vec::with_capacity(args.len());
+                for ((_, param_mode, expected), arg_expr) in
+                    sig.params.iter().zip(args.iter())
                 {
-                    let resolved_arg = self.tctx.resolve(arg_ty);
+                    let exp_sub = expected.substitute(&subst);
+                    // Bidirectional checking: a closure argument learns its parameter
+                    // types from the parameter's declared function type, so generic
+                    // higher-order calls do not need explicit closure annotations.
+                    let hint = self.tctx.resolve(&exp_sub);
+                    let arg_ty = self.check_expr_with_hint(arg_expr, &hint);
+                    arg_types.push(arg_ty.clone());
+                    let resolved_arg = self.tctx.resolve(&arg_ty);
                     let effective_arg = match (param_mode, &resolved_arg) {
                         (
                             OwnershipMode::Borrow,
@@ -2898,7 +3011,6 @@ impl SemanticAnalyzer {
                         ) if !matches!(expected, Type::Reference { .. }) => inner.as_ref().clone(),
                         _ => resolved_arg,
                     };
-                    let exp_sub = expected.substitute(&subst);
                     let unified = self.expect_type(
                         &effective_arg,
                         &exp_sub,
@@ -2935,6 +3047,7 @@ impl SemanticAnalyzer {
             }
 
         // Fallback: call via function-typed variable/closure
+        let arg_types: Vec<Type> = args.iter().map(|a| self.check_expr(a)).collect();
         let callee_ty = self.check_expr(callee);
         match self.tctx.resolve(&callee_ty) {
             Type::Function { params, ret } => {
@@ -3724,13 +3837,34 @@ impl SemanticAnalyzer {
         match self.tctx.unify(actual, expected) {
             Ok(t) => t,
             Err((a, e)) => {
-                self.error(
+                // Reference-vs-owned mismatches are the most common ownership
+                // ergonomics error; explain the two safe resolutions instead of
+                // only restating the types.
+                let help = match (&a, &e) {
+                    (Type::Reference { mutable: false, inner }, exp) if inner.as_ref() == exp => {
+                        "`&T` is a shared reference, not an owned value. Pass `Clone value` for an owned copy, or declare the parameter as `borrow`."
+                    }
+                    (Type::Reference { mutable: true, inner }, exp) if inner.as_ref() == exp => {
+                        "`&mut T` is an exclusive reference, not an owned value. Pass `Clone value` for an owned copy, or declare the parameter as `mutably borrow`."
+                    }
+                    (act, Type::Reference { mutable: false, inner }) if act == inner.as_ref() => {
+                        "This parameter expects a shared reference: pass `Borrow value`."
+                    }
+                    (act, Type::Reference { mutable: true, inner }) if act == inner.as_ref() => {
+                        "This parameter expects an exclusive reference: pass `Mutably borrow value`."
+                    }
+                    _ => "",
+                };
+                let mut diag = Diagnostic::error(
                     "E0202",
                     "Type mismatch",
                     format!("Type mismatch in {}: expected `{}`, found `{}`.", context, e, a),
                     span,
-                    None,
                 );
+                if !help.is_empty() {
+                    diag = diag.with_help(help);
+                }
+                self.diagnostics.push(diag);
                 Type::Error
             }
         }

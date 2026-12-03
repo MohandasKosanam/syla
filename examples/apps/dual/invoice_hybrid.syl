@@ -1,0 +1,39 @@
+Edition 2026.
+
+// Dual-form pair 1 (hybrid: English statements with conventional notation).
+// Equivalent programs: `invoice_english.syl` and `invoice_concise.syl`
+// (same output and same canonical IR).
+
+Define record Item with
+    label: String,
+    quantity: Integer,
+    unit_cents: Integer
+End.
+
+fn line_total(borrow item: Item) -> Integer {
+    return item.quantity * item.unit_cents.
+}
+
+fn money(cents: Integer) -> String:
+    let whole = cents / 100.
+    Let fraction be cents % 100.
+    return "$" + to_string(whole) + "." + text::pad_left(to_string(fraction), 2, "0").
+End.
+
+let items = [
+    Item { label: "Notebook", quantity: 2, unit_cents: 1250 },
+    Item { label: "Pen", quantity: 10, unit_cents: 199 },
+].
+let mutable subtotal = 0.
+For each item in items do:
+    subtotal = subtotal + line_total(item).
+End.
+let discount = subtotal * 5 / 100.
+Let taxable be subtotal - discount.
+let tax = taxable * 8 / 100.
+Let total be taxable + tax.
+Yield "items " + to_string(len(items)).
+Yield "subtotal " + money(subtotal).
+Yield "discount " + money(discount).
+Yield "tax " + money(tax).
+Yield "total " + money(total).

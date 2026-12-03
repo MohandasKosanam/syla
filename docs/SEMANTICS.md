@@ -63,3 +63,27 @@ This document summarizes the static type rules, evaluation semantics, ownership 
 - `sys::read_line_opt(prompt) -> Option<String>` distinguishes end of input from an empty line: `None` at EOF, `Some(line)` otherwise, including a final line without a trailing newline.
 - Both require the `Console` capability, which is allowed by default and may be denied (`--deny-capability Console`, `syle.toml`), producing `E0403`. No declaration or expression reads input implicitly.
 - On WebAssembly the host import `env.syle_read_line(prompt_ptr, prompt_len, out_ptr, out_cap)` returns the byte count or a negative value at EOF; a program that never calls an input builtin does not import it.
+
+## 7. Reference Reads, Map Keys & Formatting Invariants
+
+- **Read-through references.** A `&T` may be read like a `T`: field access, list/map
+  indexing, method calls and `for each` dereference the reference for reading.
+  This lets helpers take `borrow` parameters while callers keep ownership.
+- **No writes through shared borrows.** Assigning a field whose root has type
+  `&T` is `E0303`. `&mut T` (from `mutably borrow`) may write, and the write is
+  visible to the caller.
+- **Borrowed roots are protected.** Field assignment, compound assignment and
+  indexed assignment all resolve the root binding before checking active borrows
+  (`E0304`). This closes the earlier hole where `p.x = 1.` bypassed the check that
+  `let view = Borrow p.` had established.
+- **Map key contract.** Keys are canonical scalars (`String`, `Integer`, `Boolean`,
+  `Character`); other key types are `E0227` at compile time. Consequently map
+  equality, lookup and iteration order are total and reproducible. Sets are not
+  restricted: `Set<Float>` uses value equality, so `-0.0` and `0.0` are one element.
+- **Formatting fidelity.** The lexer captures comments as side trivia; the formatter
+  re-anchors them onto statement spans and never discards them. Formatting must
+  preserve canonical IR, program output, ownership modes and punctuation, and must
+  be idempotent; the CLI verifies this before writing.
+- **Higher-order inference.** A closure passed to a `(T) -> U` parameter is checked
+  against that signature, so `select(ledger, |txn| txn.amount > 100)` infers
+  `txn: Txn` from the list argument instead of guessing.

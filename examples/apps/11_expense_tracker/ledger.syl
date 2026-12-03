@@ -1,0 +1,57 @@
+Edition 2026.
+Module Ledger.
+
+// Ledger module: validation, grouping and aggregation for the expense tracker.
+
+Define record Expense with
+    label: String,
+    amount: Integer,
+    category: String
+End.
+
+fn validate(expense: Expense) -> Result<Expense, String> {
+    if expense.amount <= 0 {
+        return Err("non-positive amount for " + expense.label).
+    }
+    if expense.label.trim() == "" {
+        return Err("missing label").
+    }
+    return Ok(expense).
+}
+
+fn total(borrow items: List<Expense>) -> Integer {
+    let mutable sum = 0.
+    for each item in items {
+        sum = sum + item.amount.
+    }
+    return sum.
+}
+
+fn averages(borrow items: List<Expense>) -> Integer {
+    if len(items) == 0 {
+        return 0.
+    }
+    return total(items) / len(items).
+}
+
+fn by_category(borrow items: List<Expense>) -> Map<String, Integer> {
+    let mutable totals: Map<String, Integer> = {}.
+    for each item in items {
+        let current = totals.get(item.category).unwrap_or(0).
+        totals.insert(item.category, current + item.amount).
+    }
+    return totals.
+}
+
+fn largest(borrow items: List<Expense>) -> Option<Expense> {
+    if len(items) == 0 {
+        return None.
+    }
+    let mutable best = items[0].
+    for each item in items {
+        if item.amount > best.amount {
+            best = item.
+        }
+    }
+    return Some(best).
+}

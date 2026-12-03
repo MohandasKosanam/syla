@@ -1,0 +1,71 @@
+Edition 2026.
+
+// Application 12: structured report generation.
+//
+// Computes revenue (units * unit price in cents), truncating integer shares, then
+// renders a fixed-width table. Expected arithmetic for the sample quarter:
+//   North 120 * 25 = 3000
+//   South  80 * 40 = 3200
+//   East   45 * 30 = 1350
+//   total 7550, shares 39%, 42%, 17%, top South 3200, best unit price South 40.
+
+Define record Sale with
+    region: String,
+    units: Integer,
+    unit_price: Integer
+End.
+
+fn revenue(borrow sale: Sale) -> Integer {
+    return sale.units * sale.unit_price.
+}
+
+fn share(value: Integer, total: Integer) -> Integer {
+    if total == 0 {
+        return 0.
+    }
+    return value * 100 / total.
+}
+
+let sales = [
+    Sale { region: "North", units: 120, unit_price: 25 },
+    Sale { region: "South", units: 80, unit_price: 40 },
+    Sale { region: "East", units: 45, unit_price: 30 },
+].
+
+let mutable total = 0.
+let mutable units = 0.
+for each sale in sales {
+    total = total + revenue(sale).
+    units = units + sale.units.
+}
+
+Yield "Sales report".
+Yield text::pad_right("region", 8, " ") + text::pad_left("units", 7, " ") + text::pad_left("revenue", 9, " ") + text::pad_left("share", 7, " ").
+Yield text::repeat("-", 31).
+
+let mutable ranked: List<(Integer, String)> = [].
+for each sale in sales {
+    let amount = revenue(sale).
+    let row = text::pad_right(sale.region, 8, " ")
+        + text::pad_left(to_string(sale.units), 7, " ")
+        + text::pad_left(to_string(amount), 9, " ")
+        + text::pad_left(to_string(share(amount, total)) + "%", 7, " ").
+    Yield row.
+    ranked.push((amount, sale.region)).
+}
+
+Yield text::repeat("-", 31).
+Yield text::pad_right("total", 8, " ") + text::pad_left(to_string(units), 7, " ") + text::pad_left(to_string(total), 9, " ") + text::pad_left("100%", 7, " ").
+
+ranked = collections::sort(ranked).reverse().
+Yield "top " + ranked[0].1 + " " + to_string(ranked[0].0).
+
+let mutable best_margin = "".
+let mutable best_price = -1.
+for each sale in sales {
+    if sale.unit_price > best_price {
+        best_price = sale.unit_price.
+        best_margin = sale.region.
+    }
+}
+Yield "best margin " + best_margin + " " + to_string(best_price).

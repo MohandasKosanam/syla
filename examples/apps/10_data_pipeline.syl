@@ -1,0 +1,106 @@
+Edition 2026.
+
+// Application 10: a generic, staged data-processing pipeline.
+//
+// Stages: normalize text, select records above a threshold, fold a total with a
+// caller-supplied weight function, group by category, and rank the largest
+// amounts. The two helpers are generic and take function-typed parameters, so the
+// same code processes any record shape.
+//
+// Expected for the sample ledger:
+//   processed 4, filtered 2, total 1170, average 292
+//   largest SOFTWARE 620
+//   top 500, 300, 250
+//   categories HARDWARE 250 / SOFTWARE 620 / TRAVEL 300
+
+Define record Txn with
+    id: String,
+    amount: Integer,
+    category: String,
+    region: String
+End.
+
+fn select<T>(borrow items: List<T>, keep: (T) -> Boolean) -> List<T> {
+    let mutable kept: List<T> = [].
+    for each item in items {
+        if keep(item) {
+            kept.push(item).
+        }
+    }
+    return kept.
+}
+
+fn fold_total<T>(borrow items: List<T>, weight: (T) -> Integer) -> Integer {
+    let mutable total = 0.
+    for each item in items {
+        total = total + weight(item).
+    }
+    return total.
+}
+
+fn normalize(category: String) -> String {
+    return category.trim().upper().
+}
+
+let ledger = [
+    Txn { id: "t1", amount: 250, category: " hardware ", region: "north" },
+    Txn { id: "t2", amount: 80, category: "hardware", region: "north" },
+    Txn { id: "t3", amount: 120, category: " Software ", region: "south" },
+    Txn { id: "t4", amount: 500, category: "software", region: "north" },
+    Txn { id: "t5", amount: 75, category: "travel", region: "south" },
+    Txn { id: "t6", amount: 300, category: "Travel", region: "north" },
+].
+
+let kept = select(ledger, |txn| txn.amount >= 100).
+let filtered = len(ledger) - len(kept).
+let total = fold_total(kept, |txn| txn.amount).
+let average = total / len(kept).
+
+let mutable totals: Map<String, Integer> = {}.
+for each txn in kept {
+    let category = normalize(txn.category).
+    let current = totals.get(category).unwrap_or(0).
+    totals.insert(category, current + txn.amount).
+}
+
+let mutable largest_category = "".
+let mutable largest_total = -1.
+for each entry in totals.entries() {
+    let category = entry.0.
+    let sum = entry.1.
+    if sum > largest_total {
+        largest_total = sum.
+        largest_category = category.
+    }
+}
+
+let mutable amounts: List<Integer> = [].
+for each txn in kept {
+    amounts.push(txn.amount).
+}
+amounts = collections::sort(amounts).reverse().
+let mutable top: List<Integer> = [].
+let mutable placed = 0.
+for each amount in amounts {
+    if placed < 3 {
+        top.push(amount).
+        placed = placed + 1.
+    }
+}
+
+Yield "processed " + to_string(len(kept)).
+Yield "filtered " + to_string(filtered).
+Yield "total " + to_string(total).
+Yield "average " + to_string(average).
+Yield "largest " + largest_category + " " + to_string(largest_total).
+let mutable top_text = "".
+for each amount in top {
+    if len(top_text) > 0 {
+        top_text = top_text + ", ".
+    }
+    top_text = top_text + to_string(amount).
+}
+Yield "top " + top_text.
+for each entry in totals.entries() {
+    Yield "category " + entry.0 + " " + to_string(entry.1).
+}

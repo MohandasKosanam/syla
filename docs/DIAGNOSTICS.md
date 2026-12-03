@@ -70,7 +70,7 @@ Let ok be 1 < x and x < 10.
 
 ---
 
-## Semantic & Static Type Errors (`E0201`–`E0226`)
+## Semantic & Static Type Errors (`E0201`–`E0227`)
 
 | Code | Title | Cause |
 | --- | --- | --- |
@@ -97,6 +97,7 @@ Let ok be 1 < x and x < 10.
 | `E0224` | Trait bound not satisfied | Type argument passed to a generic function or type does not implement the required trait bound. |
 | `E0225` | Private module item is inaccessible | Item marked `private` / `priv` accessed outside its defining module. |
 | `E0226` | Duplicate declaration | Duplicate trait, type, function, or trait implementation declaration in scope. |
+| `E0227` | Unsupported map key type | `Map<K, V>` or a map literal uses a key type other than `String`, `Integer`, `Boolean` or `Character` (for example `Float`, a tuple, a record); map keys are canonical scalars at runtime. |
 
 **Example (`E0205`):**
 ```syl

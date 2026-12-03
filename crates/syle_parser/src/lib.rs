@@ -2454,6 +2454,16 @@ impl<'a> Parser<'a> {
         }
         if self.eat(&TokenKind::LParen) {
             if self.eat(&TokenKind::RParen) {
+                // `() -> T` is a function type with no parameters; `()` alone is Unit.
+                if self.eat(&TokenKind::Arrow) {
+                    let ret = self.parse_type_expr()?;
+                    let span = start.merge(ret.span());
+                    return Some(TypeExpr::Function {
+                        params: Vec::new(),
+                        ret: Box::new(ret),
+                        span,
+                    });
+                }
                 return Some(TypeExpr::Unit(start));
             }
             let mut elems = vec![self.parse_type_expr()?];
@@ -2461,6 +2471,16 @@ impl<'a> Parser<'a> {
                 elems.push(self.parse_type_expr()?);
             }
             self.expect_token(TokenKind::RParen, "`)`")?;
+            // `(A, B) -> R` is a function type; otherwise this is grouping or a tuple.
+            if self.eat(&TokenKind::Arrow) {
+                let ret = self.parse_type_expr()?;
+                let span = start.merge(ret.span());
+                return Some(TypeExpr::Function {
+                    params: elems,
+                    ret: Box::new(ret),
+                    span,
+                });
+            }
             if elems.len() == 1 {
                 return Some(elems.remove(0));
             }

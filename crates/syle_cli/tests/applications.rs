@@ -339,7 +339,14 @@ fn interactive_calculator_qualifies() {
 #[test]
 fn dual_form_pairs_are_ir_and_output_equivalent() {
     let dir = work_dir("dual_forms");
-    for pair in ["invoice", "students", "text_stats"] {
+    // `invoice` and `students` have all three surface forms; `text_stats` has the
+    // original English/concise pair.
+    let pairs: [(&str, &[&str]); 3] = [
+        ("invoice", &["english", "hybrid", "concise"]),
+        ("students", &["english", "hybrid", "concise"]),
+        ("text_stats", &["english", "concise"]),
+    ];
+    for (pair, forms) in pairs {
         let english = app(&format!("dual/{}_english.syl", pair));
         let concise = app(&format!("dual/{}_concise.syl", pair));
 
@@ -347,27 +354,48 @@ fn dual_form_pairs_are_ir_and_output_equivalent() {
             .args(["emit", "ir", english.to_str().unwrap()])
             .output()
             .expect("emit english ir");
+        assert!(ir_en.status.success());
+        let vm_en = run_vm_in(&english, &dir);
+        assert!(vm_en.status.success());
+
+        for form in forms {
+            let source = app(&format!("dual/{}_{}.syl", pair, form));
+            let ir = Command::new(syle_bin())
+                .args(["emit", "ir", source.to_str().unwrap()])
+                .output()
+                .expect("emit form ir");
+            let vm = run_vm_in(&source, &dir);
+            assert!(
+                ir.status.success() && vm.status.success(),
+                "`{}` {} form failed: {}",
+                pair,
+                form,
+                String::from_utf8_lossy(&vm.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&ir.stdout).replace("\r\n", "\n"),
+                String::from_utf8_lossy(&ir_en.stdout).replace("\r\n", "\n"),
+                "`{}` {} form must lower to identical IR",
+                pair,
+                form
+            );
+            assert_eq!(
+                lines(&vm.stdout),
+                lines(&vm_en.stdout),
+                "`{}` {} form must produce identical output",
+                pair,
+                form
+            );
+        }
+
         let ir_con = Command::new(syle_bin())
             .args(["emit", "ir", concise.to_str().unwrap()])
             .output()
             .expect("emit concise ir");
-        assert!(ir_en.status.success() && ir_con.status.success());
-        assert_eq!(
-            String::from_utf8_lossy(&ir_en.stdout).replace("\r\n", "\n"),
-            String::from_utf8_lossy(&ir_con.stdout).replace("\r\n", "\n"),
-            "`{}` English and concise forms must lower to identical IR",
-            pair
-        );
+        assert!(ir_con.status.success());
 
-        let vm_en = run_vm_in(&english, &dir);
         let vm_con = run_vm_in(&concise, &dir);
-        assert!(vm_en.status.success() && vm_con.status.success());
-        assert_eq!(
-            lines(&vm_en.stdout),
-            lines(&vm_con.stdout),
-            "`{}` English and concise forms must produce identical output",
-            pair
-        );
+        assert!(vm_con.status.success());
 
         let exe_en = dir.join(format!("{}_en.exe", pair));
         let exe_con = dir.join(format!("{}_con.exe", pair));
@@ -418,4 +446,84 @@ fn dual_form_pairs_have_expected_results() {
         assert_eq!(lines(&out.stdout), expected, "unexpected `{}` output", pair);
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_engine_application_qualifies() {
+    // Independent arithmetic: O-200 violates country (5) and expedited review (3);
+    // O-300 violates minimum total (2) and item limit (1).
+    assert_app_matches(
+        "rule_engine",
+        &app("09_rule_engine.syl"),
+        &[
+            "O-100 approve score 0 findings 0",
+            "O-200 block score 8 findings 2",
+            "  - approved country (5): country not on the approved list",
+            "  - expedited review (3): expedited order above 100000 cents",
+            "O-300 review score 3 findings 2",
+            "  - minimum total (2): order below 5000 cents",
+            "  - item limit (1): more than 10 items",
+            "O-400 approve score 0 findings 0",
+            "summary approved 2 review 1 blocked 1 exposure 240000",
+        ],
+    );
+}
+
+#[test]
+fn data_pipeline_application_qualifies() {
+    // 250 + 120 + 500 + 300 = 1170, average 292, SOFTWARE 120 + 500 = 620.
+    assert_app_matches(
+        "data_pipeline",
+        &app("10_data_pipeline.syl"),
+        &[
+            "processed 4",
+            "filtered 2",
+            "total 1170",
+            "average 292",
+            "largest SOFTWARE 620",
+            "top 500, 300, 250",
+            "category HARDWARE 250",
+            "category SOFTWARE 620",
+            "category TRAVEL 300",
+        ],
+    );
+}
+
+#[test]
+fn expense_tracker_multi_module_application_qualifies() {
+    // 120000 + 43500 + 6000 + 4800 = 174300; average 43575; food 48300.
+    assert_app_matches(
+        "expense_tracker",
+        &app("11_expense_tracker/main.syl"),
+        &[
+            "rejected: non-positive amount for adjustment",
+            "valid 4 rejected 1",
+            "total 174300 average 43575",
+            "largest rent 120000",
+            "category food 48300",
+            "category housing 120000",
+            "category utilities 6000",
+        ],
+    );
+}
+
+#[test]
+fn sales_report_application_qualifies() {
+    // 120*25=3000, 80*40=3200, 45*30=1350; total 7550; shares 39/42/17 percent.
+    assert_app_matches(
+        "sales_report",
+        &app("12_sales_report.syl"),
+        &[
+            "Sales report",
+            "region    units  revenue  share",
+            "-------------------------------",
+            "North       120     3000    39%",
+            "South        80     3200    42%",
+            "East         45     1350    17%",
+            "-------------------------------",
+            "total       245     7550   100%",
+            "top South 3200",
+            "best margin South 40",
+        ],
+    );
 }

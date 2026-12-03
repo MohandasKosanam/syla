@@ -49,6 +49,45 @@ captures, generic moves.
 
 Evidence: `crates/syle_cli/tests/ownership_intelligence.rs` (11 tests, VM + native).
 
+### Phase 1 — Independent semantic reliability (IMPLEMENTED_AND_VERIFIED)
+
+- Map keys are restricted to scalar types at compile time (`E0227`), including
+  through `Map<Float, String>` annotations, instead of failing at runtime.
+- Equality/hash contracts verified independently: `-0.0` is the same set element as
+  `0.0`, nested tuples/lists compare structurally and hash consistently, records and
+  choices compare by name/variant/payload, map keys round-trip for all four scalar
+  types.
+- Optimizer equivalence: `run` vs `run --no-opt` produce identical output and trap
+  messages for the whole example corpus and for effect-ordering programs.
+- WASM task warning (`no threads … inline`) prevents sequential execution being
+  presented as concurrency.
+- Evidence: `crates/syle_cli/tests/semantic_reliability.rs` (9 tests).
+
+### Phase 2 (continued) & Phase 4 — Reference reads, higher-order types
+
+- `for each` and `items[i]` read through `&T`; body annotations resolve the enclosing
+  function's type parameters (`List<T>` inside a generic function).
+- Function types `(T) -> U` are parseable, typed, formattable and executable on VM
+  and native; closures passed to function-typed parameters infer their parameter
+  types from the declared signature.
+- `E0202` reference/owned mismatches now explain both safe resolutions (`Clone` or a
+  `borrow` parameter).
+- Evidence: `ownership_intelligence::borrowed_collections_are_iterable_indexable_and_length_aware`,
+  `reference_argument_mismatch_explains_safe_alternatives`,
+  `semantic_reliability::function_typed_parameters_accept_closures_on_vm_and_native`.
+
+### Phase 10 — Four new applications + hybrid forms (IMPLEMENTED_AND_VERIFIED)
+
+- `09_rule_engine.syl`: severity-scored validation (approve/review/block, exposure).
+- `10_data_pipeline.syl`: generic select/fold over `(T) -> Boolean` / `(T) -> Integer`,
+  grouping, ranking.
+- `11_expense_tracker/` (`main.syl` + `ledger.syl`): multi-module, `Result`,
+  aggregation, `Option` largest expense.
+- `12_sales_report.syl`: fixed-width report, truncating shares, ranked totals.
+- Hybrid surface forms added for the invoice and students pairs; all three forms
+  lower to byte-identical IR and identical output.
+- Evidence: `crates/syle_cli/tests/applications.rs` (14 tests, VM + native).
+
 ## Pending / next
 
 - Phase 1: independent equality/hash key contracts (Float NaN, -0.0, nested keys)
@@ -67,3 +106,5 @@ None.
 | Commit | Contents |
 | --- | --- |
 | `0a81041` | SYLA-002 close (base) |
+| `0dd6cd7` | Lossless comments + ownership soundness (162 tests) |
+| next | Function types, reference reads, map keys, 4 apps, 3-form pairs (177 tests) |

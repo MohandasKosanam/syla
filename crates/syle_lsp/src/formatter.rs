@@ -865,7 +865,7 @@ pub fn format_type(ty: &TypeExpr) -> String {
         }
         TypeExpr::Function { params, ret, .. } => {
             let ps: Vec<String> = params.iter().map(format_type).collect();
-            format!("fn({}) -> {}", ps.join(", "), format_type(ret))
+            format!("({}) -> {}", ps.join(", "), format_type(ret))
         }
     }
 }

@@ -68,6 +68,21 @@ Free-form ungrammatical English sentences (e.g., `Make the application better.`)
 ## 6. Types, Records, Choices, Traits & Modules
 - Built-in primitives: `Integer`, `Float`, `Boolean`, `Character`, `String`, `Unit` (`nothing`). Explicit `as <Type>` casts are checked statically (`E0202`).
 - Composites & generics: `List<T>`, `Map<K, V>`, `Set<T>`, `Tuple`, `Option<T>`, `Result<T, E>`, `Task<T>`, `Channel<T>`.
+- Function types: `(T) -> U`, `(A, B) -> R`, `() -> U`. They may appear in parameter
+  positions, so higher-order functions are first-class:
+  ```syl
+  fn select<T>(borrow items: List<T>, keep: (T) -> Boolean) -> List<T> { ... }
+  let evens = select([1, 2, 3, 4], |n| n % 2 == 0).
+  ```
+  A closure argument learns its parameter types from the declared function type
+  (bidirectional inference); explicit annotations on closure parameters are also
+  accepted and checked.
+- **Map keys are restricted to `String`, `Integer`, `Boolean` and `Character`**
+  (`E0227`). Runtime map keys are canonical scalars; a `Float`, `List`, `Tuple`,
+  record or choice key is rejected at compile time, including through an annotation
+  such as `Map<Float, String>`. Use `Set` for other element types or encode the key
+  as a `String`. (`Set<Float>` remains supported: `-0.0` and `0.0` are the same
+  element because they compare equal.)
 - Combinators & standard modules: `List` (`get`, `first`, `last`, `slice`, `fold`, `any`, `all`, `find`, `enumerate`, `zip`), `Option` (`ok_or`, `expect`), `Result` (`ok`, `err`, `expect`, `context`), `text::split_once`, and `std::path` (`join`, `basename`, `dirname`, `extension`, `normalize`).
 - User-defined algebraic types & traits:
   - `Define record ... End.` / `record ...` / `struct ...`, `Define choice ... End.` / `choice ...` / `enum ...`, `impl [Trait for] Name { ... }` / `Implement [trait Trait for] Name with ... End.` (including methods on `Choice` types).
@@ -79,7 +94,17 @@ Free-form ungrammatical English sentences (e.g., `Make the application better.`)
 
 ## 7. Ownership & Borrowing
 - Primitives and shared references implement `Copy`; heap/composite values (`String`, `List`, `Map`, `Record`, `Choice`, `Channel`, `Task`, `&mut T`) use move semantics.
-- Enforces: no use-after-move (`E0301`), exclusive mutable borrowing (`E0302`), mutability requirements (`E0303`), no moves while borrowed (`E0304`), no outer moves inside loops (`E0305`), and no dangling local reference returns (`E0306`).
+- Enforces: no use-after-move (`E0301`), exclusive mutable borrowing (`E0302`), mutability requirements and **no writes through a shared borrow** (`E0303`), no moves or field mutation while borrowed (`E0304`), no outer moves inside loops (`E0305`), and no dangling local reference returns (`E0306`).
+- **Implicit borrow at call sites.** Passing an owned value to a `borrow`/`mutably borrow`
+  parameter borrows it for the call; the caller keeps ownership. Passing an existing
+  `&T` to a `borrow` parameter reborrows it. There is no implicit clone and no
+  implicit dereference of `&T` into `T`: call `Clone value` for an owned copy, or
+  declare the parameter `borrow` (the `E0202` message states both options).
+- **Reads through references.** Field access, indexing (`items[0]`), method calls and
+  `for each` all read through a `&T`, so read-only helpers can take `borrow`
+  parameters without forcing callers to `Clone`.
+- **Writes through references** require `mutably borrow`; `fn poke(borrow p: Point) { p.x = 5. }` is rejected (`E0303`), while `mutably borrow` writes propagate to the caller.
+- Borrows end at their last use (NLL), so `let view = Borrow items.` followed by no use of `view` does not block later mutation.
 
 ## 8. Capability Security
 External and host-interacting operations are governed statically and at runtime:
@@ -159,3 +184,54 @@ End.
 - Redirection works unchanged: `printf '4\n6\n' | syle run program.syl`, and a
   `syle.toml` `[capabilities]` policy or `--deny-capability Console` produces
   `E0403` before any byte is read.
+
+## 13. Function Values & Higher-Order Calls
+
+- A function type is written `(T) -> U`, `(A, B) -> R` or `() -> U`. It is a
+  distinct type from a tuple: `(Integer)` is `Integer`, `(Integer, Integer)` is a
+  tuple, and only a following `->` makes it a function type.
+- A value of function type may be called with `f(args...)`. Arity is checked
+  statically (`E0208`) and argument types are checked against the signature.
+- Closures (`|x| expr`) are function values. When a closure is passed to a
+  parameter whose declared type is a function type, its parameters take the
+  declared types (bidirectional inference), so generic higher-order functions need
+  no annotations at the call site. An explicit annotation on a closure parameter is
+  checked against the declared type.
+- Function values are `Copy`. They may be stored in lists, passed to functions and
+  returned, subject to the same capability rules as direct calls: calling a closure
+  whose body performs a host operation requires the corresponding capability.
+- Function types are supported on the VM and the native backend; C99 and WASM
+  reject values whose signature cannot be represented and report the unsupported
+  operation rather than miscompiling it.
+
+## 14. Execution Profiles
+
+- **VM and native** execute `spawn` bodies on real threads; `await` joins a task
+  and `Channel` provides typed message passing.
+- **WebAssembly** defines an explicit *deterministic single-threaded profile*. A
+  `spawn` body executes inline before the task value is created, so the result is
+  deterministic but not parallel. The compiler prints a warning on stderr whenever
+  a WASM build contains tasks, so sequential execution is never presented as
+  concurrency. Programs that depend on concurrent progress must run on the VM or
+  native backend.
+- **C99** has no task or channel runtime: such a program exits non-zero with
+  `Unsupported builtin in C99 backend` instead of emulating concurrency.
+
+## 15. Source Tooling: Lossless Formatting
+
+- The frontend records every comment (`#`, `//`, `///`, `/* ... */`, including
+  nested block comments) with its source span and whether it begins its own line.
+  Comments are inert for type checking, ownership analysis, IR and execution.
+- `syle fmt` re-emits the canonical layout and re-inserts each comment verbatim: an
+  own-line comment is placed before the construct that follows it, at that
+  construct's indentation; a trailing comment stays on the line of the statement it
+  followed. Comments inside a single expression are placed adjacent to the
+  enclosing statement; their text, order and meaning are preserved.
+- Formatting is idempotent and semantics-preserving: canonical IR and program
+  output are unchanged. The CLI re-parses the formatted text and refuses to publish
+  output that does not parse or that lost comments.
+- `--strip-comments` is the only way comments are dropped, and it is explicit.
+  `--style` conversion (English/conventional rewriting) refuses commented sources
+  because that rewrite does not preserve comment association.
+- `--write` stages the validated result in `<file>.syl.fmt.tmp` and publishes it
+  only after validation; a failed format never modifies the original file.

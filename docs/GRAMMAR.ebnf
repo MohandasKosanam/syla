@@ -192,8 +192,11 @@ pattern         = "_"
 pat_field       = ident , [ ":" , pattern ] ;
 
 type_expr       = "&" , [ "mut" ] , type_expr
-                | "(" , [ type_expr , { "," , type_expr } ] , ")"
+                | "(" , [ type_expr , { "," , type_expr } ] , ")" , [ "->" , type_expr ]
                 | mod_path , [ "<" , type_expr , { "," , type_expr } , ">" ] ;
+
+(* `(A, B) -> R` is a function type; `(A)` is grouping, `(A, B)` is a tuple,
+   `()` is Unit and `() -> R` is a nullary function type. *)
 
 (* ---------- Expressions (Lowest to Highest Precedence) ---------- *)
 

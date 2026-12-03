@@ -306,6 +306,28 @@ fn cmd_check(args: &[String]) -> i32 {
     }
 }
 
+/// WebAssembly has no thread support in this runtime. `spawn` bodies are executed
+/// inline before the task value is created, which keeps results deterministic but
+/// provides no parallelism. Say so explicitly instead of letting a program believe
+/// it is running concurrently.
+fn warn_synchronous_wasm_tasks(ir: &syle_ir::IrModule) {
+    let uses_tasks = ir.functions.iter().flat_map(|f| f.blocks.iter()).any(|block| {
+        block.instrs.iter().any(|instr| {
+            matches!(
+                instr,
+                syle_ir::IrInstr::Spawn { .. } | syle_ir::IrInstr::Await { .. }
+            )
+        })
+    });
+    if uses_tasks {
+        eprintln!(
+            "warning: the WebAssembly target has no threads: `spawn` bodies run inline in a \
+             deterministic single-threaded profile. Use the VM or native target when a program \
+             depends on concurrent progress."
+        );
+    }
+}
+
 fn cmd_build(args: &[String]) -> i32 {
     let mut file: Option<String> = None;
     let mut out_path: Option<String> = None;
@@ -414,6 +436,7 @@ fn cmd_build(args: &[String]) -> i32 {
             }
         }
         "wasm" => {
+            warn_synchronous_wasm_tasks(&ir);
             let bytes = wasm::emit_wasm_binary(&ir);
             if let Err(e) = std::fs::write(&final_out, bytes) {
                 eprintln!("Write failed: {}", e);
@@ -421,6 +444,7 @@ fn cmd_build(args: &[String]) -> i32 {
             }
         }
         "wat" => {
+            warn_synchronous_wasm_tasks(&ir);
             let text = wasm::emit_wat(&ir);
             if let Err(e) = std::fs::write(&final_out, text) {
                 eprintln!("Write failed: {}", e);
