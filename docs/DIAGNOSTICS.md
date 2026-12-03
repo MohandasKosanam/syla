@@ -69,12 +69,12 @@ Let ok be 1 < x and x < 10.
 
 ---
 
-## Semantic & Static Type Errors (`E0201`–`E0221`)
+## Semantic & Static Type Errors (`E0201`–`E0222`)
 
 | Code | Title | Cause |
 | --- | --- | --- |
 | `E0201` | Undefined variable / symbol path | Identifier or path has no visible declaration. |
-| `E0202` | Type mismatch / incompatible types | Mismatched operand, binding, return, or generic element type. |
+| `E0202` | Type mismatch / incompatible types | Mismatched operand, binding, return, cast, or generic element type. |
 | `E0205` | Cannot reassign immutable variable | Attempt to assign to a `Let x` (non-`mutable`) binding. |
 | `E0206` | Cannot reassign constant | Attempt to assign to a `Constant` / `const` binding. |
 | `E0208` | Wrong number of arguments | Call arity mismatches function or method parameter count. |
@@ -91,6 +91,7 @@ Let ok be 1 < x and x < 10.
 | `E0219` | Invalid `?` propagation target | `?` used outside `Option`/`Result`-returning function or on non-`Option`/`Result`. |
 | `E0220` | Invalid `await` target | `Await` applied to non-`Task<T>` expression. |
 | `E0221` | Pattern arity mismatch | Variant pattern binding count does not match variant payload. |
+| `E0222` | Non-exhaustive `match` expression | `Match` arms do not cover all variants or lack a catch-all `_` arm. |
 
 **Example (`E0205`):**
 ```syl

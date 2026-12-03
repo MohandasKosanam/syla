@@ -37,6 +37,7 @@ pub struct CheckedProgram {
     pub functions: HashMap<String, FnSig>,
     pub extern_functions: HashMap<String, FnSig>,
     pub extern_libraries: HashMap<String, (String, Option<String>)>,
+    pub methods: HashMap<(String, String), FnSig>,
     /// Maps AST node byte span `(start, end)` -> resolved static type.
     pub expr_types: HashMap<(usize, usize), Type>,
     /// Marks conventional `x = val` statements that resolved to mutating an existing variable.
@@ -71,6 +72,7 @@ pub fn analyze(program: &Program) -> CheckedProgram {
         functions: analyzer.functions,
         extern_functions: analyzer.extern_functions,
         extern_libraries: analyzer.extern_libraries,
+        methods: analyzer.methods,
         expr_types: analyzer.expr_types,
         reassignments: analyzer.reassignments,
         diagnostics: analyzer.diagnostics,
@@ -459,13 +461,39 @@ impl SemanticAnalyzer {
     }
 
     fn build_fn_sig(&mut self, f: &FnDecl, self_record: Option<&str>) -> FnSig {
+        let owner_type_params: Vec<String> = self_record
+            .and_then(|name| {
+                self.records
+                    .get(name)
+                    .map(|r| r.type_params.clone())
+                    .or_else(|| self.choices.get(name).map(|c| c.type_params.clone()))
+            })
+            .unwrap_or_default();
+        let mut all_type_params = owner_type_params.clone();
+        for tp in &f.type_params {
+            if !all_type_params.contains(tp) {
+                all_type_params.push(tp.clone());
+            }
+        }
+        let owner_args: Vec<Type> = owner_type_params
+            .iter()
+            .map(|tp| Type::GenericParam(tp.clone()))
+            .collect();
+
         let mut params = Vec::new();
         for p in &f.params {
             let ty = if p.name == "self" && p.ty.is_none() {
                 if let Some(rec) = self_record {
-                    Type::Record {
-                        name: rec.to_string(),
-                        type_args: vec![],
+                    if self.choices.contains_key(rec) {
+                        Type::Choice {
+                            name: rec.to_string(),
+                            type_args: owner_args.clone(),
+                        }
+                    } else {
+                        Type::Record {
+                            name: rec.to_string(),
+                            type_args: owner_args.clone(),
+                        }
                     }
                 } else {
                     self.tctx.fresh_var()
@@ -473,7 +501,7 @@ impl SemanticAnalyzer {
             } else {
                 p.ty
                     .as_ref()
-                    .map(|t| self.resolve_type_expr(t, &f.type_params))
+                    .map(|t| self.resolve_type_expr(t, &all_type_params))
                     .unwrap_or_else(|| self.tctx.fresh_var())
             };
             params.push((p.name.clone(), p.ownership, ty));
@@ -481,11 +509,11 @@ impl SemanticAnalyzer {
         let ret = f
             .return_type
             .as_ref()
-            .map(|t| self.resolve_type_expr(t, &f.type_params))
+            .map(|t| self.resolve_type_expr(t, &all_type_params))
             .unwrap_or(Type::Unit);
         FnSig {
             name: f.name.clone(),
-            type_params: f.type_params.clone(),
+            type_params: all_type_params,
             params,
             ret,
             required_cap: None,
@@ -1373,6 +1401,7 @@ impl SemanticAnalyzer {
                     result_ty = self.expect_type(&arm_ty, &result_ty, arm.span, "`match` arm");
                     self.pop_scope();
                 }
+                self.check_match_exhaustiveness(&scr_ty, arms, expr.span);
                 self.tctx.resolve(&result_ty)
             }
             ExprKind::Block { stmts, tail } => {
@@ -1451,8 +1480,22 @@ impl SemanticAnalyzer {
                 expr: inner,
                 target_type,
             } => {
-                let _ = self.check_expr(inner);
-                self.resolve_type_expr(target_type, &[])
+                let src_ty = self.check_expr(inner);
+                let tgt_ty = self.resolve_type_expr(target_type, &[]);
+                let src_resolved = self.deref_type(&src_ty);
+                let tgt_resolved = self.tctx.resolve(&tgt_ty);
+                if !is_valid_cast(&src_resolved, &tgt_resolved) {
+                    self.error(
+                        "E0202",
+                        "Invalid type cast",
+                        format!("Cannot cast value of type `{}` to `{}`.", src_resolved, tgt_resolved),
+                        expr.span,
+                        Some("Supported casts target `Integer`, `Float`, `Boolean`, `Character`, or `String` from compatible types."),
+                    );
+                    Type::Error
+                } else {
+                    tgt_resolved
+                }
             }
         };
 
@@ -1795,8 +1838,23 @@ impl SemanticAnalyzer {
             })
             .collect();
 
-        if let Type::Record { name, .. } | Type::Choice { name, .. } = &inner
+        if let Type::Record { name, type_args } | Type::Choice { name, type_args } = &inner
             && let Some(sig) = self.methods.get(&(name.clone(), method.to_string())).cloned() {
+                let owner_tp: Vec<String> = self
+                    .records
+                    .get(name)
+                    .map(|r| r.type_params.clone())
+                    .or_else(|| self.choices.get(name).map(|c| c.type_params.clone()))
+                    .unwrap_or_default();
+                let mut subst: HashMap<String, Type> = owner_tp
+                    .iter()
+                    .zip(type_args.iter())
+                    .map(|(p, a)| (p.clone(), a.clone()))
+                    .collect();
+                for tp in &sig.type_params {
+                    subst.entry(tp.clone()).or_insert_with(|| self.tctx.fresh_var());
+                }
+
                 // First param `self` is implicit
                 let explicit_params: Vec<_> = sig
                     .params
@@ -1817,14 +1875,33 @@ impl SemanticAnalyzer {
                         span,
                         None,
                     );
-                    return sig.ret;
+                    return self.tctx.resolve(&sig.ret.substitute(&subst));
                 }
-                for ((_, _, exp), (aexpr, aty)) in
+                for ((_, param_mode, exp), (aexpr, aty)) in
                     explicit_params.iter().zip(args.iter().zip(arg_types.iter()))
                 {
-                    self.expect_type(aty, exp, aexpr.span, "method argument");
+                    let resolved_arg = self.tctx.resolve(aty);
+                    let exp_sub = exp.substitute(&subst);
+                    let effective_arg = match (param_mode, &resolved_arg) {
+                        (OwnershipMode::Borrow, Type::Reference { inner, .. })
+                            if !matches!(exp_sub, Type::Reference { .. }) =>
+                        {
+                            inner.as_ref().clone()
+                        }
+                        (OwnershipMode::BorrowMut, Type::Reference { mutable: true, inner })
+                            if !matches!(exp_sub, Type::Reference { .. }) =>
+                        {
+                            inner.as_ref().clone()
+                        }
+                        _ => resolved_arg,
+                    };
+                    let unified =
+                        self.expect_type(&effective_arg, &exp_sub, aexpr.span, "method argument");
+                    if let Type::GenericParam(gp) = exp {
+                        subst.insert(gp.clone(), unified);
+                    }
                 }
-                return sig.ret;
+                return self.tctx.resolve(&sig.ret.substitute(&subst));
             }
 
         match inner {
@@ -2219,11 +2296,162 @@ impl SemanticAnalyzer {
         }
     }
 
+    fn check_match_exhaustiveness(&mut self, scr_ty: &Type, arms: &[MatchArm], span: Span) {
+        let pats: Vec<&Pattern> = arms.iter().map(|a| &a.pattern).collect();
+        if let Err(missing) = self.patterns_cover_type(scr_ty, &pats) {
+            let resolved = self.deref_type(scr_ty);
+            self.error(
+                "E0222",
+                "Non-exhaustive `match` expression",
+                format!(
+                    "`match` on type `{}` does not cover all cases: missing {}.",
+                    resolved, missing
+                ),
+                span,
+                Some("Add arms for every variant/value or add a wildcard `_` catch-all arm."),
+            );
+        }
+    }
+
+    fn patterns_cover_type(&self, ty: &Type, pats: &[&Pattern]) -> Result<(), String> {
+        if pats.iter().any(|p| is_irrefutable_pattern(p)) {
+            return Ok(());
+        }
+        let resolved = self.deref_type(ty);
+        match &resolved {
+            Type::Error | Type::TypeVar(_) | Type::Any | Type::GenericParam(_) => Ok(()),
+            Type::Unit => {
+                if pats
+                    .iter()
+                    .any(|p| matches!(p, Pattern::Literal(Literal::Nothing, _)))
+                {
+                    Ok(())
+                } else {
+                    Err("`nothing` or `_`".to_string())
+                }
+            }
+            Type::Boolean => {
+                let has_true = pats
+                    .iter()
+                    .any(|p| matches!(p, Pattern::Literal(Literal::Bool(true), _)));
+                let has_false = pats
+                    .iter()
+                    .any(|p| matches!(p, Pattern::Literal(Literal::Bool(false), _)));
+                match (has_true, has_false) {
+                    (true, true) => Ok(()),
+                    (false, true) => Err("`true`".to_string()),
+                    (true, false) => Err("`false`".to_string()),
+                    (false, false) => Err("`true`, `false`".to_string()),
+                }
+            }
+            Type::Choice { name, type_args } => {
+                self.choice_patterns_cover(name, type_args, pats)
+            }
+            Type::Option(inner) => self.choice_patterns_cover("Option", &[(**inner).clone()], pats),
+            Type::Result(ok, err) => {
+                self.choice_patterns_cover("Result", &[(**ok).clone(), (**err).clone()], pats)
+            }
+            _ => Err("a wildcard `_` or catch-all binding arm".to_string()),
+        }
+    }
+
+    fn choice_patterns_cover(
+        &self,
+        choice_name: &str,
+        type_args: &[Type],
+        pats: &[&Pattern],
+    ) -> Result<(), String> {
+        let Some(choice) = self.choices.get(choice_name) else {
+            return Ok(());
+        };
+        let subst: HashMap<String, Type> = choice
+            .type_params
+            .iter()
+            .zip(type_args.iter())
+            .map(|(p, a)| (p.clone(), a.clone()))
+            .collect();
+        let mut missing = Vec::new();
+        for variant in &choice.variants {
+            let matching_bindings: Vec<&[Pattern]> = pats
+                .iter()
+                .filter_map(|p| match p {
+                    Pattern::Variant { path, bindings, .. }
+                        if path.last().is_some_and(|n| n == &variant.name)
+                            && bindings.len() == variant.payload.len() =>
+                    {
+                        Some(bindings.as_slice())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if matching_bindings.is_empty() {
+                missing.push(variant.name.clone());
+            } else if variant.payload.is_empty()
+                || matching_bindings
+                    .iter()
+                    .any(|bs| bs.iter().all(is_irrefutable_pattern))
+            {
+                continue;
+            } else if variant.payload.len() == 1 {
+                let sub_ty = variant.payload[0].substitute(&subst);
+                let sub_pats: Vec<&Pattern> = matching_bindings.iter().map(|bs| &bs[0]).collect();
+                if let Err(sub_missing) = self.patterns_cover_type(&sub_ty, &sub_pats) {
+                    missing.push(format!("{}({})", variant.name, sub_missing));
+                }
+            } else {
+                missing.push(format!("{}(...)", variant.name));
+            }
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(missing.join(", "))
+        }
+    }
+
     fn deref_type(&self, ty: &Type) -> Type {
         match self.tctx.resolve(ty) {
             Type::Reference { inner, .. } => self.deref_type(&inner),
             other => other,
         }
+    }
+}
+
+fn is_irrefutable_pattern(pat: &Pattern) -> bool {
+    matches!(pat, Pattern::Wildcard(_) | Pattern::Ident(_, _))
+}
+
+fn is_valid_cast(src: &Type, target: &Type) -> bool {
+    if src == target {
+        return true;
+    }
+    let unknown_src = matches!(
+        src,
+        Type::Error | Type::TypeVar(_) | Type::Any | Type::GenericParam(_)
+    );
+    let unknown_tgt = matches!(
+        target,
+        Type::Error | Type::TypeVar(_) | Type::Any | Type::GenericParam(_)
+    );
+    if unknown_tgt {
+        return true;
+    }
+    if unknown_src {
+        return matches!(
+            target,
+            Type::Integer | Type::Float | Type::Boolean | Type::Character | Type::String
+        );
+    }
+    match target {
+        Type::String => true,
+        Type::Integer => matches!(
+            src,
+            Type::Integer | Type::Float | Type::Boolean | Type::Character | Type::String
+        ),
+        Type::Float => matches!(src, Type::Float | Type::Integer | Type::String),
+        Type::Boolean => matches!(src, Type::Boolean | Type::Integer),
+        Type::Character => matches!(src, Type::Character | Type::Integer),
+        _ => false,
     }
 }
 
@@ -2333,5 +2561,68 @@ let _v = r3.unwrap_or(0).
 
         let bad_redecl = check_src("Define record List with x: Integer End.\n");
         assert_eq!(bad_redecl.diagnostics[0].code, "E0210");
+    }
+
+    #[test]
+    fn enforces_cast_validity_match_exhaustiveness_and_generic_impl() {
+        // Invalid casts -> E0202
+        let bad_cast_list = check_src("x = 10 as List<Integer>.\n");
+        assert_eq!(bad_cast_list.diagnostics[0].code, "E0202");
+
+        let bad_cast_bool = check_src("x = \"hello\" as Boolean.\n");
+        assert_eq!(bad_cast_bool.diagnostics[0].code, "E0202");
+
+        // Valid casts pass
+        let ok_casts = check_src(
+            "a = 10 as Float.\nb = '9' as Integer.\nc = 1 as Boolean.\nd = 42 as String.\n",
+        );
+        assert!(ok_casts.diagnostics.is_empty(), "{:?}", ok_casts.diagnostics);
+
+        // Non-exhaustive Option -> E0222
+        let bad_opt = check_src(
+            "x = Some(10).\n\
+             y = match x { Some(v) => v }.\n",
+        );
+        assert_eq!(bad_opt.diagnostics[0].code, "E0222");
+
+        // Non-exhaustive Boolean -> E0222
+        let bad_bool = check_src("b = true.\ny = match b { true => 1 }.\n");
+        assert_eq!(bad_bool.diagnostics[0].code, "E0222");
+
+        // Non-exhaustive user Choice -> E0222
+        let bad_choice = check_src(
+            "Define choice Color with Red, Green, Blue End.\n\
+             c = Color::Red.\n\
+             n = match c { Red => 1, Green => 2 }.\n",
+        );
+        assert_eq!(bad_choice.diagnostics[0].code, "E0222");
+
+        // Non-exhaustive Integer without wildcard -> E0222
+        let bad_int = check_src("n = match 5 { 1 => 10, 2 => 20 }.\n");
+        assert_eq!(bad_int.diagnostics[0].code, "E0222");
+
+        // Exhaustive Choice & nested Option<Boolean> pass
+        let ok_nested = check_src(
+            "o = Some(true).\n\
+             n = match o { Some(true) => 1, Some(false) => 0, None => -1 }.\n",
+        );
+        assert!(ok_nested.diagnostics.is_empty(), "{:?}", ok_nested.diagnostics);
+
+        // Generic impl block substitutes record type args cleanly
+        let ok_gen_impl = check_src(
+            "Define record Box<T> with value: T End.\n\
+             impl Box { fn get(self) -> T { return self.value. } }\n\
+             b = Box { value: 42 }.\n\
+             let v: Integer = b.get().\n",
+        );
+        assert!(ok_gen_impl.diagnostics.is_empty(), "{:?}", ok_gen_impl.diagnostics);
+
+        let bad_gen_impl = check_src(
+            "Define record Box<T> with value: T End.\n\
+             impl Box { fn get(self) -> T { return self.value. } }\n\
+             b = Box { value: 42 }.\n\
+             let v: String = b.get().\n",
+        );
+        assert_eq!(bad_gen_impl.diagnostics[0].code, "E0202");
     }
 }

@@ -253,10 +253,18 @@ impl<'a> SafetyAnalyzer<'a> {
                 }
 
                 let borrow_source = extract_borrow_source(value);
+                let mut alias_targets = Vec::new();
+                let mut moved_from_ident: Option<String> = None;
                 let lambda_borrows = if borrow_source.is_none() {
                     if let ExprKind::Lambda { params, body, .. } = &value.kind {
                         self.collect_lambda_borrow_captures(params, body)
                     } else {
+                        alias_targets = self.collect_expr_borrow_targets(value);
+                        if let ExprKind::Ident(src) = &value.kind
+                            && !alias_targets.is_empty()
+                        {
+                            moved_from_ident = Some(src.clone());
+                        }
                         Vec::new()
                     }
                 } else {
@@ -282,6 +290,27 @@ impl<'a> SafetyAnalyzer<'a> {
                         if is_still_owned {
                             self.register_named_borrow(&target, name, is_mut, stmt.span);
                             borrowed_targets.push((target, is_mut));
+                        }
+                    }
+                } else if !alias_targets.is_empty() {
+                    let mut src_transferred_mut = false;
+                    if let Some(src_name) = &moved_from_ident
+                        && let Some((_, src_slot)) = self.find_slot_mut(src_name)
+                        && matches!(src_slot.state, OwnState::Moved(_))
+                    {
+                        src_transferred_mut = true;
+                        src_slot.borrowed_targets.clear();
+                    }
+                    for (target, is_mut) in alias_targets {
+                        if is_mut && src_transferred_mut {
+                            if let Some(src_name) = &moved_from_ident {
+                                self.release_borrow(&target, src_name, true);
+                            }
+                            self.register_named_borrow(&target, name, true, stmt.span);
+                            borrowed_targets.push((target, true));
+                        } else if !is_mut {
+                            self.register_named_borrow(&target, name, false, stmt.span);
+                            borrowed_targets.push((target, false));
                         }
                     }
                 }
@@ -396,22 +425,30 @@ impl<'a> SafetyAnalyzer<'a> {
                 self.in_function = prev_in_fn;
             }
 
-            StmtKind::ImplBlock { methods, .. } => {
+            StmtKind::ImplBlock { target, methods } => {
                 for m in methods {
                     let prev = self.in_function;
                     self.in_function = true;
                     self.push_scope();
+                    let sig = self
+                        .checked
+                        .methods
+                        .get(&(target.clone(), m.name.clone()));
                     for p in &m.params {
+                        let base_ty = sig
+                            .and_then(|s| s.params.iter().find(|(n, _, _)| n == &p.name))
+                            .map(|(_, _, t)| t.clone())
+                            .unwrap_or(Type::Any);
                         let ty = match p.ownership {
                             OwnershipMode::Borrow => Type::Reference {
                                 mutable: false,
-                                inner: Box::new(Type::Any),
+                                inner: Box::new(base_ty),
                             },
                             OwnershipMode::BorrowMut => Type::Reference {
                                 mutable: true,
-                                inner: Box::new(Type::Any),
+                                inner: Box::new(base_ty),
                             },
-                            _ => Type::Any,
+                            _ => base_ty,
                         };
                         if let Some(top) = self.scopes.last_mut() {
                             top.insert(
@@ -432,23 +469,27 @@ impl<'a> SafetyAnalyzer<'a> {
             }
 
             StmtKind::Return(Some(expr)) => {
-                if self.in_function
-                    && let Some((target, _)) = extract_borrow_source(expr) {
+                if self.in_function {
+                    let escaping = self.collect_expr_borrow_targets(expr);
+                    for (target, _) in escaping {
                         // If `target` is declared in a local function scope (index > 0), forbid returning dangling ref
                         if let Some((scope_idx, _)) = self.find_slot(&target)
-                            && scope_idx > 0 {
-                                self.error(
-                                    "E0306",
-                                    "Cannot return reference to local variable",
-                                    format!(
-                                        "Reference to local variable `{}` would dangle after function returns.",
-                                        target
-                                    ),
-                                    expr.span,
-                                    Some("Return the owned value directly instead of borrowing a local variable."),
-                                );
-                            }
+                            && scope_idx > 0
+                        {
+                            self.error(
+                                "E0306",
+                                "Cannot return reference to local variable",
+                                format!(
+                                    "Reference to local variable `{}` would dangle after function returns.",
+                                    target
+                                ),
+                                expr.span,
+                                Some("Return the owned value directly instead of borrowing a local variable."),
+                            );
+                            break;
+                        }
                     }
+                }
                 self.check_expr_move(expr);
             }
             StmtKind::Return(None) => {}
@@ -497,11 +538,24 @@ impl<'a> SafetyAnalyzer<'a> {
                 body,
             } => {
                 self.check_expr_borrow(iterable);
+                let elem_ty = match self.expr_type(iterable.span) {
+                    Type::List(t) | Type::Set(t) => *t,
+                    Type::String => Type::Character,
+                    _ => Type::Any,
+                };
+                let mut outer_vars = HashSet::new();
+                for scope in &self.scopes {
+                    for k in scope.keys() {
+                        outer_vars.insert(k.clone());
+                    }
+                }
                 self.push_scope();
                 if let Some(top) = self.scopes.last_mut() {
-                    top.insert(var.clone(), Slot::new(Type::Any, false));
+                    top.insert(var.clone(), Slot::new(elem_ty, false));
                 }
-                self.check_loop_body(body);
+                self.loop_vars_stack.push(outer_vars);
+                self.check_stmt_list(body);
+                self.loop_vars_stack.pop();
                 self.pop_scope();
             }
 
@@ -514,11 +568,19 @@ impl<'a> SafetyAnalyzer<'a> {
             } => {
                 self.check_expr_borrow(start);
                 self.check_expr_borrow(end);
+                let mut outer_vars = HashSet::new();
+                for scope in &self.scopes {
+                    for k in scope.keys() {
+                        outer_vars.insert(k.clone());
+                    }
+                }
                 self.push_scope();
                 if let Some(top) = self.scopes.last_mut() {
                     top.insert(var.clone(), Slot::new(Type::Integer, false));
                 }
-                self.check_loop_body(body);
+                self.loop_vars_stack.push(outer_vars);
+                self.check_stmt_list(body);
+                self.loop_vars_stack.pop();
                 self.pop_scope();
             }
 
@@ -896,7 +958,23 @@ impl<'a> SafetyAnalyzer<'a> {
                 method,
                 args,
             } => {
-                if matches!(method.as_str(), "push" | "pop" | "insert" | "remove") {
+                let mut inner_recv_ty = self.expr_type(receiver.span);
+                while let Type::Reference { inner, .. } = inner_recv_ty {
+                    inner_recv_ty = *inner;
+                }
+                let method_sig = match &inner_recv_ty {
+                    Type::Record { name, .. } | Type::Choice { name, .. } => {
+                        self.checked.methods.get(&(name.clone(), method.clone())).cloned()
+                    }
+                    _ => None,
+                };
+                let self_mode = method_sig
+                    .as_ref()
+                    .and_then(|s| s.params.iter().find(|(n, _, _)| n == "self"))
+                    .map(|(_, m, _)| *m);
+                let needs_mut = matches!(method.as_str(), "push" | "pop" | "insert" | "remove")
+                    || matches!(self_mode, Some(OwnershipMode::BorrowMut));
+                if needs_mut {
                     let root_name = match &receiver.kind {
                         ExprKind::Ident(n) => Some(n.clone()),
                         ExprKind::FieldAccess { .. } => extract_field_path(receiver).map(|(r, _)| r),
@@ -926,9 +1004,29 @@ impl<'a> SafetyAnalyzer<'a> {
                             }
                         }
                 }
-                self.check_expr_borrow(receiver);
-                for a in args {
-                    if matches!(method.as_str(), "push" | "insert" | "send") {
+                if matches!(self_mode, Some(OwnershipMode::Owned)) {
+                    self.check_expr_move(receiver);
+                } else {
+                    self.check_expr_borrow(receiver);
+                }
+                let explicit_modes: Option<Vec<OwnershipMode>> = method_sig.as_ref().map(|s| {
+                    s.params
+                        .iter()
+                        .filter(|(n, _, _)| n != "self")
+                        .map(|(_, m, _)| *m)
+                        .collect()
+                });
+                for (i, a) in args.iter().enumerate() {
+                    if let Some(modes) = &explicit_modes {
+                        match modes.get(i).copied().unwrap_or(OwnershipMode::Default) {
+                            OwnershipMode::Borrow | OwnershipMode::BorrowMut => {
+                                self.check_expr_borrow(a);
+                            }
+                            OwnershipMode::Owned | OwnershipMode::Default => {
+                                self.check_expr_move(a);
+                            }
+                        }
+                    } else if matches!(method.as_str(), "push" | "insert" | "send") {
                         self.check_expr_move(a);
                     } else {
                         self.check_expr_borrow(a);
@@ -1386,6 +1484,36 @@ impl<'a> SafetyAnalyzer<'a> {
             if let Some((_, slot)) = self.find_slot_mut(root) {
                 slot.field_states.insert(path.to_vec(), OwnState::Moved(span));
             }
+        }
+    }
+    fn collect_expr_borrow_targets(&self, expr: &Expr) -> Vec<(String, bool)> {
+        if let Some(src) = extract_borrow_source(expr) {
+            return vec![src];
+        }
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                if let Some((_, slot)) = self.find_slot(name)
+                    && slot.state == OwnState::Owned
+                {
+                    return slot.borrowed_targets.clone();
+                }
+                Vec::new()
+            }
+            ExprKind::IfExpr {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                let mut out = self.collect_expr_borrow_targets(then_expr);
+                for item in self.collect_expr_borrow_targets(else_expr) {
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+                out
+            }
+            ExprKind::Block { tail: Some(t), .. } => self.collect_expr_borrow_targets(t),
+            _ => Vec::new(),
         }
     }
 }
@@ -2039,5 +2167,59 @@ mod tests {
              t = spawn { Yield r. return 0. }.",
         );
         assert_eq!(bad_spawn_ref.diagnostics[0].code, "E0306");
+    }
+
+    #[test]
+    fn catches_indirect_reference_escape_and_alias_borrows() {
+        // Returning an indirect reference alias to a local variable -> E0306
+        let bad_ret_alias = run_safety(
+            "fn bad() -> &Integer {\n\
+                 let x = 42.\n\
+                 let r = &x.\n\
+                 let r2 = r.\n\
+                 return r2.\n\
+             }",
+        );
+        assert_eq!(bad_ret_alias.diagnostics[0].code, "E0306");
+
+        // Returning an alias to a borrowed parameter stays allowed
+        let ok_ret_param = run_safety(
+            "fn id(&p: Integer) -> &Integer {\n\
+                 let alias = p.\n\
+                 return alias.\n\
+             }",
+        );
+        assert!(ok_ret_param.diagnostics.is_empty(), "{:?}", ok_ret_param.diagnostics);
+
+        // Moving target while indirect reference alias is live -> E0304
+        let bad_alias_move = run_safety(
+            "fn consume(xs: List<Integer>) -> Integer { return len(xs). }\n\
+             items = [1, 2, 3].\n\
+             r = &items.\n\
+             r2 = r.\n\
+             _n = consume(items).\n\
+             Yield r2.",
+        );
+        assert_eq!(bad_alias_move.diagnostics[0].code, "E0304");
+
+        // User &mut self method rejects immutable receiver -> E0303
+        let bad_mut_method = run_safety(
+            "Define record Counter with val: Integer End.\n\
+             impl Counter { fn bump(&mut self) { Set self.val to self.val + 1. } }\n\
+             c = Counter { val: 0 }.\n\
+             c.bump().",
+        );
+        assert_eq!(bad_mut_method.diagnostics[0].code, "E0303");
+
+        // ForEach typed non-Copy elements reject double move in loop body -> E0301
+        let bad_foreach_move = run_safety(
+            "fn eat(s: String) -> Integer { return len(s). }\n\
+             words = [\"a\", \"b\"].\n\
+             For each w in words do:\n\
+                 _a = eat(w).\n\
+                 _b = eat(w).\n\
+             End.",
+        );
+        assert_eq!(bad_foreach_move.diagnostics[0].code, "E0301");
     }
 }
