@@ -47,8 +47,9 @@ syle build examples/01_four_styles.syl --target c -o app.c
 syle build examples/01_four_styles.syl --target native-c -o app_c.exe   # requires cc/clang/gcc/cl
 syle build examples/01_four_styles.syl --target native -o app.exe       # lowers to Rust via rustc
 
-# Run .syl language tests, launch interactive browser WASM playground, or benchmark
+# Run .syl language tests, launch interactive multiline REPL or browser WASM playground, or benchmark
 syle test conformance/spec_suite.syl
+syle repl
 syle playground --port 7878
 syle bench benchmarks --iterations 5
 ```

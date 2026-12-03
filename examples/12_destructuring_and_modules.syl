@@ -1,0 +1,37 @@
+Edition 2026.
+
+// Example 12: Pattern Destructuring, Match Guards, Combinators, std::path & Aliased Modules
+
+Use module geometry_helpers as geo.
+Use module std::path.
+
+Let v be geo::scaled_vec(3, 4).
+Yield geo::SCALE_NUM.
+Yield v.mag_sq().
+Let geo::Vec2 { x: vx, y: vy } be v.
+Yield vx.
+Yield vy.
+
+Let scores be {"alice": 12, "bob": 5, "carol": 20}.
+Let mutable top_total be 0.
+For each (name, pts) in scores do:
+    Let verdict be match pts {
+        n if n >= 20 => {
+            top_total += n.
+            name + ":top"
+        },
+        n when n >= 10 => {
+            top_total += n.
+            name + ":pass"
+        },
+        _ => name + ":low",
+    }.
+    Yield verdict.
+End.
+Yield top_total.
+
+Let items be [1, 2, 3, 4, 5].
+Let total be items.fold(0, |acc, x| acc + x).
+Yield total.
+Yield path::normalize("projects/../syla/src/main.syl").
+Yield "host:8080".split_once(":").unwrap_or(("", "")).1.

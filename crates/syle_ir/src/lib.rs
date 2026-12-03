@@ -159,10 +159,23 @@ impl IrModule {
 
 /// Lowers a semantically checked Syle program into the normalized common IR.
 pub fn lower(checked: &CheckedProgram) -> IrModule {
+    let mut const_exprs: HashMap<String, Expr> = HashMap::new();
+    for stmt in &checked.program.statements {
+        if let StmtKind::ConstDecl { name, value, .. } = &stmt.kind {
+            let canon = checked
+                .decl_canonical_names
+                .get(&(stmt.span.file_id.0, stmt.span.start, stmt.span.end))
+                .cloned()
+                .unwrap_or_else(|| name.clone());
+            const_exprs.insert(canon, value.clone());
+        }
+    }
+
     let mut builder = ModuleBuilder {
         checked,
         functions: Vec::new(),
         tests: Vec::new(),
+        const_exprs,
         lambda_counter: 0,
     };
 
@@ -316,6 +329,7 @@ struct ModuleBuilder<'a> {
     checked: &'a CheckedProgram,
     functions: Vec<IrFunction>,
     tests: Vec<IrTest>,
+    const_exprs: HashMap<String, Expr>,
     lambda_counter: usize,
 }
 
@@ -936,6 +950,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 if let Some(r) = self.lookup_var(&resolved_name) {
                     return r;
                 }
+                if let Some(const_e) = self.mod_builder.const_exprs.get(&resolved_name).cloned() {
+                    return self.lower_expr(&const_e);
+                }
                 // Function reference used as value
                 self.emit(IrInstr::MakeClosure {
                     dst,
@@ -958,6 +975,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     .unwrap_or(joined);
                 if let Some(r) = self.lookup_var(&resolved) {
                     return r;
+                }
+                if let Some(const_e) = self.mod_builder.const_exprs.get(&resolved).cloned() {
+                    return self.lower_expr(&const_e);
                 }
                 if let Some((choice, var)) = resolved.split_once("::")
                     && self.mod_builder.checked.choices.contains_key(choice)

@@ -30,6 +30,44 @@ fn eval_twice(a: Integer, b: Integer) -> Result<Integer, String> {
     return Ok(q * 2).
 }
 
+trait Measurable {
+    fn weight(self) -> Integer.
+    fn double_weight(self) -> Integer {
+        return self.weight() * 2.
+    }
+}
+
+Define record SpecParcel with
+    grams: Integer
+End.
+
+impl Measurable for SpecParcel {
+    fn weight(self) -> Integer { return self.grams. }
+}
+
+Define choice SpecCargo with
+    Light(Integer),
+    Heavy(Integer, Integer)
+End.
+
+impl Measurable for SpecCargo {
+    fn weight(self) -> Integer {
+        return match self {
+            SpecCargo::Light(w) => w,
+            SpecCargo::Heavy(a, b) => a + b,
+        }.
+    }
+}
+
+fn spec_total_weight<T: Measurable>(item: T) -> Integer {
+    return item.weight() + item.double_weight().
+}
+
+Define record PairRec with
+    a: Integer,
+    b: Integer
+End.
+
 Test "controlled english and mathematical equivalence":
     Let price be 500.
     Let quantity be 4.
@@ -182,4 +220,54 @@ Test "borrowing cloning and channel concurrency":
     }.
     Assert ch.recv() == 123.
     Assert await worker == 456.
+End.
+
+Test "traits bounded generics and choice methods":
+    let p = SpecParcel { grams: 15 }.
+    let c = SpecCargo::Heavy(10, 20).
+    Assert spec_total_weight(p) == 45.
+    Assert c.double_weight() == 60.
+End.
+
+Test "destructuring match guards combinators and std path":
+    Let (px, (py, pz)) be (3, (4, 5)).
+    Assert px + py + pz == 12.
+
+    Let PairRec { a: ra, b: rb } be PairRec { a: 7, b: 9 }.
+    Assert ra * rb == 63.
+
+    Let m be {"alpha": 2, "beta": 5}.
+    Let mutable msum be 0.
+    For each (k, v) in m do:
+        if len(k) > 4 {
+            msum += v.
+        }
+    End.
+    Assert msum == 2.
+
+    Let tag be match (5, 10) {
+        (x, y) if x + y > 20 => "large",
+        (x, y) when x < y => {
+            let diff = y - x.
+            "ordered:" + to_string(diff)
+        },
+        _ => "other",
+    }.
+    Assert tag == "ordered:5".
+
+    Let nums be [10, 20, 30, 40].
+    Assert nums.slice(1, 3) == [20, 30].
+    Assert nums.fold(0, |acc, v| acc + v) == 100.
+    Assert nums.any(|v| v == 30).
+    Assert nums.all(|v| v >= 10).
+    Assert nums.find(|v| v > 25).unwrap_or(0) == 30.
+    Assert nums.zip(["a", "b"])[1].1 == "b".
+    Assert nums.enumerate()[2].0 == 2.
+
+    Let p1 be path::normalize("src/sub/../lib/app.syl").
+    Assert p1 == "src/lib/app.syl".
+    Assert path::basename(p1) == "app.syl".
+    Assert path::dirname(p1) == "src/lib".
+    Assert path::extension(p1).unwrap_or("") == "syl".
+    Assert "key=val".split_once("=").unwrap_or(("", "")).1 == "val".
 End.

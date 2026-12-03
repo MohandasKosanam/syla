@@ -236,7 +236,7 @@ fn executes_concurrency_closures_records_choices_and_self_hosting_eval() {
     let spec_src = fs::read_to_string(repo_root.join("conformance/spec_suite.syl")).unwrap();
     let (ir, _) = compile_full(&spec_src, OptLevel::Standard).unwrap();
     let outcomes = run_tests(&ir, RuntimePolicy::default());
-    assert_eq!(outcomes.len(), 10);
+    assert_eq!(outcomes.len(), 12);
     for o in outcomes {
         assert!(o.passed, "Spec test '{}' failed: {:?}", o.name, o.error);
     }
@@ -336,7 +336,7 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
         .output()
         .unwrap();
     assert!(test_out.status.success());
-    assert!(String::from_utf8_lossy(&test_out.stdout).contains("10 passed, 0 failed"));
+    assert!(String::from_utf8_lossy(&test_out.stdout).contains("12 passed, 0 failed"));
 
     // 3. `syle fmt --style english`
     let fmt_out = Command::new(syle_bin)

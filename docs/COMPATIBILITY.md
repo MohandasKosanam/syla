@@ -7,7 +7,9 @@ The workspace package version `1.0.0 (Edition 2026)` and published git tag `v1.0
 | Component / Surface | Maturity Tier | Evidence & Notes |
 | --- | --- | --- |
 | Lexer, Multi-Dialect Parser (`E0105`/`E0107`), Core Expressions | **Stable (Edition 2026)** | Verified across unit tests, conformance suite, and 2,400+ fuzz inputs |
-| Static Type Inference, `Record`, `Choice`, `List`, `Map`, `Set<T>`, `Option`/`Result`/`?` | **Stable (Edition 2026)** | Verified across `syle_sema`, `conformance`, and multi-backend parity |
+| Static Type Inference, `Record`, `Choice`, `List`, `Map`, `Set<T>`, `Option`/`Result`/`?`, Traits & Bounded Generics | **Stable (Edition 2026)** | Verified across `syle_sema` (`E0222`–`E0226`), `conformance`, and VM/Native/WASM parity |
+| Destructuring, Match Guards, Collection/Option/Result Combinators & `std::path` | **Stable (Edition 2026)** | Verified end-to-end across `conformance` and multi-backend parity (`node` WASM, Native, VM) |
+| Modules, `public`/`private` Visibility (`E0225`), Aliases (`alias::sym`) & Cycle Detection (`E0123`) | **Stable (Edition 2026)** | Verified across CLI and `syle_lsp` with shared `syle_diagnostics` root confinement (`E0122`) |
 | Move / Ownership / NLL Borrow Checking (`E0301`–`E0306`) | **Stable (Core Scope)** | Tracks per-binding/field moves & NLL last-use expiry; generic lifetime params are not yet implemented |
 | Register/CFG IR & Deterministic VM (`syle run`, `syle test`) | **Stable** | Reference execution engine across all tests |
 | WebAssembly 1.0 Backend (`--target wasm`) | **Stable (Core + Console I/O)** | Direct binary emitter verified via Node.js parity tests (4 base `env` imports + conditional `env.syle_read_line`) |

@@ -340,9 +340,9 @@ impl<'a> Parser<'a> {
             | TokenKind::KwConst
             | TokenKind::KwLet => true,
             TokenKind::Ident(s) => {
-                s == "trait"
-                    || s == "record"
-                    || s == "choice"
+                s.eq_ignore_ascii_case("trait")
+                    || s.eq_ignore_ascii_case("record")
+                    || s.eq_ignore_ascii_case("choice")
                     || s == "To"
                     || s == "mutable"
                     || s.eq_ignore_ascii_case("constant")
@@ -354,12 +354,14 @@ impl<'a> Parser<'a> {
     fn eat_visibility_prefix(&mut self) -> Visibility {
         let vis = match self.peek() {
             TokenKind::Ident(s)
-                if (s == "public" || s == "pub") && Self::looks_like_decl_starter(self.peek_next()) =>
+                if (s.eq_ignore_ascii_case("public") || s.eq_ignore_ascii_case("pub"))
+                    && Self::looks_like_decl_starter(self.peek_next()) =>
             {
                 Visibility::Public
             }
             TokenKind::Ident(s)
-                if (s == "private" || s == "priv") && Self::looks_like_decl_starter(self.peek_next()) =>
+                if (s.eq_ignore_ascii_case("private") || s.eq_ignore_ascii_case("priv"))
+                    && Self::looks_like_decl_starter(self.peek_next()) =>
             {
                 Visibility::Private
             }
@@ -433,19 +435,19 @@ impl<'a> Parser<'a> {
             TokenKind::KwEnum => self.parse_enum_decl(start),
             TokenKind::KwImpl => self.parse_impl_block(start),
             TokenKind::Ident(ref s)
-                if s == "trait" && self.looks_like_headed_decl_start() =>
+                if s.eq_ignore_ascii_case("trait") && self.looks_like_headed_decl_start() =>
             {
                 self.advance(); // trait
                 self.parse_trait_decl(start)
             }
             TokenKind::Ident(ref s)
-                if s == "record" && self.looks_like_headed_decl_start() =>
+                if s.eq_ignore_ascii_case("record") && self.looks_like_headed_decl_start() =>
             {
                 self.advance(); // record
                 self.parse_record_body(start)
             }
             TokenKind::Ident(ref s)
-                if s == "choice" && self.looks_like_headed_decl_start() =>
+                if s.eq_ignore_ascii_case("choice") && self.looks_like_headed_decl_start() =>
             {
                 self.advance(); // choice
                 self.parse_choice_body(start)
@@ -889,7 +891,10 @@ impl<'a> Parser<'a> {
 
         let is_destructure = matches!(self.peek(), TokenKind::LParen)
             || (matches!(self.peek(), TokenKind::Ident(_))
-                && matches!(self.peek_next(), TokenKind::LBrace));
+                && (matches!(self.peek_next(), TokenKind::LBrace)
+                    || (matches!(self.peek_next(), TokenKind::ColonColon)
+                        && matches!(self.peek_non_newline_at(2).kind, TokenKind::Ident(_))
+                        && matches!(self.peek_non_newline_at(3).kind, TokenKind::LBrace))));
         if is_destructure {
             if mutable {
                 self.error(

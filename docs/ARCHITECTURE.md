@@ -11,11 +11,11 @@
        ▼
   syle_parser      ──▶ Formatting-independent AST (rejects ambiguity; expands scoped rules)
        │
-       ├──▶ Local module resolution (`Use module ...` across base dir + `[paths].module_paths`)
+       ├──▶ Local module resolution (`Use module ...` across base dir + `[paths].module_paths`, cycle detection `E0123`, shared `syle_diagnostics` root confinement `E0122`)
        ├──▶ Manifest edition check (`E0160` if `Edition` differs from `[package].edition`)
        │
        ▼
-  syle_sema        ──▶ Static type inference, symbol resolution, capability checking (`E0401`/`E0402`)
+  syle_sema        ──▶ Static type inference, traits & bounded generics (`E0223`–`E0224`), exhaustive match (`E0222`), module visibility (`E0225`), capability checking (`E0401`/`E0402`)
        │               + `syle.toml` `[capabilities]` allow/deny policy validation (`E0401`/`E0403`)
        ▼
   syle_safety      ──▶ Ownership, move, borrow, and lifetime verification (`E0301`–`E0306`)
@@ -57,7 +57,8 @@ Project discovery and configuration are implemented without external dependencie
   - `formatter`: Canonical precedence-preserving AST formatter supporting `textDocument/formatting`.
 - **Supported Protocol Methods**:
   - Lifecycle & document sync: `initialize`, `initialized`, `shutdown`, `exit`, `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose`.
-  - Language features: `textDocument/publishDiagnostics`, `textDocument/hover`, `textDocument/definition`, `textDocument/formatting`, `textDocument/completion`, `textDocument/codeAction`, `textDocument/rename`.
+  - Language features: `textDocument/publishDiagnostics`, `textDocument/hover`, `textDocument/definition`, `textDocument/references`, `textDocument/documentSymbol`, `textDocument/formatting`, `textDocument/completion`, `textDocument/codeAction`, `textDocument/rename`.
+- **Interactive REPL (`syle repl`)**: Supports multiline brace and `End.` block accumulation plus `:type <expr>`, `:ir [stmt]`, `:caps`, `:clear`, `:help`, and `:quit` commands.
 
 ## Developer Ecosystem (`syle doc`, `syle graph`, `editors/vscode/`)
 

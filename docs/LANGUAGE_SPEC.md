@@ -60,13 +60,21 @@ Free-form ungrammatical English sentences (e.g., `Make the application better.`)
   - `Define function name(a: Integer, b: Integer) returning Integer: ... End.`
   - `To name given a: Integer, b: Integer returning Integer: ... End.`
   - `fn name(a: Integer, b: Integer) -> Integer { ... }`
-- Pattern Matching:
-  - `Match expr: case Pat => ... End.` / `match expr { Pat => ... }`
+- Pattern Matching, Guards & Destructuring:
+  - `Match expr: case Pat [if|when cond] => ... End.` / `match expr { Pat [if|when cond] => { ... } }`
+  - Destructuring in bindings and loops: `Let (a, (b, c)) be tup.`, `Let Point { x, y } be pt.`, `For each (k, v) in map do: ... End.`
+  - Exhaustiveness is checked statically (`E0222`); guarded match arms do not count toward exhaustiveness coverage.
 
-## 6. Types, Records, Choices, and Error Handling
-- Built-in primitives: `Integer`, `Float`, `Boolean`, `Character`, `String`, `Unit` (`nothing`).
+## 6. Types, Records, Choices, Traits & Modules
+- Built-in primitives: `Integer`, `Float`, `Boolean`, `Character`, `String`, `Unit` (`nothing`). Explicit `as <Type>` casts are checked statically (`E0202`).
 - Composites & generics: `List<T>`, `Map<K, V>`, `Set<T>`, `Tuple`, `Option<T>`, `Result<T, E>`, `Task<T>`, `Channel<T>`.
-- User-defined algebraic types: `Define record ... End.` / `struct ... { ... }`, `Define choice ... End.` / `enum ... { ... }`, `impl Name { ... }`.
+- Combinators & standard modules: `List` (`get`, `first`, `last`, `slice`, `fold`, `any`, `all`, `find`, `enumerate`, `zip`), `Option` (`ok_or`, `expect`), `Result` (`ok`, `err`, `expect`, `context`), `text::split_once`, and `std::path` (`join`, `basename`, `dirname`, `extension`, `normalize`).
+- User-defined algebraic types & traits:
+  - `Define record ... End.` / `record ...` / `struct ...`, `Define choice ... End.` / `choice ...` / `enum ...`, `impl [Trait for] Name { ... }` / `Implement [trait Trait for] Name with ... End.` (including methods on `Choice` types).
+  - Traits & bounded generics: `trait Show { fn show(self) -> String. }` with optional default method bodies, `fn render<T: Show>(x: T)`, and `where T: A + B` clauses (`E0223`, `E0224`, `E0226`).
+- Modules, Visibility & Aliases:
+  - Contextual `public`/`pub` and `private`/`priv` modifiers on module declarations (`public fn`, `Define private function`, `public record`, `private constant`). Cross-module access to private items is rejected with `E0225`.
+  - Qualified imports: `Use module helpers as h.` allows `h::fn_name(...)`, `h::Record { ... }`, `h::Choice::Variant(...)`, and type annotations `x: h::Record` while isolating identical names across distinct modules. Circular imports are rejected with `E0123`.
 - Error propagation via `Result<T, E>` / `Option<T>` and `?`.
 
 ## 7. Ownership & Borrowing

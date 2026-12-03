@@ -1,0 +1,60 @@
+Edition 2026.
+
+// Example 11: Traits, Default Methods, Bounded Generics & Choice Methods
+
+trait Summarizable {
+    fn tag(self) -> String.
+    fn score(self) -> Integer.
+    fn badge(self) -> String {
+        return self.tag() + ":" + to_string(self.score()).
+    }
+}
+
+Define record TaskItem with
+    title: String,
+    points: Integer
+End.
+
+impl Summarizable for TaskItem {
+    fn tag(self) -> String { return "task(" + self.title + ")". }
+    fn score(self) -> Integer { return self.points. }
+}
+
+choice Priority {
+    Low(Integer),
+    High(Integer, Integer),
+}
+
+impl Summarizable for Priority {
+    fn tag(self) -> String {
+        return match self {
+            Priority::Low(_) => "low",
+            Priority::High(_, _) => "high",
+        }.
+    }
+    fn score(self) -> Integer {
+        return match self {
+            Priority::Low(n) => n,
+            Priority::High(a, b) => a + b * 2,
+        }.
+    }
+}
+
+fn total_score<T: Summarizable, U>(a: T, b: U) -> Integer where U: Summarizable {
+    return a.score() + b.score().
+}
+
+fn validate_positive(n: Integer) -> Result<Integer, String> {
+    if n <= 0 {
+        return Err("must be positive").
+    }
+    return Ok(n).
+}
+
+Let t be TaskItem { title: "parser", points: 12 }.
+Let p be Priority::High(10, 5).
+Yield t.badge().
+Yield p.badge().
+Yield total_score(t, p).
+Yield validate_positive(7).context("input check").unwrap_or(-1).
+Yield validate_positive(-1).context("input check").err().unwrap_or("ok").

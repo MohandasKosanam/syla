@@ -92,43 +92,58 @@ spawn_stmt      = "Run" , "concurrently" , [ ":" ] , end_block ;
 
 (* ---------- Declarations ---------- *)
 
-define_stmt     = "Define" ,
+visibility_opt  = [ "public" | "pub" | "private" | "priv" ] ;
+
+define_stmt     = visibility_opt , "Define" , [ "public" | "pub" | "private" | "priv" ] ,
                   ( "function" , english_fn_body
                   | "record" , record_decl
                   | "choice" , choice_decl
+                  | "trait" , trait_decl
                   | "constant" , const_stmt ) ;
 
-to_fn_stmt      = "To" , english_fn_body ;
-fn_stmt         = "fn" , ident , [ generic_params ] ,
+to_fn_stmt      = visibility_opt , "To" , english_fn_body ;
+fn_stmt         = visibility_opt , "fn" , ident , [ generic_params ] ,
                   "(" , [ param_list ] , ")" ,
-                  [ "->" , type_expr ] , brace_block ;
+                  [ "->" , type_expr ] , [ where_clause ] , brace_block ;
 
 english_fn_body = ident , [ generic_params ] ,
                   ( "(" , [ param_list ] , ")" | [ "given" , english_params ] ) ,
                   [ ( "returning" | "->" ) , type_expr ] ,
-                  [ ":" ] , end_block ;
+                  [ where_clause ] , [ ":" ] , end_block ;
 
-generic_params  = "<" , ident , { "," , ident } , ">" ;
+generic_params  = "<" , generic_param , { "," , generic_param } , ">" ;
+generic_param   = ident , [ ":" , ident , { "+" , ident } ] ;
+where_clause    = "where" , where_pred , { "," , where_pred } ;
+where_pred      = ident , ":" , ident , { "+" , ident } ;
 param_list      = param , { "," , param } ;
 param           = ownership_mode , ident , [ ":" , type_expr ] ;
 english_params  = param_en , { ( "," | "and" ) , param_en } ;
 param_en        = ownership_mode , ident , [ ( ":" | "as" ) , type_expr ] ;
 ownership_mode  = [ "own" | "move" | "mutably" , [ "borrow" ] | "borrow" | "&" , [ "mut" ] ] ;
 
-record_decl     = ident , [ generic_params ] ,
+record_decl     = visibility_opt , ident , [ generic_params ] , [ where_clause ] ,
                   ( [ "with" ] , field_list_opt , "End" , term
                   | "{" , field_list_opt , "}" ) ;
 field_list_opt  = [ field_def , { "," , field_def } , [ "," ] ] ;
 field_def       = ident , ":" , type_expr ;
 
-choice_decl     = ident , [ generic_params ] ,
+choice_decl     = visibility_opt , ident , [ generic_params ] , [ where_clause ] ,
                   ( [ "with" ] , variant_list_opt , "End" , term
                   | "{" , variant_list_opt , "}" ) ;
 variant_list_opt = [ variant_def , { "," , variant_def } , [ "," ] ] ;
 variant_def     = ident , [ "(" , type_expr , { "," , type_expr } , ")" ] ;
 
-impl_stmt       = "impl" , ident , [ generic_params ] ,
-                  "{" , { fn_stmt } , "}" ;
+trait_decl      = visibility_opt , ident , [ generic_params ] , [ where_clause ] ,
+                  ( "{" , { trait_method } , "}"
+                  | [ "with" | ":" ] , { trait_method } , "End" , term ) ;
+trait_method    = ( "fn" | "To" ) , ident , [ generic_params ] ,
+                  "(" , [ param_list ] , ")" , [ ( "->" | "returning" ) , type_expr ] ,
+                  ( brace_block | end_block | term ) ;
+
+impl_stmt       = ( "impl" | "Implement" , [ "trait" ] ) , ident , [ "for" , ident ] ,
+                  [ generic_params ] ,
+                  ( "{" , { fn_stmt } , "}"
+                  | [ "with" | ":" ] , { fn_stmt } , "End" , term ) ;
 
 (* ---------- Control Flow ---------- *)
 
@@ -153,8 +168,9 @@ match_stmt      = ( "Match" | "match" ) , expr ,
                   ( "{" , { match_arm_stmt } , "}" , [ term ]
                   | [ ":" ] , { "case" , match_arm_en } , "End" , term ) ;
 
-match_arm_stmt  = pattern , "=>" , ( brace_block | stmt_or_expr_arm ) , [ "," ] ;
-match_arm_en    = pattern , ( "=>" | ":" ) , ( brace_block | expr , term | statement ) ;
+match_arm_stmt  = pattern , [ match_guard ] , "=>" , ( brace_block | stmt_or_expr_arm ) , [ "," ] ;
+match_arm_en    = pattern , [ match_guard ] , ( "=>" | ":" ) , ( brace_block | expr , term | statement ) ;
+match_guard     = ( "if" | "when" ) , expr ;
 
 test_stmt       = "Test" , STRING_LIT ,
                   ( brace_block | [ ":" ] , end_block ) ;
@@ -169,13 +185,15 @@ assign_op       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" ;
 (* ---------- Patterns & Types ---------- *)
 
 pattern         = "_"
-                | ident , [ "::" , ident ] , [ "(" , pattern_inner , ")" ]
+                | "(" , [ pattern , { "," , pattern } , [ "," ] ] , ")"
+                | mod_path , "{" , [ pat_field , { "," , pat_field } , [ "," ] ] , "}"
+                | mod_path , [ "(" , pattern , { "," , pattern } , ")" ]
                 | literal ;
-pattern_inner   = "_" | ident ;
+pat_field       = ident , [ ":" , pattern ] ;
 
 type_expr       = "&" , [ "mut" ] , type_expr
                 | "(" , [ type_expr , { "," , type_expr } ] , ")"
-                | ident , [ "<" , type_expr , { "," , type_expr } , ">" ] ;
+                | mod_path , [ "<" , type_expr , { "," , type_expr } , ">" ] ;
 
 (* ---------- Expressions (Lowest to Highest Precedence) ---------- *)
 

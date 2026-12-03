@@ -1,0 +1,24 @@
+Edition 2026.
+Module geometry_helpers.
+
+public constant SCALE_NUM as 2.
+private constant SECRET_BIAS as 999.
+
+private fn internal_shift(v: Integer) -> Integer {
+    return v + 1.
+}
+
+public record Vec2 {
+    x: Integer,
+    y: Integer,
+}
+
+impl Vec2 {
+    public fn mag_sq(self) -> Integer {
+        return self.x * self.x + self.y * self.y.
+    }
+}
+
+public fn scaled_vec(x: Integer, y: Integer) -> Vec2 {
+    return Vec2 { x: x * SCALE_NUM, y: internal_shift(y) * SCALE_NUM }.
+}

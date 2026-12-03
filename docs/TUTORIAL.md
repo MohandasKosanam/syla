@@ -182,9 +182,9 @@ syle run app.syl --deny-capability FileWrite
 
 ---
 
-## 8. Editor Setup (`syle lsp` & VS Code Extension)
+## 8. Editor Setup (`syle lsp`, Multiline REPL & VS Code Extension)
 
-Syle ships a zero-dependency Language Server (`syle lsp`) supporting live diagnostics, hover types/capabilities, go-to-definition, completion, quick-fix code actions, symbol rename, and formatting.
+Syle ships a zero-dependency Language Server (`syle lsp`) supporting live diagnostics, hover types/capabilities, go-to-definition, find references, document symbols, completion, quick-fix code actions, symbol rename, and formatting, alongside an interactive multiline REPL (`syle repl` with `:type`, `:ir`, and `:caps`).
 
 An installable VS Code extension is included under [`editors/vscode/`](../editors/vscode/):
 
