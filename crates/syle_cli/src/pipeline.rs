@@ -268,6 +268,7 @@ fn enforce_stmt_capabilities(stmt: &Stmt, manifest: &SyleManifest, bag: &mut Dia
         }
         StmtKind::ConstDecl { value, .. }
         | StmtKind::VarDecl { value, .. }
+        | StmtKind::LetPattern { value, .. }
         | StmtKind::Assign { value, .. }
         | StmtKind::Expr(value)
         | StmtKind::Return(Some(value))
@@ -313,7 +314,8 @@ fn enforce_stmt_capabilities(stmt: &Stmt, manifest: &SyleManifest, bag: &mut Dia
                 enforce_stmt_capabilities(s, manifest, bag);
             }
         }
-        StmtKind::ForEach { iterable, body, .. } => {
+        StmtKind::ForEach { iterable, body, .. }
+        | StmtKind::ForEachPattern { iterable, body, .. } => {
             enforce_expr_capabilities(iterable, manifest, bag);
             for s in body {
                 enforce_stmt_capabilities(s, manifest, bag);
@@ -417,6 +419,9 @@ fn enforce_expr_capabilities(expr: &Expr, manifest: &SyleManifest, bag: &mut Dia
         ExprKind::Match { scrutinee, arms } => {
             enforce_expr_capabilities(scrutinee, manifest, bag);
             for arm in arms {
+                if let Some(g) = &arm.guard {
+                    enforce_expr_capabilities(g, manifest, bag);
+                }
                 enforce_expr_capabilities(&arm.body, manifest, bag);
             }
         }
@@ -620,7 +625,7 @@ fn module_path_is_permitted(
 fn is_builtin_std_module(name: &str) -> bool {
     matches!(
         name,
-        "math" | "text" | "collections" | "fs" | "json" | "time" | "sys" | "net" | "concurrency" | "py"
+        "math" | "text" | "collections" | "fs" | "json" | "time" | "sys" | "net" | "concurrency" | "py" | "path"
     )
 }
 
@@ -684,6 +689,18 @@ fn format_stmt(stmt: &Stmt, indent: usize, style: FormatStyle, out: &mut String)
                 }
             }
         }
+        StmtKind::LetPattern { pattern, ty, value } => {
+            let ty_s = ty
+                .as_ref()
+                .map(|t| format!(": {}", format_type(t)))
+                .unwrap_or_default();
+            let val_s = format_expr(value, style);
+            if style == FormatStyle::English {
+                out.push_str(&format!("{}Let {}{} be {}.\n", pad, format_pat(pattern), ty_s, val_s));
+            } else {
+                out.push_str(&format!("{}let {}{} = {}.\n", pad, format_pat(pattern), ty_s, val_s));
+            }
+        }
         StmtKind::Assign { target, op, value } => {
             let t = format_target(target, style);
             let v = format_expr(value, style);
@@ -733,6 +750,13 @@ fn format_stmt(stmt: &Stmt, indent: usize, style: FormatStyle, out: &mut String)
         }
         StmtKind::ForEach { var, iterable, body } => {
             out.push_str(&format!("{}For each {} in {} do:\n", pad, var, format_expr(iterable, style)));
+            for s in body {
+                format_stmt(s, indent + 1, style, out);
+            }
+            out.push_str(&format!("{}End.\n", pad));
+        }
+        StmtKind::ForEachPattern { pattern, iterable, body } => {
+            out.push_str(&format!("{}For each {} in {} do:\n", pad, format_pat(pattern), format_expr(iterable, style)));
             for s in body {
                 format_stmt(s, indent + 1, style, out);
             }
@@ -924,6 +948,36 @@ fn format_expr(expr: &Expr, style: FormatStyle) -> String {
         ExprKind::Move(e) => format!("Move {}", format_expr(e, style)),
         ExprKind::Cast { expr: e, target_type } => format!("{} as {}", format_expr(e, style), format_type(target_type)),
         _ => "<expr>".into(),
+    }
+}
+
+fn format_pat(pat: &Pattern) -> String {
+    match pat {
+        Pattern::Wildcard(_) => "_".into(),
+        Pattern::Ident(n, _) => n.clone(),
+        Pattern::Tuple(es, _) => {
+            let parts: Vec<String> = es.iter().map(format_pat).collect();
+            format!("({})", parts.join(", "))
+        }
+        Pattern::Record { name, fields, .. } => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(k, v)| match v {
+                    Pattern::Ident(n, _) if n == k => k.clone(),
+                    _ => format!("{}: {}", k, format_pat(v)),
+                })
+                .collect();
+            format!("{} {{ {} }}", name, parts.join(", "))
+        }
+        Pattern::Variant { path, bindings, .. } => {
+            if bindings.is_empty() {
+                path.join("::")
+            } else {
+                let parts: Vec<String> = bindings.iter().map(format_pat).collect();
+                format!("{}({})", path.join("::"), parts.join(", "))
+            }
+        }
+        Pattern::Literal(l, _) => format!("{:?}", l),
     }
 }
 

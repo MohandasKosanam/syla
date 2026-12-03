@@ -516,6 +516,11 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 self.bind_var(name.clone(), dst, track);
             }
 
+            StmtKind::LetPattern { pattern, value, .. } => {
+                let val_reg = self.lower_expr(value);
+                self.bind_pattern_vars(val_reg, pattern);
+            }
+
             StmtKind::Assign { target, op, value } => {
                 let rhs = self.lower_expr(value);
                 match target {
@@ -830,102 +835,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 iterable,
                 body,
             } => {
-                let raw_iter_reg = self.lower_expr(iterable);
-                let is_set = self
-                    .mod_builder
-                    .checked
-                    .expr_types
-                    .get(&(iterable.span.start, iterable.span.end))
-                    .is_some_and(is_set_type);
-                let iter_reg = if is_set {
-                    let list_reg = self.alloc_reg();
-                    self.emit(IrInstr::CallMethod {
-                        dst: list_reg,
-                        receiver: raw_iter_reg,
-                        method: "to_list".into(),
-                        args: vec![],
-                    });
-                    list_reg
-                } else {
-                    raw_iter_reg
-                };
-                let len_reg = self.alloc_reg();
-                self.emit(IrInstr::Call {
-                    dst: len_reg,
-                    callee: CallTarget::Named("len".into()),
-                    args: vec![iter_reg],
-                });
-                let idx_reg = self.alloc_reg();
-                let zero = self.alloc_reg();
-                let one = self.alloc_reg();
-                self.emit(IrInstr::LoadConst {
-                    dst: zero,
-                    value: IrConst::Int(0),
-                });
-                self.emit(IrInstr::LoadConst {
-                    dst: one,
-                    value: IrConst::Int(1),
-                });
-                self.emit(IrInstr::Copy {
-                    dst: idx_reg,
-                    src: zero,
-                });
+                self.lower_for_each(Some(var), None, iterable, body);
+            }
 
-                let head_bb = self.new_block();
-                let body_bb = self.new_block();
-                let step_bb = self.new_block();
-                let exit_bb = self.new_block();
-
-                self.terminate(Terminator::Jump(head_bb));
-                self.cur_bb = head_bb;
-                let cond = self.alloc_reg();
-                self.emit(IrInstr::BinOp {
-                    dst: cond,
-                    op: BinaryOp::Lt,
-                    left: idx_reg,
-                    right: len_reg,
-                });
-                self.terminate(Terminator::Branch {
-                    cond,
-                    then_bb: body_bb,
-                    else_bb: exit_bb,
-                });
-
-                self.loop_stack.push(LoopCtx {
-                    break_bb: exit_bb,
-                    continue_bb: step_bb,
-                });
-                self.cur_bb = body_bb;
-                self.push_scope();
-                let elem_reg = self.alloc_reg();
-                self.emit(IrInstr::GetIndex {
-                    dst: elem_reg,
-                    obj: iter_reg,
-                    index: idx_reg,
-                });
-                self.bind_var(var.clone(), elem_reg, false);
-                for s in body {
-                    self.lower_stmt(s);
-                }
-                self.pop_scope();
-                self.terminate(Terminator::Jump(step_bb));
-
-                self.cur_bb = step_bb;
-                let next_idx = self.alloc_reg();
-                self.emit(IrInstr::BinOp {
-                    dst: next_idx,
-                    op: BinaryOp::Add,
-                    left: idx_reg,
-                    right: one,
-                });
-                self.emit(IrInstr::Copy {
-                    dst: idx_reg,
-                    src: next_idx,
-                });
-                self.terminate(Terminator::Jump(head_bb));
-                self.loop_stack.pop();
-
-                self.cur_bb = exit_bb;
+            StmtKind::ForEachPattern {
+                pattern,
+                iterable,
+                body,
+            } => {
+                self.lower_for_each(None, Some(pattern), iterable, body);
             }
 
             StmtKind::Break => {
@@ -1289,19 +1207,47 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     let body_bb = self.new_block();
                     let next_arm_bb = self.new_block();
                     let cond = self.lower_pattern_cond(scr, &arm.pattern);
-                    self.terminate(Terminator::Branch {
-                        cond,
-                        then_bb: body_bb,
-                        else_bb: next_arm_bb,
-                    });
+                    if let Some(guard) = &arm.guard {
+                        let guard_bb = self.new_block();
+                        let guard_fail_bb = self.new_block();
+                        self.terminate(Terminator::Branch {
+                            cond,
+                            then_bb: guard_bb,
+                            else_bb: next_arm_bb,
+                        });
+                        self.cur_bb = guard_bb;
+                        self.push_scope();
+                        self.bind_pattern_vars(scr, &arm.pattern);
+                        let gcond = self.lower_expr(guard);
+                        self.terminate(Terminator::Branch {
+                            cond: gcond,
+                            then_bb: body_bb,
+                            else_bb: guard_fail_bb,
+                        });
 
-                    self.cur_bb = body_bb;
-                    self.push_scope();
-                    self.bind_pattern_vars(scr, &arm.pattern);
-                    let arm_val = self.lower_expr(&arm.body);
-                    self.emit(IrInstr::Copy { dst, src: arm_val });
-                    self.pop_scope();
-                    self.terminate(Terminator::Jump(merge_bb));
+                        self.cur_bb = body_bb;
+                        let arm_val = self.lower_expr(&arm.body);
+                        self.emit(IrInstr::Copy { dst, src: arm_val });
+                        self.pop_scope();
+                        self.terminate(Terminator::Jump(merge_bb));
+
+                        self.cur_bb = guard_fail_bb;
+                        self.terminate(Terminator::Jump(next_arm_bb));
+                    } else {
+                        self.terminate(Terminator::Branch {
+                            cond,
+                            then_bb: body_bb,
+                            else_bb: next_arm_bb,
+                        });
+
+                        self.cur_bb = body_bb;
+                        self.push_scope();
+                        self.bind_pattern_vars(scr, &arm.pattern);
+                        let arm_val = self.lower_expr(&arm.body);
+                        self.emit(IrInstr::Copy { dst, src: arm_val });
+                        self.pop_scope();
+                        self.terminate(Terminator::Jump(merge_bb));
+                    }
 
                     self.cur_bb = next_arm_bb;
                 }
@@ -1414,6 +1360,123 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
     }
 
+    fn lower_for_each(
+        &mut self,
+        var: Option<&str>,
+        pattern: Option<&Pattern>,
+        iterable: &Expr,
+        body: &[Stmt],
+    ) {
+        let raw_iter_reg = self.lower_expr(iterable);
+        let iter_ty = self
+            .mod_builder
+            .checked
+            .expr_types
+            .get(&(iterable.span.start, iterable.span.end));
+        let iter_reg = if iter_ty.is_some_and(is_set_type) {
+            let list_reg = self.alloc_reg();
+            self.emit(IrInstr::CallMethod {
+                dst: list_reg,
+                receiver: raw_iter_reg,
+                method: "to_list".into(),
+                args: vec![],
+            });
+            list_reg
+        } else if iter_ty.is_some_and(is_map_type) {
+            let list_reg = self.alloc_reg();
+            self.emit(IrInstr::CallMethod {
+                dst: list_reg,
+                receiver: raw_iter_reg,
+                method: "entries".into(),
+                args: vec![],
+            });
+            list_reg
+        } else {
+            raw_iter_reg
+        };
+        let len_reg = self.alloc_reg();
+        self.emit(IrInstr::Call {
+            dst: len_reg,
+            callee: CallTarget::Named("len".into()),
+            args: vec![iter_reg],
+        });
+        let idx_reg = self.alloc_reg();
+        let zero = self.alloc_reg();
+        let one = self.alloc_reg();
+        self.emit(IrInstr::LoadConst {
+            dst: zero,
+            value: IrConst::Int(0),
+        });
+        self.emit(IrInstr::LoadConst {
+            dst: one,
+            value: IrConst::Int(1),
+        });
+        self.emit(IrInstr::Copy {
+            dst: idx_reg,
+            src: zero,
+        });
+
+        let head_bb = self.new_block();
+        let body_bb = self.new_block();
+        let step_bb = self.new_block();
+        let exit_bb = self.new_block();
+
+        self.terminate(Terminator::Jump(head_bb));
+        self.cur_bb = head_bb;
+        let cond = self.alloc_reg();
+        self.emit(IrInstr::BinOp {
+            dst: cond,
+            op: BinaryOp::Lt,
+            left: idx_reg,
+            right: len_reg,
+        });
+        self.terminate(Terminator::Branch {
+            cond,
+            then_bb: body_bb,
+            else_bb: exit_bb,
+        });
+
+        self.loop_stack.push(LoopCtx {
+            break_bb: exit_bb,
+            continue_bb: step_bb,
+        });
+        self.cur_bb = body_bb;
+        self.push_scope();
+        let elem_reg = self.alloc_reg();
+        self.emit(IrInstr::GetIndex {
+            dst: elem_reg,
+            obj: iter_reg,
+            index: idx_reg,
+        });
+        if let Some(v) = var {
+            self.bind_var(v.to_string(), elem_reg, false);
+        } else if let Some(pat) = pattern {
+            self.bind_pattern_vars(elem_reg, pat);
+        }
+        for s in body {
+            self.lower_stmt(s);
+        }
+        self.pop_scope();
+        self.terminate(Terminator::Jump(step_bb));
+
+        self.cur_bb = step_bb;
+        let next_idx = self.alloc_reg();
+        self.emit(IrInstr::BinOp {
+            dst: next_idx,
+            op: BinaryOp::Add,
+            left: idx_reg,
+            right: one,
+        });
+        self.emit(IrInstr::Copy {
+            dst: idx_reg,
+            src: next_idx,
+        });
+        self.terminate(Terminator::Jump(head_bb));
+        self.loop_stack.pop();
+
+        self.cur_bb = exit_bb;
+    }
+
     fn lower_pattern_cond(&mut self, scr: Reg, pat: &Pattern) -> Reg {
         let cond = self.alloc_reg();
         match pat {
@@ -1444,13 +1507,122 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     right: lit_r,
                 });
             }
-            Pattern::Variant { path, .. } => {
+            Pattern::Tuple(elems, _) => {
+                let mut acc = self.alloc_reg();
+                self.emit(IrInstr::LoadConst {
+                    dst: acc,
+                    value: IrConst::Bool(true),
+                });
+                for (i, sub) in elems.iter().enumerate() {
+                    if matches!(sub, Pattern::Wildcard(_) | Pattern::Ident(_, _)) {
+                        continue;
+                    }
+                    let er = self.alloc_reg();
+                    self.emit(IrInstr::GetField {
+                        dst: er,
+                        obj: scr,
+                        field: i.to_string(),
+                    });
+                    let sub_ok = self.lower_pattern_cond(er, sub);
+                    let next_acc = self.alloc_reg();
+                    self.emit(IrInstr::BinOp {
+                        dst: next_acc,
+                        op: BinaryOp::And,
+                        left: acc,
+                        right: sub_ok,
+                    });
+                    acc = next_acc;
+                }
+                self.emit(IrInstr::Copy { dst: cond, src: acc });
+            }
+            Pattern::Record { fields, .. } => {
+                let mut acc = self.alloc_reg();
+                self.emit(IrInstr::LoadConst {
+                    dst: acc,
+                    value: IrConst::Bool(true),
+                });
+                for (fname, sub) in fields {
+                    if matches!(sub, Pattern::Wildcard(_) | Pattern::Ident(_, _)) {
+                        continue;
+                    }
+                    let fr = self.alloc_reg();
+                    self.emit(IrInstr::GetField {
+                        dst: fr,
+                        obj: scr,
+                        field: fname.clone(),
+                    });
+                    let sub_ok = self.lower_pattern_cond(fr, sub);
+                    let next_acc = self.alloc_reg();
+                    self.emit(IrInstr::BinOp {
+                        dst: next_acc,
+                        op: BinaryOp::And,
+                        left: acc,
+                        right: sub_ok,
+                    });
+                    acc = next_acc;
+                }
+                self.emit(IrInstr::Copy { dst: cond, src: acc });
+            }
+            Pattern::Variant { path, bindings, .. } => {
                 let vname = path.last().cloned().unwrap_or_default();
+                let var_ok = self.alloc_reg();
                 self.emit(IrInstr::IsVariant {
-                    dst: cond,
+                    dst: var_ok,
                     src: scr,
                     variant: vname,
                 });
+                if bindings
+                    .iter()
+                    .all(|b| matches!(b, Pattern::Wildcard(_) | Pattern::Ident(_, _)))
+                {
+                    return var_ok;
+                }
+                let sub_bb = self.new_block();
+                let false_bb = self.new_block();
+                let done_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: var_ok,
+                    then_bb: sub_bb,
+                    else_bb: false_bb,
+                });
+
+                self.cur_bb = false_bb;
+                self.emit(IrInstr::LoadConst {
+                    dst: cond,
+                    value: IrConst::Bool(false),
+                });
+                self.terminate(Terminator::Jump(done_bb));
+
+                self.cur_bb = sub_bb;
+                let mut acc = self.alloc_reg();
+                self.emit(IrInstr::LoadConst {
+                    dst: acc,
+                    value: IrConst::Bool(true),
+                });
+                for (i, sub) in bindings.iter().enumerate() {
+                    if matches!(sub, Pattern::Wildcard(_) | Pattern::Ident(_, _)) {
+                        continue;
+                    }
+                    let field_r = self.alloc_reg();
+                    self.emit(IrInstr::UnwrapVariantField {
+                        dst: field_r,
+                        src: scr,
+                        index: i,
+                    });
+                    let sub_ok = self.lower_pattern_cond(field_r, sub);
+                    let next_acc = self.alloc_reg();
+                    self.emit(IrInstr::BinOp {
+                        dst: next_acc,
+                        op: BinaryOp::And,
+                        left: acc,
+                        right: sub_ok,
+                    });
+                    acc = next_acc;
+                }
+                self.emit(IrInstr::Copy { dst: cond, src: acc });
+                self.terminate(Terminator::Jump(done_bb));
+
+                self.cur_bb = done_bb;
             }
         }
         cond
@@ -1460,6 +1632,28 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         match pat {
             Pattern::Ident(name, _) => {
                 self.bind_var(name.clone(), scr, false);
+            }
+            Pattern::Tuple(elems, _) => {
+                for (i, sub) in elems.iter().enumerate() {
+                    let er = self.alloc_reg();
+                    self.emit(IrInstr::GetField {
+                        dst: er,
+                        obj: scr,
+                        field: i.to_string(),
+                    });
+                    self.bind_pattern_vars(er, sub);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                for (fname, sub) in fields {
+                    let fr = self.alloc_reg();
+                    self.emit(IrInstr::GetField {
+                        dst: fr,
+                        obj: scr,
+                        field: fname.clone(),
+                    });
+                    self.bind_pattern_vars(fr, sub);
+                }
             }
             Pattern::Variant { bindings, .. } => {
                 for (i, b) in bindings.iter().enumerate() {
@@ -1472,7 +1666,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     self.bind_pattern_vars(field_r, b);
                 }
             }
-            _ => {}
+            Pattern::Wildcard(_) | Pattern::Literal(_, _) => {}
         }
     }
 
@@ -1498,6 +1692,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 StmtKind::VarDecl { name, value, .. } | StmtKind::ConstDecl { name, value, .. } => {
                     self.visit_expr_captures(value, bound, out);
                     bound.insert(name.clone());
+                }
+                StmtKind::LetPattern { pattern, value, .. } => {
+                    self.visit_expr_captures(value, bound, out);
+                    collect_pattern_bound_names(pattern, bound);
                 }
                 StmtKind::Assign { target, value, .. } => {
                     match target {
@@ -1537,6 +1735,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     self.visit_expr_captures(iterable, bound, out);
                     let mut bb = bound.clone();
                     bb.insert(var.clone());
+                    self.visit_stmt_list_captures(body, &mut bb, out);
+                }
+                StmtKind::ForEachPattern { pattern, iterable, body } => {
+                    self.visit_expr_captures(iterable, bound, out);
+                    let mut bb = bound.clone();
+                    collect_pattern_bound_names(pattern, &mut bb);
                     self.visit_stmt_list_captures(body, &mut bb, out);
                 }
                 StmtKind::ForRange { var, start, end, body, .. } => {
@@ -1629,6 +1833,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 for arm in arms {
                     let mut arm_bound = bound.clone();
                     collect_pattern_bound_names(&arm.pattern, &mut arm_bound);
+                    if let Some(g) = &arm.guard {
+                        self.visit_expr_captures(g, &arm_bound, out);
+                    }
                     self.visit_expr_captures(&arm.body, &arm_bound, out);
                 }
             }
@@ -1657,10 +1864,29 @@ fn is_set_type(ty: &Type) -> bool {
     }
 }
 
+fn is_map_type(ty: &Type) -> bool {
+    match ty {
+        Type::Reference { inner, .. } => is_map_type(inner),
+        Type::Map(_, _) => true,
+        Type::Record { name, .. } => name == "Map",
+        _ => false,
+    }
+}
+
 fn collect_pattern_bound_names(pat: &Pattern, bound: &mut HashSet<String>) {
     match pat {
         Pattern::Ident(n, _) => {
             bound.insert(n.clone());
+        }
+        Pattern::Tuple(elems, _) => {
+            for e in elems {
+                collect_pattern_bound_names(e, bound);
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for (_, sub) in fields {
+                collect_pattern_bound_names(sub, bound);
+            }
         }
         Pattern::Variant { bindings, .. } => {
             for b in bindings {

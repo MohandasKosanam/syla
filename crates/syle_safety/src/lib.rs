@@ -209,6 +209,7 @@ impl<'a> SafetyAnalyzer<'a> {
                 StmtKind::While { .. }
                     | StmtKind::Repeat { .. }
                     | StmtKind::ForEach { .. }
+                    | StmtKind::ForEachPattern { .. }
                     | StmtKind::ForRange { .. }
             );
             if is_loop {
@@ -320,6 +321,12 @@ impl<'a> SafetyAnalyzer<'a> {
                     slot.borrowed_targets = borrowed_targets;
                     top.insert(name.clone(), slot);
                 }
+            }
+
+            StmtKind::LetPattern { pattern, value, .. } => {
+                self.check_expr_move(value);
+                let val_ty = self.expr_type(value.span);
+                self.bind_pattern_slots(pattern, &val_ty);
             }
 
             StmtKind::ConstDecl { name, value, .. } => {
@@ -540,6 +547,7 @@ impl<'a> SafetyAnalyzer<'a> {
                 self.check_expr_borrow(iterable);
                 let elem_ty = match self.expr_type(iterable.span) {
                     Type::List(t) | Type::Set(t) => *t,
+                    Type::Map(k, v) => Type::Tuple(vec![*k, *v]),
                     Type::String => Type::Character,
                     _ => Type::Any,
                 };
@@ -553,6 +561,32 @@ impl<'a> SafetyAnalyzer<'a> {
                 if let Some(top) = self.scopes.last_mut() {
                     top.insert(var.clone(), Slot::new(elem_ty, false));
                 }
+                self.loop_vars_stack.push(outer_vars);
+                self.check_stmt_list(body);
+                self.loop_vars_stack.pop();
+                self.pop_scope();
+            }
+
+            StmtKind::ForEachPattern {
+                pattern,
+                iterable,
+                body,
+            } => {
+                self.check_expr_borrow(iterable);
+                let elem_ty = match self.expr_type(iterable.span) {
+                    Type::List(t) | Type::Set(t) => *t,
+                    Type::Map(k, v) => Type::Tuple(vec![*k, *v]),
+                    Type::String => Type::Character,
+                    _ => Type::Any,
+                };
+                let mut outer_vars = HashSet::new();
+                for scope in &self.scopes {
+                    for k in scope.keys() {
+                        outer_vars.insert(k.clone());
+                    }
+                }
+                self.push_scope();
+                self.bind_pattern_slots(pattern, &elem_ty);
                 self.loop_vars_stack.push(outer_vars);
                 self.check_stmt_list(body);
                 self.loop_vars_stack.pop();
@@ -834,11 +868,20 @@ impl<'a> SafetyAnalyzer<'a> {
             self.scopes = saved.clone();
             // NLL across match arms: outer borrows not used in this arm or after the match expire
             self.future_exprs.push(&arm.body);
+            if let Some(g) = &arm.guard {
+                self.future_exprs.push(g);
+            }
             self.release_dead_borrows(&[]);
+            if arm.guard.is_some() {
+                self.future_exprs.pop();
+            }
             self.future_exprs.pop();
 
             self.push_scope();
             self.bind_pattern_slots(&arm.pattern, &scr_ty);
+            if let Some(g) = &arm.guard {
+                self.check_expr_borrow(g);
+            }
             self.check_expr_with_mode(&arm.body, is_move);
             self.pop_scope();
             arm_states.push(self.scopes.clone());
@@ -857,6 +900,43 @@ impl<'a> SafetyAnalyzer<'a> {
             Pattern::Ident(name, _) => {
                 if let Some(top) = self.scopes.last_mut() {
                     top.insert(name.clone(), Slot::new(scrutinee_ty.clone(), false));
+                }
+            }
+            Pattern::Tuple(elems, _) => {
+                let elem_tys = match scrutinee_ty {
+                    Type::Tuple(ts) => ts.clone(),
+                    _ => Vec::new(),
+                };
+                for (i, sub) in elems.iter().enumerate() {
+                    let sub_ty = elem_tys.get(i).cloned().unwrap_or(Type::Any);
+                    self.bind_pattern_slots(sub, &sub_ty);
+                }
+            }
+            Pattern::Record { name, fields, .. } => {
+                let field_tys: HashMap<String, Type> = self
+                    .checked
+                    .records
+                    .get(name)
+                    .map(|rec| {
+                        let type_args = match scrutinee_ty {
+                            Type::Record { type_args, .. } => type_args.clone(),
+                            _ => Vec::new(),
+                        };
+                        let subst: HashMap<String, Type> = rec
+                            .type_params
+                            .iter()
+                            .zip(type_args.iter())
+                            .map(|(p, a)| (p.clone(), a.clone()))
+                            .collect();
+                        rec.fields
+                            .iter()
+                            .map(|(fnm, fty)| (fnm.clone(), fty.substitute(&subst)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (fname, fpat) in fields {
+                    let fty = field_tys.get(fname).cloned().unwrap_or(Type::Any);
+                    self.bind_pattern_slots(fpat, &fty);
                 }
             }
             Pattern::Variant { path, bindings, .. } => {
@@ -1552,6 +1632,8 @@ fn pattern_binds_ident(pat: &Pattern, name: &str) -> bool {
     match pat {
         Pattern::Wildcard(_) | Pattern::Literal(_, _) => false,
         Pattern::Ident(n, _) => n == name,
+        Pattern::Tuple(elems, _) => elems.iter().any(|e| pattern_binds_ident(e, name)),
+        Pattern::Record { fields, .. } => fields.iter().any(|(_, fp)| pattern_binds_ident(fp, name)),
         Pattern::Variant { bindings, .. } => bindings.iter().any(|b| pattern_binds_ident(b, name)),
     }
 }
@@ -1561,6 +1643,16 @@ fn collect_pattern_bindings(pat: &Pattern, out: &mut HashSet<String>) {
         Pattern::Wildcard(_) | Pattern::Literal(_, _) => {}
         Pattern::Ident(n, _) => {
             out.insert(n.clone());
+        }
+        Pattern::Tuple(elems, _) => {
+            for e in elems {
+                collect_pattern_bindings(e, out);
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for (_, fp) in fields {
+                collect_pattern_bindings(fp, out);
+            }
         }
         Pattern::Variant { bindings, .. } => {
             for b in bindings {
@@ -1580,6 +1672,10 @@ fn collect_free_vars_in_stmts(
             StmtKind::VarDecl { name, value, .. } | StmtKind::ConstDecl { name, value, .. } => {
                 collect_free_vars_in_expr(value, bound, out);
                 bound.insert(name.clone());
+            }
+            StmtKind::LetPattern { pattern, value, .. } => {
+                collect_free_vars_in_expr(value, bound, out);
+                collect_pattern_bindings(pattern, bound);
             }
             StmtKind::Assign { target, value, .. } => {
                 match target {
@@ -1635,6 +1731,16 @@ fn collect_free_vars_in_stmts(
                 collect_free_vars_in_expr(iterable, bound, out);
                 let mut bb = bound.clone();
                 bb.insert(var.clone());
+                collect_free_vars_in_stmts(body, &mut bb, out);
+            }
+            StmtKind::ForEachPattern {
+                pattern,
+                iterable,
+                body,
+            } => {
+                collect_free_vars_in_expr(iterable, bound, out);
+                let mut bb = bound.clone();
+                collect_pattern_bindings(pattern, &mut bb);
                 collect_free_vars_in_stmts(body, &mut bb, out);
             }
             StmtKind::ForRange {
@@ -1739,6 +1845,9 @@ fn collect_free_vars_in_expr(
             for arm in arms {
                 let mut inner = bound.clone();
                 collect_pattern_bindings(&arm.pattern, &mut inner);
+                if let Some(g) = &arm.guard {
+                    collect_free_vars_in_expr(g, &mut inner, out);
+                }
                 collect_free_vars_in_expr(&arm.body, &mut inner, out);
             }
         }
@@ -1874,6 +1983,7 @@ fn stmt_list_mentions_ident(stmts: &[Stmt], name: &str) -> bool {
 fn stmt_mentions_ident(stmt: &Stmt, name: &str) -> bool {
     match &stmt.kind {
         StmtKind::VarDecl { value, .. }
+        | StmtKind::LetPattern { value, .. }
         | StmtKind::ConstDecl { value, .. }
         | StmtKind::Yield(value)
         | StmtKind::Expr(value) => expr_mentions_ident(value, name),
@@ -1910,6 +2020,14 @@ fn stmt_mentions_ident(stmt: &Stmt, name: &str) -> bool {
             iterable,
             body,
         } => expr_mentions_ident(iterable, name) || (var != name && stmt_list_mentions_ident(body, name)),
+        StmtKind::ForEachPattern {
+            pattern,
+            iterable,
+            body,
+        } => {
+            expr_mentions_ident(iterable, name)
+                || (!pattern_binds_ident(pattern, name) && stmt_list_mentions_ident(body, name))
+        }
         StmtKind::ForRange {
             var,
             start,
@@ -1971,9 +2089,11 @@ fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
         }
         ExprKind::Match { scrutinee, arms } => {
             expr_mentions_ident(scrutinee, name)
-                || arms
-                    .iter()
-                    .any(|arm| !pattern_binds_ident(&arm.pattern, name) && expr_mentions_ident(&arm.body, name))
+                || arms.iter().any(|arm| {
+                    !pattern_binds_ident(&arm.pattern, name)
+                        && (arm.guard.as_ref().is_some_and(|g| expr_mentions_ident(g, name))
+                            || expr_mentions_ident(&arm.body, name))
+                })
         }
         ExprKind::Block { stmts, tail } => {
             let mut shadowed = false;

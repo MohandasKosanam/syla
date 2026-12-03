@@ -117,6 +117,7 @@ fn collect_pool_and_methods(
                             "upper" | "uppercase" => Some("text::upper"),
                             "lower" | "lowercase" => Some("text::lower"),
                             "lines" => Some("text::lines"),
+                            "split_once" => Some("text::split_once"),
                             "starts_with" => Some("text::starts_with"),
                             "ends_with" => Some("text::ends_with"),
                             "pad_left" => Some("text::pad_left"),

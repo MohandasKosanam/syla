@@ -179,6 +179,20 @@ fn format_stmt(stmt: &Stmt, indent: usize, indent_unit: &str, out: &mut String) 
                 }
             }
         }
+        StmtKind::LetPattern { pattern, ty, value } => {
+            let ty_s = ty
+                .as_ref()
+                .map(|t| format!(": {}", format_type(t)))
+                .unwrap_or_default();
+            let val_s = format_expr(value, indent, indent_unit);
+            out.push_str(&format!(
+                "{}let {}{} = {}.\n",
+                pad,
+                format_pattern(pattern),
+                ty_s,
+                val_s
+            ));
+        }
         StmtKind::Assign { target, op, value } => {
             let t = format_target(target, indent, indent_unit);
             let v = format_expr(value, indent, indent_unit);
@@ -386,6 +400,22 @@ fn format_stmt(stmt: &Stmt, indent: usize, indent_unit: &str, out: &mut String) 
                 "{}For each {} in {} do:\n",
                 pad,
                 var,
+                format_expr(iterable, indent, indent_unit)
+            ));
+            for s in body {
+                format_stmt(s, indent + 1, indent_unit, out);
+            }
+            out.push_str(&format!("{}End.\n", pad));
+        }
+        StmtKind::ForEachPattern {
+            pattern,
+            iterable,
+            body,
+        } => {
+            out.push_str(&format!(
+                "{}For each {} in {} do:\n",
+                pad,
+                format_pattern(pattern),
                 format_expr(iterable, indent, indent_unit)
             ));
             for s in body {
@@ -747,10 +777,16 @@ fn format_expr_prec(expr: &Expr, min_prec: u8, indent: usize, indent_unit: &str)
             );
             for arm in arms {
                 let arm_body = format_match_arm_body(&arm.body, indent + 1, indent_unit);
+                let guard_s = arm
+                    .guard
+                    .as_ref()
+                    .map(|g| format!(" if {}", format_expr(g, indent + 1, indent_unit)))
+                    .unwrap_or_default();
                 s.push_str(&format!(
-                    "{}{} => {},\n",
+                    "{}{}{} => {},\n",
                     arm_pad,
                     format_pattern(&arm.pattern),
+                    guard_s,
                     arm_body
                 ));
             }
@@ -839,6 +875,24 @@ fn format_pattern(pat: &Pattern) -> String {
         Pattern::Wildcard(_) => "_".into(),
         Pattern::Literal(lit, _) => format_literal(lit),
         Pattern::Ident(name, _) => name.clone(),
+        Pattern::Tuple(elems, _) => {
+            let es: Vec<String> = elems.iter().map(format_pattern).collect();
+            if elems.len() == 1 {
+                format!("({},)", es[0])
+            } else {
+                format!("({})", es.join(", "))
+            }
+        }
+        Pattern::Record { name, fields, .. } => {
+            let fs: Vec<String> = fields
+                .iter()
+                .map(|(fnm, fp)| match fp {
+                    Pattern::Ident(p, _) if p == fnm => fnm.clone(),
+                    _ => format!("{}: {}", fnm, format_pattern(fp)),
+                })
+                .collect();
+            format!("{} {{ {} }}", name, fs.join(", "))
+        }
         Pattern::Variant { path, bindings, .. } => {
             if bindings.is_empty() {
                 path.join("::")

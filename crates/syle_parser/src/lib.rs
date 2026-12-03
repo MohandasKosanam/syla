@@ -807,6 +807,46 @@ impl<'a> Parser<'a> {
         let let_tok = self.advance(); // Let / let
         let is_english_cap = let_tok.lexeme == "Let";
         let mutable = self.eat(&TokenKind::KwMut) || self.eat_ident_ci("mutable");
+
+        let is_destructure = matches!(self.peek(), TokenKind::LParen)
+            || (matches!(self.peek(), TokenKind::Ident(_))
+                && matches!(self.peek_next(), TokenKind::LBrace));
+        if is_destructure {
+            if mutable {
+                self.error(
+                    "E0104",
+                    "Mutable modifier not allowed directly on destructuring pattern",
+                    "Remove `mutable` before a tuple/record destructuring pattern.",
+                    start,
+                    None,
+                );
+            }
+            let pattern = self.parse_pattern()?;
+            let ty = if self.eat(&TokenKind::Colon) {
+                Some(self.parse_type_expr()?)
+            } else {
+                None
+            };
+            if !self.eat_ident_ci("be") && !self.eat(&TokenKind::Eq) {
+                self.error(
+                    "E0104",
+                    "Expected `be` or `=` in destructuring binding",
+                    "Expected `be <expr>` or `= <expr>` after destructuring pattern.",
+                    self.peek_span(),
+                    Some("Example: `Let (a, b) be pair.` or `let (a, b) = pair.`"),
+                );
+                self.synchronize_to_next_stmt();
+                return None;
+            }
+            let value = self.parse_expr()?;
+            let end = value.span;
+            self.consume_stmt_terminator(start);
+            return Some(Stmt {
+                kind: StmtKind::LetPattern { pattern, ty, value },
+                span: start.merge(end),
+            });
+        }
+
         let name = self.expect_ident("variable name")?;
 
         let mut ty = None;
@@ -1232,6 +1272,39 @@ impl<'a> Parser<'a> {
     fn parse_for_stmt(&mut self, start: Span) -> Option<Stmt> {
         self.advance(); // For / for
         let _ = self.eat_ident_ci("each");
+
+        let is_pattern = matches!(self.peek(), TokenKind::LParen)
+            || (matches!(self.peek(), TokenKind::Ident(_))
+                && matches!(self.peek_next(), TokenKind::LBrace));
+        if is_pattern {
+            let pattern = self.parse_pattern()?;
+            if !self.eat_ident_ci("in") {
+                self.error(
+                    "E0104",
+                    "Expected `in` in destructuring `For` loop",
+                    "Expected `in <collection>` after destructuring pattern.",
+                    self.peek_span(),
+                    Some("Example: `For each (k, v) in entries do: ... End.`"),
+                );
+                self.synchronize_to_next_stmt();
+                return None;
+            }
+            let prev_lb = self.stop_at_lbrace;
+            self.stop_at_lbrace = true;
+            let iterable = self.parse_expr()?;
+            self.stop_at_lbrace = prev_lb;
+            let body = self.parse_loop_body("for")?;
+            let end = self.peek_span();
+            return Some(Stmt {
+                kind: StmtKind::ForEachPattern {
+                    pattern,
+                    iterable,
+                    body,
+                },
+                span: start.merge(end),
+            });
+        }
+
         let var = self.expect_ident("loop variable")?;
 
         if self.eat_ident_ci("from") {
@@ -3108,6 +3181,11 @@ impl<'a> Parser<'a> {
             let _ = self.eat(&TokenKind::KwCase);
             let astart = self.peek_span();
             let pattern = self.parse_pattern()?;
+            let guard = if self.eat(&TokenKind::KwIf) || self.eat_ident_ci("when") {
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
             if !self.eat(&TokenKind::FatArrow) && !self.eat(&TokenKind::Colon) {
                 self.error(
                     "E0104",
@@ -3154,6 +3232,7 @@ impl<'a> Parser<'a> {
             let aend = body.span;
             arms.push(MatchArm {
                 pattern,
+                guard,
                 body,
                 span: astart.merge(aend),
             });
@@ -3228,6 +3307,29 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Some(Pattern::Literal(Literal::Nothing, start))
             }
+            TokenKind::LParen => {
+                self.advance();
+                if let Some(rp) = self.eat_token(&TokenKind::RParen) {
+                    return Some(Pattern::Literal(Literal::Nothing, start.merge(rp.span)));
+                }
+                let mut elems = Vec::new();
+                let mut trailing_comma = false;
+                while !self.is_eof() && !matches!(self.peek(), TokenKind::RParen) {
+                    elems.push(self.parse_pattern()?);
+                    if self.eat(&TokenKind::Comma) {
+                        trailing_comma = true;
+                    } else {
+                        trailing_comma = false;
+                        break;
+                    }
+                }
+                let rpar = self.expect_token(TokenKind::RParen, "`)`")?;
+                if elems.len() == 1 && !trailing_comma {
+                    Some(elems.into_iter().next().unwrap())
+                } else {
+                    Some(Pattern::Tuple(elems, start.merge(rpar.span)))
+                }
+            }
             TokenKind::Ident(name) => {
                 self.advance();
                 let mut path = vec![name.clone()];
@@ -3235,7 +3337,28 @@ impl<'a> Parser<'a> {
                     let (seg, _) = self.expect_path_segment("variant name")?;
                     path.push(seg);
                 }
-                if self.eat(&TokenKind::LParen) {
+                if path.len() == 1 && self.eat(&TokenKind::LBrace) {
+                    let mut fields = Vec::new();
+                    while !self.is_eof() && !matches!(self.peek(), TokenKind::RBrace) {
+                        let fspan = self.peek_span();
+                        let fname = self.expect_ident("record pattern field name")?;
+                        let fpat = if self.eat(&TokenKind::Colon) {
+                            self.parse_pattern()?
+                        } else {
+                            Pattern::Ident(fname.clone(), fspan)
+                        };
+                        fields.push((fname, fpat));
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    let rbr = self.expect_token(TokenKind::RBrace, "`}`")?;
+                    Some(Pattern::Record {
+                        name,
+                        fields,
+                        span: start.merge(rbr.span),
+                    })
+                } else if self.eat(&TokenKind::LParen) {
                     let mut bindings = Vec::new();
                     while !self.is_eof() && !matches!(self.peek(), TokenKind::RParen) {
                         bindings.push(self.parse_pattern()?);

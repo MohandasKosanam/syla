@@ -368,6 +368,104 @@ Yield render(st).
 "#,
             &["99", "[alpha]", "[ready:7]"],
         ),
+        (
+            "destructuring_guards_combinators_and_path",
+            r#"
+Edition 2026.
+
+Let (x, y) be (10, 20).
+Yield x + y.
+
+Define record Pt with x: Integer, y: Integer End.
+Let Pt { x: px, y: py } be Pt { x: 4, y: 9 }.
+Yield px * 10 + py.
+
+let gres = match Some(12) {
+    Some(v) if v < 10 => {
+        let s = v + 1.
+        s
+    }
+    Some(v) if v >= 10 => {
+        let t = v * 2.
+        t + 1
+    }
+    _ => 0
+}.
+Yield gres.
+
+let xs = [10, 20, 30, 40].
+Yield xs.get(1).unwrap_or(-1).
+Yield xs.get(9).unwrap_or(-1).
+Yield xs.first().unwrap_or(-1).
+Yield xs.last().unwrap_or(-1).
+Yield xs.slice(1, 3).
+Yield xs.fold(100, |acc, v| acc + v).
+Yield xs.any(|v| v > 35).
+Yield xs.all(|v| v > 15).
+Yield xs.find(|v| v == 30).unwrap_or(-1).
+
+Let mutable enum_sum be 0.
+For each (i, v) in xs.enumerate() do:
+    enum_sum += i * v.
+End.
+Yield enum_sum.
+
+let zipped = [1, 2].zip(["a", "b", "c"]).
+let (z0, z1) = zipped[1].
+Yield to_string(z0) + ":" + z1.
+
+Let mutable mp be {"k1": 3, "k2": 4}.
+Let mutable msum be 0.
+For each (k, v) in mp do:
+    msum += len(k) + v.
+End.
+Yield msum.
+
+Yield Some(7).ok_or("missing").context("step").expect("bad").
+Yield None.ok_or("nope").context("load").err().unwrap_or("").
+Yield Ok(42).ok().unwrap_or(0).
+
+let sp = "key=value=extra".split_once("=").unwrap().
+let (sp_l, sp_r) = sp.
+Yield sp_l + "|" + sp_r.
+
+Yield path::join("src/app/", "main.syl").
+Yield path::basename("a/b/c.syl").
+Yield path::dirname("a/b/c.syl").
+Yield path::extension("a/b/c.syl").unwrap_or("none").
+Yield path::extension(".hidden").unwrap_or("none").
+Yield path::normalize("a/./b/../c/file.syl").
+Yield path::normalize("/a/b/../../..").
+"#,
+            &[
+                "30",
+                "49",
+                "25",
+                "20",
+                "-1",
+                "10",
+                "40",
+                "[20, 30]",
+                "200",
+                "true",
+                "false",
+                "30",
+                "200",
+                "2:b",
+                "11",
+                "7",
+                "load: nope",
+                "42",
+                "key|value=extra",
+                "src/app/main.syl",
+                "c.syl",
+                "a/b",
+                "syl",
+                "none",
+                "a/c/file.syl",
+                "/",
+            ],
+        ),
     ];
 
     for (name, src, expected) in cases {

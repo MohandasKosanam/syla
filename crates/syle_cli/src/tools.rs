@@ -712,6 +712,7 @@ fn collect_stmt_caps(stmt: &Stmt, caps: &mut BTreeSet<Capability>) {
         }
         StmtKind::ConstDecl { value, .. }
         | StmtKind::VarDecl { value, .. }
+        | StmtKind::LetPattern { value, .. }
         | StmtKind::Assign { value, .. }
         | StmtKind::Yield(value)
         | StmtKind::Expr(value)
@@ -756,7 +757,8 @@ fn collect_stmt_caps(stmt: &Stmt, caps: &mut BTreeSet<Capability>) {
                 collect_stmt_caps(s, caps);
             }
         }
-        StmtKind::ForEach { iterable, body, .. } => {
+        StmtKind::ForEach { iterable, body, .. }
+        | StmtKind::ForEachPattern { iterable, body, .. } => {
             collect_expr_caps(iterable, caps);
             for s in body {
                 collect_stmt_caps(s, caps);

@@ -31,7 +31,8 @@ const CAPABILITY_INFO: &[(&str, &str)] = &[
 
 const STDLIB_NAMESPACES: &[(&str, &str)] = &[
     ("math::", "Deterministic math functions (`abs`, `abs_int`, `sqrt`, `pow`, `min`, `max`, `sin`, `cos`, `floor`, `ceil`, `round`)"),
-    ("text::", "String utilities (`split`, `join`, `trim`, `upper`, `lower`, `pad_left`, `pad_right`, `repeat`, `lines`, `index_of`, `chars`, `substring`)"),
+    ("text::", "String utilities (`split`, `split_once`, `join`, `trim`, `upper`, `lower`, `pad_left`, `pad_right`, `repeat`, `lines`, `index_of`, `chars`, `substring`)"),
+    ("path::", "Pure string path utilities (`join`, `basename`, `dirname`, `extension`, `normalize`)"),
     ("collections::", "Collection utilities (`set_new`, `union`, `intersection`, `sum`, `sort`, `reverse`)"),
     ("fs::", "Capability-gated filesystem (`read_file`, `write_file`, `exists`, `remove_file`)"),
     ("json::", "JSON encoding & parsing (`stringify`, `parse`)"),
@@ -73,9 +74,17 @@ fn stdlib_namespace_items(ns: &str) -> Vec<(&'static str, &'static str, &'static
             ("repeat", "fn(&String, Integer) -> String", "Repeat string N times"),
             ("lines", "fn(&String) -> List<String>", "Split text into lines"),
             ("index_of", "fn(&String, &String) -> Option<Integer>", "Find substring char index"),
+            ("split_once", "fn(&String, &String) -> Option<(String, String)>", "Split on first separator occurrence"),
             ("chars", "fn(&String) -> List<Character>", "Collect Unicode characters"),
             ("substring", "fn(&String, Integer, Integer) -> String", "Extract character slice"),
             ("parse_int", "fn(&String) -> Result<Integer, String>", "Parse trimmed integer from string"),
+        ],
+        "path" => vec![
+            ("join", "fn(&String, &String) -> String", "Join two path segments"),
+            ("basename", "fn(&String) -> String", "Extract final path component"),
+            ("dirname", "fn(&String) -> String", "Extract parent directory path"),
+            ("extension", "fn(&String) -> Option<String>", "Extract file extension"),
+            ("normalize", "fn(&String) -> String", "Normalize `.` and `..` segments cleanly"),
         ],
         "collections" => vec![
             ("set_new", "fn() -> Set<T>", "Create a deterministic ordered Set"),
@@ -446,6 +455,7 @@ fn push_member_completions(
             ("repeat", "fn(&self, count: Integer) -> String"),
             ("lines", "fn(&self) -> List<String>"),
             ("index_of", "fn(&self, sub: &String) -> Option<Integer>"),
+            ("split_once", "fn(&self, sep: &String) -> Option<(String, String)>"),
         ],
         Some(Type::List(_)) => &[
             ("push", "fn(&mut self, item: T) -> Unit"),
@@ -453,8 +463,18 @@ fn push_member_completions(
             ("len", "fn(&self) -> Integer"),
             ("is_empty", "fn(&self) -> Boolean"),
             ("contains", "fn(&self, item: &T) -> Boolean"),
+            ("get", "fn(&self, idx: Integer) -> Option<T>"),
+            ("first", "fn(&self) -> Option<T>"),
+            ("last", "fn(&self) -> Option<T>"),
+            ("slice", "fn(&self, start: Integer, end: Integer) -> List<T>"),
             ("map", "fn(&self, f: fn(T) -> U) -> List<U>"),
             ("filter", "fn(&self, f: fn(&T) -> Boolean) -> List<T>"),
+            ("fold", "fn(&self, init: A, f: fn(A, T) -> A) -> A"),
+            ("any", "fn(&self, f: fn(T) -> Boolean) -> Boolean"),
+            ("all", "fn(&self, f: fn(T) -> Boolean) -> Boolean"),
+            ("find", "fn(&self, f: fn(T) -> Boolean) -> Option<T>"),
+            ("enumerate", "fn(&self) -> List<(Integer, T)>"),
+            ("zip", "fn(&self, other: List<U>) -> List<(T, U)>"),
             ("reverse", "fn(&self) -> List<T>"),
             ("sort", "fn(&self) -> List<T>"),
             ("join", "fn(&self, sep: &String) -> String"),
@@ -483,6 +503,8 @@ fn push_member_completions(
             ("is_none", "fn(&self) -> Boolean"),
             ("unwrap", "fn(&self) -> T"),
             ("unwrap_or", "fn(&self, default: T) -> T"),
+            ("expect", "fn(&self, msg: &String) -> T"),
+            ("ok_or", "fn(&self, err: E) -> Result<T, E>"),
             ("map", "fn(&self, f: fn(T) -> U) -> Option<U>"),
             ("and_then", "fn(&self, f: fn(T) -> Option<U>) -> Option<U>"),
         ],
@@ -491,6 +513,10 @@ fn push_member_completions(
             ("is_err", "fn(&self) -> Boolean"),
             ("unwrap", "fn(&self) -> T"),
             ("unwrap_or", "fn(&self, default: T) -> T"),
+            ("expect", "fn(&self, msg: &String) -> T"),
+            ("ok", "fn(&self) -> Option<T>"),
+            ("err", "fn(&self) -> Option<E>"),
+            ("context", "fn(&self, prefix: &String) -> Result<T, String>"),
             ("map", "fn(&self, f: fn(T) -> U) -> Result<U, E>"),
             ("map_err", "fn(&self, f: fn(E) -> E2) -> Result<T, E2>"),
             ("and_then", "fn(&self, f: fn(T) -> Result<U, E>) -> Result<U, E>"),
@@ -579,6 +605,7 @@ fn collect_ast_local_completions(
             StmtKind::While { body, .. }
             | StmtKind::Repeat { body, .. }
             | StmtKind::ForEach { body, .. }
+            | StmtKind::ForEachPattern { body, .. }
             | StmtKind::ForRange { body, .. }
             | StmtKind::TestBlock { body, .. } => {
                 collect_ast_local_completions(body, lower_prefix, seen, items);
@@ -679,6 +706,7 @@ fn find_var_decl_span(stmts: &[Stmt], target: &str) -> Option<syle_diagnostics::
             StmtKind::While { body, .. }
             | StmtKind::Repeat { body, .. }
             | StmtKind::ForEach { body, .. }
+            | StmtKind::ForEachPattern { body, .. }
             | StmtKind::ForRange { body, .. }
             | StmtKind::TestBlock { body, .. } => {
                 if let Some(sp) = find_var_decl_span(body, target) {

@@ -319,7 +319,15 @@ impl SemanticAnalyzer {
         add_fn(funcs, "text::repeat", vec![("s", OwnershipMode::Borrow, Type::String), ("count", OwnershipMode::Default, Type::Integer)], Type::String, None);
         add_fn(funcs, "text::lines", vec![("s", OwnershipMode::Borrow, Type::String)], Type::List(Box::new(Type::String)), None);
         add_fn(funcs, "text::index_of", vec![("s", OwnershipMode::Borrow, Type::String), ("sub", OwnershipMode::Borrow, Type::String)], Type::Option(Box::new(Type::Integer)), None);
+        add_fn(funcs, "text::split_once", vec![("s", OwnershipMode::Borrow, Type::String), ("sep", OwnershipMode::Borrow, Type::String)], Type::Option(Box::new(Type::Tuple(vec![Type::String, Type::String]))), None);
         add_fn(funcs, "text::parse_int", vec![("s", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Integer), Box::new(Type::String)), None);
+
+        // std::path (pure deterministic string path operations)
+        add_fn(funcs, "path::join", vec![("base", OwnershipMode::Borrow, Type::String), ("part", OwnershipMode::Borrow, Type::String)], Type::String, None);
+        add_fn(funcs, "path::basename", vec![("p", OwnershipMode::Borrow, Type::String)], Type::String, None);
+        add_fn(funcs, "path::dirname", vec![("p", OwnershipMode::Borrow, Type::String)], Type::String, None);
+        add_fn(funcs, "path::extension", vec![("p", OwnershipMode::Borrow, Type::String)], Type::Option(Box::new(Type::String)), None);
+        add_fn(funcs, "path::normalize", vec![("p", OwnershipMode::Borrow, Type::String)], Type::String, None);
 
         // std::collections
         let set_t = Type::Set(Box::new(Type::GenericParam("T".to_string())));
@@ -957,6 +965,19 @@ impl SemanticAnalyzer {
                 );
             }
 
+            StmtKind::LetPattern { pattern, ty, value } => {
+                let val_ty = self.check_expr(value);
+                let final_ty = if let Some(ann) = ty {
+                    let ann_ty = self.resolve_type_expr(ann, &[]);
+                    let unified = self.expect_type(&val_ty, &ann_ty, value.span, "destructuring binding");
+                    self.verify_resolved_type_bounds(&unified, stmt.span);
+                    unified
+                } else {
+                    val_ty
+                };
+                self.check_pattern(pattern, &final_ty);
+            }
+
             StmtKind::Assign { target, op, value } => {
                 let val_ty = self.check_expr(value);
                 match target {
@@ -1296,6 +1317,7 @@ impl SemanticAnalyzer {
                 let elem_ty = match self.tctx.resolve(&it_ty) {
                     Type::List(t) => *t,
                     Type::Set(t) => *t,
+                    Type::Map(k, v) => Type::Tuple(vec![*k, *v]),
                     Type::String => Type::Character,
                     Type::Error => Type::Error,
                     other => {
@@ -1304,7 +1326,7 @@ impl SemanticAnalyzer {
                             "Expression is not iterable",
                             format!("Cannot iterate over value of type `{}`.", other),
                             iterable.span,
-                            Some("`For each` expects a `List`, `Set`, `Range` (`a..b`), or `String`."),
+                            Some("`For each` expects a `List`, `Set`, `Map`, `Range` (`a..b`), or `String`."),
                         );
                         Type::Error
                     }
@@ -1320,6 +1342,39 @@ impl SemanticAnalyzer {
                         decl_span: stmt.span,
                     },
                 );
+                for s in body {
+                    self.check_stmt(s);
+                }
+                self.pop_scope();
+                self.loop_depth -= 1;
+            }
+
+            StmtKind::ForEachPattern {
+                pattern,
+                iterable,
+                body,
+            } => {
+                let it_ty = self.check_expr(iterable);
+                let elem_ty = match self.tctx.resolve(&it_ty) {
+                    Type::List(t) => *t,
+                    Type::Set(t) => *t,
+                    Type::Map(k, v) => Type::Tuple(vec![*k, *v]),
+                    Type::String => Type::Character,
+                    Type::Error => Type::Error,
+                    other => {
+                        self.error(
+                            "E0214",
+                            "Expression is not iterable",
+                            format!("Cannot iterate over value of type `{}`.", other),
+                            iterable.span,
+                            Some("`For each` expects a `List`, `Set`, `Map`, `Range` (`a..b`), or `String`."),
+                        );
+                        Type::Error
+                    }
+                };
+                self.loop_depth += 1;
+                self.push_scope();
+                self.check_pattern(pattern, &elem_ty);
                 for s in body {
                     self.check_stmt(s);
                 }
@@ -1790,6 +1845,10 @@ impl SemanticAnalyzer {
                 for arm in arms {
                     self.push_scope();
                     self.check_pattern(&arm.pattern, &scr_ty);
+                    if let Some(guard) = &arm.guard {
+                        let gty = self.check_expr(guard);
+                        self.expect_type(&gty, &Type::Boolean, guard.span, "`match` guard");
+                    }
                     let arm_ty = self.check_expr(&arm.body);
                     result_ty = self.expect_type(&arm_ty, &result_ty, arm.span, "`match` arm");
                     self.pop_scope();
@@ -1921,6 +1980,100 @@ impl SemanticAnalyzer {
                     Literal::Nothing => Type::Unit,
                 };
                 self.expect_type(&lit_ty, &resolved, *span, "match literal pattern");
+            }
+            Pattern::Tuple(elems, span) => {
+                match &resolved {
+                    Type::Tuple(elem_tys) => {
+                        if elems.len() != elem_tys.len() {
+                            self.error(
+                                "E0221",
+                                "Tuple pattern arity mismatch",
+                                format!(
+                                    "Tuple pattern expects {} element(s), but value has {}.",
+                                    elems.len(),
+                                    elem_tys.len()
+                                ),
+                                *span,
+                                None,
+                            );
+                        } else {
+                            for (p, ety) in elems.iter().zip(elem_tys.iter()) {
+                                self.check_pattern(p, ety);
+                            }
+                        }
+                    }
+                    Type::Any | Type::TypeVar(_) | Type::Error => {
+                        let unknown_elem = if matches!(resolved, Type::Error) {
+                            Type::Error
+                        } else {
+                            Type::Any
+                        };
+                        for p in elems {
+                            self.check_pattern(p, &unknown_elem);
+                        }
+                    }
+                    other => {
+                        self.error(
+                            "E0221",
+                            "Invalid tuple pattern",
+                            format!("Cannot destructure value of type `{}` as tuple pattern.", other),
+                            *span,
+                            None,
+                        );
+                    }
+                }
+            }
+            Pattern::Record { name, fields, span } => {
+                let Some(rec_def) = self.records.get(name).cloned() else {
+                    self.error(
+                        "E0210",
+                        "Unknown record in pattern",
+                        format!("Record `{}` is not defined.", name),
+                        *span,
+                        None,
+                    );
+                    return;
+                };
+                let type_args = match &resolved {
+                    Type::Record {
+                        name: rname,
+                        type_args,
+                    } if rname == name => type_args.clone(),
+                    Type::Any | Type::TypeVar(_) => {
+                        rec_def.type_params.iter().map(|_| self.tctx.fresh_var()).collect()
+                    }
+                    Type::Error => return,
+                    other => {
+                        self.error(
+                            "E0202",
+                            "Record pattern type mismatch",
+                            format!("Expected record `{}` in pattern, found `{}`.", name, other),
+                            *span,
+                            None,
+                        );
+                        return;
+                    }
+                };
+                let subst: HashMap<String, Type> = rec_def
+                    .type_params
+                    .iter()
+                    .zip(type_args.iter())
+                    .map(|(p, a)| (p.clone(), a.clone()))
+                    .collect();
+                for (fname, fpat) in fields {
+                    if let Some((_, fty)) = rec_def.fields.iter().find(|(n, _)| n == fname) {
+                        let sub_fty = fty.substitute(&subst);
+                        self.check_pattern(fpat, &sub_fty);
+                    } else {
+                        self.error(
+                            "E0211",
+                            "Unknown field in record pattern",
+                            format!("Record `{}` has no field `{}`.", name, fname),
+                            *span,
+                            None,
+                        );
+                    }
+                }
             }
             Pattern::Variant { path, bindings, span } => {
                 let var_name = path.last().cloned().unwrap_or_default();
@@ -2213,28 +2366,38 @@ impl SemanticAnalyzer {
         let inner = self.deref_type(&recv_ty);
 
         let lambda_hint: Option<Vec<Type>> = match (&inner, method) {
-            (Type::List(elem), "map" | "filter") => Some(vec![(**elem).clone()]),
+            (Type::List(elem), "map" | "filter" | "any" | "all" | "find") => Some(vec![(**elem).clone()]),
             (Type::Option(elem), "map" | "and_then") => Some(vec![(**elem).clone()]),
             (Type::Result(ok, _), "map" | "and_then") => Some(vec![(**ok).clone()]),
             (Type::Result(_, err), "map_err") => Some(vec![(**err).clone()]),
             _ => None,
         };
 
-        let arg_types: Vec<Type> = args
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                if i == 0
-                    && let (Some(hints), ExprKind::Lambda { params, return_type, body }) =
-                        (&lambda_hint, &a.kind)
-                    {
-                        let ty = self.check_lambda(params, return_type.as_ref(), body, Some(hints));
-                        self.record_expr_type(a.span, &ty);
-                        return ty;
-                    }
-                self.check_expr(a)
-            })
-            .collect();
+        let mut arg_types: Vec<Type> = Vec::with_capacity(args.len());
+        for (i, a) in args.iter().enumerate() {
+            if i == 0
+                && let (Some(hints), ExprKind::Lambda { params, return_type, body }) =
+                    (&lambda_hint, &a.kind)
+            {
+                let ty = self.check_lambda(params, return_type.as_ref(), body, Some(hints));
+                self.record_expr_type(a.span, &ty);
+                arg_types.push(ty);
+                continue;
+            }
+            if i == 1
+                && method == "fold"
+                && let (Type::List(elem), ExprKind::Lambda { params, return_type, body }) =
+                    (&inner, &a.kind)
+            {
+                let acc_hint = self.tctx.resolve(&arg_types[0]);
+                let hints = vec![acc_hint, (**elem).clone()];
+                let ty = self.check_lambda(params, return_type.as_ref(), body, Some(&hints));
+                self.record_expr_type(a.span, &ty);
+                arg_types.push(ty);
+                continue;
+            }
+            arg_types.push(self.check_expr(a));
+        }
 
         if let Type::GenericParam(gp) = &inner
             && let Some(bound_traits) = self.current_generic_bounds.get(gp).cloned()
@@ -2457,6 +2620,12 @@ impl SemanticAnalyzer {
                     }
                     Type::Option(Box::new(Type::Integer))
                 }
+                "split_once" => {
+                    if self.expect_method_arity("String", method, 1, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::String, args[0].span, "split separator");
+                    }
+                    Type::Option(Box::new(Type::Tuple(vec![Type::String, Type::String])))
+                }
                 _ => {
                     self.error("E0211", "Unknown String method", format!("`String` has no method `{}`.", method), span, None);
                     Type::Error
@@ -2472,6 +2641,23 @@ impl SemanticAnalyzer {
                     Type::Unit
                 }
                 "pop" => Type::Option(elem),
+                "first" | "last" => {
+                    self.expect_method_arity("List", method, 0, arg_types.len(), span);
+                    Type::Option(elem)
+                }
+                "get" => {
+                    if self.expect_method_arity("List", method, 1, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::Integer, args[0].span, "list index");
+                    }
+                    Type::Option(elem)
+                }
+                "slice" => {
+                    if self.expect_method_arity("List", method, 2, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::Integer, args[0].span, "slice start");
+                        self.expect_type(&arg_types[1], &Type::Integer, args[1].span, "slice end");
+                    }
+                    Type::List(elem)
+                }
                 "contains" => Type::Boolean,
                 "reverse" | "sort" => Type::List(elem),
                 "join" => Type::String,
@@ -2495,6 +2681,64 @@ impl SemanticAnalyzer {
                         self.expect_type(&arg_types[0], &expected_fn, args[0].span, "`List.filter` predicate");
                     }
                     Type::List(elem)
+                }
+                "fold" => {
+                    let acc_ty = if arg_types.is_empty() {
+                        self.tctx.fresh_var()
+                    } else {
+                        self.tctx.resolve(&arg_types[0])
+                    };
+                    if self.expect_method_arity("List", method, 2, arg_types.len(), span) {
+                        let expected_fn = Type::Function {
+                            params: vec![acc_ty.clone(), (*elem).clone()],
+                            ret: Box::new(acc_ty.clone()),
+                        };
+                        let res = self.expect_type(&arg_types[1], &expected_fn, args[1].span, "`List.fold` accumulator function");
+                        if let Type::Function { ret, .. } = self.tctx.resolve(&res) {
+                            return *ret;
+                        }
+                    }
+                    self.tctx.resolve(&acc_ty)
+                }
+                "any" | "all" => {
+                    if self.expect_method_arity("List", method, 1, arg_types.len(), span) {
+                        let expected_fn = Type::Function {
+                            params: vec![*elem],
+                            ret: Box::new(Type::Boolean),
+                        };
+                        self.expect_type(&arg_types[0], &expected_fn, args[0].span, "`List` predicate");
+                    }
+                    Type::Boolean
+                }
+                "find" => {
+                    let el_resolved = self.tctx.resolve(&elem);
+                    if self.expect_method_arity("List", method, 1, arg_types.len(), span) {
+                        let expected_fn = Type::Function {
+                            params: vec![el_resolved.clone()],
+                            ret: Box::new(Type::Boolean),
+                        };
+                        self.expect_type(&arg_types[0], &expected_fn, args[0].span, "`List.find` predicate");
+                    }
+                    Type::Option(Box::new(el_resolved))
+                }
+                "enumerate" => {
+                    self.expect_method_arity("List", method, 0, arg_types.len(), span);
+                    Type::List(Box::new(Type::Tuple(vec![Type::Integer, *elem])))
+                }
+                "zip" => {
+                    let other_elem = self.tctx.fresh_var();
+                    if self.expect_method_arity("List", method, 1, arg_types.len(), span) {
+                        self.expect_type(
+                            &arg_types[0],
+                            &Type::List(Box::new(other_elem.clone())),
+                            args[0].span,
+                            "`List.zip` argument",
+                        );
+                    }
+                    Type::List(Box::new(Type::Tuple(vec![
+                        *elem,
+                        self.tctx.resolve(&other_elem),
+                    ])))
                 }
                 _ => {
                     self.error("E0211", "Unknown List method", format!("`List` has no method `{}`.", method), span, None);
@@ -2599,6 +2843,20 @@ impl SemanticAnalyzer {
                     }
                     Type::Option(Box::new(self.tctx.resolve(&out_inner)))
                 }
+                "ok_or" => {
+                    let err_ty = if self.expect_method_arity("Option", method, 1, arg_types.len(), span) {
+                        self.tctx.resolve(&arg_types[0])
+                    } else {
+                        Type::Error
+                    };
+                    Type::Result(inner, Box::new(err_ty))
+                }
+                "expect" => {
+                    if self.expect_method_arity("Option", method, 1, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::String, args[0].span, "`Option.expect` message");
+                    }
+                    *inner
+                }
                 _ => {
                     self.error("E0211", "Unknown Option method", format!("`Option` has no method `{}`.", method), span, None);
                     Type::Error
@@ -2654,6 +2912,26 @@ impl SemanticAnalyzer {
                         self.expect_type(&arg_types[0], &expected_fn, args[0].span, "`Result.and_then` callback");
                     }
                     Type::Result(Box::new(self.tctx.resolve(&out_ok)), err)
+                }
+                "ok" => {
+                    self.expect_method_arity("Result", method, 0, arg_types.len(), span);
+                    Type::Option(ok)
+                }
+                "err" => {
+                    self.expect_method_arity("Result", method, 0, arg_types.len(), span);
+                    Type::Option(err)
+                }
+                "expect" => {
+                    if self.expect_method_arity("Result", method, 1, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::String, args[0].span, "`Result.expect` message");
+                    }
+                    *ok
+                }
+                "context" => {
+                    if self.expect_method_arity("Result", method, 1, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::String, args[0].span, "`Result.context` prefix");
+                    }
+                    Type::Result(ok, Box::new(Type::String))
                 }
                 _ => {
                     self.error("E0211", "Unknown Result method", format!("`Result` has no method `{}`.", method), span, None);
@@ -2767,7 +3045,11 @@ impl SemanticAnalyzer {
     }
 
     fn check_match_exhaustiveness(&mut self, scr_ty: &Type, arms: &[MatchArm], span: Span) {
-        let pats: Vec<&Pattern> = arms.iter().map(|a| &a.pattern).collect();
+        let pats: Vec<&Pattern> = arms
+            .iter()
+            .filter(|a| a.guard.is_none())
+            .map(|a| &a.pattern)
+            .collect();
         if let Err(missing) = self.patterns_cover_type(scr_ty, &pats) {
             let resolved = self.deref_type(scr_ty);
             self.error(
@@ -2778,7 +3060,7 @@ impl SemanticAnalyzer {
                     resolved, missing
                 ),
                 span,
-                Some("Add arms for every variant/value or add a wildcard `_` catch-all arm."),
+                Some("Add arms for every variant/value or add an unguarded wildcard `_` catch-all arm."),
             );
         }
     }
@@ -2790,6 +3072,30 @@ impl SemanticAnalyzer {
         let resolved = self.deref_type(ty);
         match &resolved {
             Type::Error | Type::TypeVar(_) | Type::Any | Type::GenericParam(_) => Ok(()),
+            Type::Tuple(elem_tys) => {
+                if pats.iter().any(|p| matches!(p, Pattern::Tuple(subs, _) if subs.len() == elem_tys.len() && subs.iter().all(is_irrefutable_pattern))) {
+                    return Ok(());
+                }
+                if elem_tys.len() == 1 {
+                    let sub_pats: Vec<&Pattern> = pats
+                        .iter()
+                        .filter_map(|p| match p {
+                            Pattern::Tuple(subs, _) if subs.len() == 1 => Some(&subs[0]),
+                            _ => None,
+                        })
+                        .collect();
+                    if self.patterns_cover_type(&elem_tys[0], &sub_pats).is_ok() {
+                        return Ok(());
+                    }
+                }
+                Err("a wildcard `_` or tuple catch-all arm".to_string())
+            }
+            Type::Record { name, .. } => {
+                if pats.iter().any(|p| matches!(p, Pattern::Record { name: pn, fields, .. } if pn == name && fields.iter().all(|(_, fp)| is_irrefutable_pattern(fp)))) {
+                    return Ok(());
+                }
+                Err("a wildcard `_` or irrefutable record pattern".to_string())
+            }
             Type::Unit => {
                 if pats
                     .iter()
@@ -3072,7 +3378,11 @@ fn types_signature_compatible(ctx: &TypeCtx, a: &Type, b: &Type) -> bool {
 }
 
 fn is_irrefutable_pattern(pat: &Pattern) -> bool {
-    matches!(pat, Pattern::Wildcard(_) | Pattern::Ident(_, _))
+    match pat {
+        Pattern::Wildcard(_) | Pattern::Ident(_, _) => true,
+        Pattern::Tuple(elems, _) => elems.iter().all(is_irrefutable_pattern),
+        Pattern::Record { .. } | Pattern::Literal(_, _) | Pattern::Variant { .. } => false,
+    }
 }
 
 fn is_valid_cast(src: &Type, target: &Type) -> bool {
@@ -3334,5 +3644,16 @@ let _v = r3.unwrap_or(0).
              _s = render(p).\n",
         );
         assert_eq!(bad_bound.diagnostics[0].code, "E0224");
+
+        // Match where all arms are guarded requires an unguarded catch-all -> E0222
+        let guarded_non_exhaustive = check_src(
+            "o = Some(5).\n\
+             n = match o { Some(v) if v > 0 => v, None if false => 0 }.\n",
+        );
+        assert_eq!(guarded_non_exhaustive.diagnostics[0].code, "E0222");
+
+        // Tuple destructuring arity mismatch -> E0221
+        let bad_tup_pat = check_src("Let (a, b, c) be (1, 2).\n");
+        assert_eq!(bad_tup_pat.diagnostics[0].code, "E0221");
     }
 }

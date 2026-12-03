@@ -559,6 +559,17 @@ pub fn call_builtin(
                 None => make_none(),
             })
         }
+        "text::split_once" => {
+            let s = as_str(&deref(0))?;
+            let sep = as_str(&deref(1))?;
+            Ok(match s.split_once(&sep) {
+                Some((l, r)) => make_some(Value::Tuple(vec![
+                    Value::String(l.to_string()),
+                    Value::String(r.to_string()),
+                ])),
+                None => make_none(),
+            })
+        }
 
         // std::collections
         "collections::reverse" => {
@@ -745,7 +756,95 @@ pub fn call_builtin(
             })
         }
 
+        // std::path
+        "path::join" => Ok(Value::String(path_join_pure(&as_str(&deref(0))?, &as_str(&deref(1))?))),
+        "path::basename" => Ok(Value::String(path_basename_pure(&as_str(&deref(0))?))),
+        "path::dirname" => Ok(Value::String(path_dirname_pure(&as_str(&deref(0))?))),
+        "path::extension" => Ok(match path_extension_pure(&as_str(&deref(0))?) {
+            Some(ext) => make_some(Value::String(ext)),
+            None => make_none(),
+        }),
+        "path::normalize" => Ok(Value::String(path_normalize_pure(&as_str(&deref(0))?))),
+
         _ => Err(format!("Unknown builtin function `{}`", name)),
+    }
+}
+
+pub fn path_normalize_pure(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let is_abs = norm.starts_with('/');
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in norm.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if let Some(&last) = stack.last()
+                && last != ".."
+            {
+                stack.pop();
+            } else if !is_abs {
+                stack.push("..");
+            }
+        } else {
+            stack.push(seg);
+        }
+    }
+    if is_abs {
+        format!("/{}", stack.join("/"))
+    } else if stack.is_empty() {
+        ".".to_string()
+    } else {
+        stack.join("/")
+    }
+}
+
+pub fn path_join_pure(base: &str, part: &str) -> String {
+    let b = base.replace('\\', "/");
+    let p = part.replace('\\', "/");
+    if p.is_empty() {
+        return b;
+    }
+    if b.is_empty() || p.starts_with('/') || (p.len() >= 2 && p.as_bytes()[1] == b':') {
+        return p;
+    }
+    format!("{}/{}", b.trim_end_matches('/'), p)
+}
+
+pub fn path_basename_pure(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let trimmed = norm.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match trimmed.rfind('/') {
+        Some(idx) => trimmed[idx + 1..].to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
+pub fn path_dirname_pure(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let trimmed = norm.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return if norm.starts_with('/') {
+            "/".to_string()
+        } else {
+            String::new()
+        };
+    }
+    match trimmed.rfind('/') {
+        Some(0) => "/".to_string(),
+        Some(idx) => trimmed[..idx].to_string(),
+        None => String::new(),
+    }
+}
+
+pub fn path_extension_pure(raw: &str) -> Option<String> {
+    let base = path_basename_pure(raw);
+    match base.rfind('.') {
+        Some(pos) if pos > 0 && pos + 1 < base.len() => Some(base[pos + 1..].to_string()),
+        _ => None,
     }
 }
 

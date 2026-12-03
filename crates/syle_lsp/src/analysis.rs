@@ -592,7 +592,7 @@ fn find_open_doc_text(canon: &Path, open_docs: &HashMap<String, OpenDocument>) -
 fn is_builtin_std_module(name: &str) -> bool {
     matches!(
         name,
-        "math" | "text" | "collections" | "fs" | "json" | "time" | "sys" | "net" | "concurrency"
+        "math" | "text" | "collections" | "fs" | "json" | "time" | "sys" | "net" | "concurrency" | "py" | "path"
     )
 }
 
@@ -1590,6 +1590,17 @@ impl<'a> ResolveCtx<'a> {
                     caps,
                 });
             }
+            StmtKind::LetPattern { pattern, ty, value } => {
+                let val_ty = self
+                    .expr_type(value)
+                    .or_else(|| ty.as_ref().map(type_expr_to_type))
+                    .unwrap_or(Type::Any);
+                let final_ty = ty
+                    .as_ref()
+                    .map(|t| resolve_annotated_type(t, &val_ty))
+                    .unwrap_or(val_ty);
+                self.bind_pattern(pattern, &final_ty);
+            }
             StmtKind::ConstDecl { name, ty, value } => {
                 let val_ty = self
                     .expr_type(value)
@@ -1710,6 +1721,25 @@ impl<'a> ResolveCtx<'a> {
                     && let Some(hit) = self.resolve_type_expr(t) {
                         return Some(hit);
                     }
+                self.resolve_expr(value, limit)
+            }
+            StmtKind::LetPattern { pattern, ty, value } => {
+                let val_ty = self
+                    .expr_type(value)
+                    .or_else(|| ty.as_ref().map(type_expr_to_type))
+                    .unwrap_or(Type::Any);
+                let final_ty = ty
+                    .as_ref()
+                    .map(|t| resolve_annotated_type(t, &val_ty))
+                    .unwrap_or(val_ty);
+                if let Some(hit) = self.resolve_pattern(pattern, &final_ty) {
+                    return Some(hit);
+                }
+                if let Some(t) = ty
+                    && let Some(hit) = self.resolve_type_expr(t)
+                {
+                    return Some(hit);
+                }
                 self.resolve_expr(value, limit)
             }
             StmtKind::ConstDecl { name, ty, value } => {
@@ -1943,7 +1973,8 @@ impl<'a> ResolveCtx<'a> {
                     return Some(hit);
                 }
                 let elem_ty = match self.expr_type(iterable) {
-                    Some(Type::List(inner)) => *inner,
+                    Some(Type::List(inner)) | Some(Type::Set(inner)) => *inner,
+                    Some(Type::Map(k, v)) => Type::Tuple(vec![*k, *v]),
                     Some(Type::String) => Type::Character,
                     _ => Type::Any,
                 };
@@ -1970,6 +2001,29 @@ impl<'a> ResolveCtx<'a> {
                 }
                 self.push_scope();
                 self.define_local(binding);
+                let hit = self.resolve_stmt_list(body);
+                self.pop_scope();
+                hit
+            }
+            StmtKind::ForEachPattern {
+                pattern,
+                iterable,
+                body,
+            } => {
+                if let Some(hit) = self.resolve_expr(iterable, limit) {
+                    return Some(hit);
+                }
+                let elem_ty = match self.expr_type(iterable) {
+                    Some(Type::List(inner)) | Some(Type::Set(inner)) => *inner,
+                    Some(Type::Map(k, v)) => Type::Tuple(vec![*k, *v]),
+                    Some(Type::String) => Type::Character,
+                    _ => Type::Any,
+                };
+                if let Some(hit) = self.resolve_pattern(pattern, &elem_ty) {
+                    return Some(hit);
+                }
+                self.push_scope();
+                self.bind_pattern(pattern, &elem_ty);
                 let hit = self.resolve_stmt_list(body);
                 self.pop_scope();
                 hit
@@ -2452,6 +2506,12 @@ impl<'a> ResolveCtx<'a> {
                             return Some(hit);
                         }
                         self.bind_pattern(&arm.pattern, &scr_ty);
+                        if let Some(g) = &arm.guard
+                            && let Some(hit) = self.resolve_expr(g, limit)
+                        {
+                            self.pop_scope();
+                            return Some(hit);
+                        }
                         let hit = self.resolve_expr(&arm.body, limit);
                         self.pop_scope();
                         if hit.is_some() {
@@ -2496,6 +2556,40 @@ impl<'a> ResolveCtx<'a> {
                         ownership: OwnershipMode::Default,
                         caps: vec![],
                     }));
+                }
+                None
+            }
+            Pattern::Tuple(elems, _) => {
+                let elem_tys = match scrutinee_ty {
+                    Type::Tuple(ts) => ts.clone(),
+                    _ => Vec::new(),
+                };
+                for (i, sub) in elems.iter().enumerate() {
+                    let sub_ty = elem_tys.get(i).cloned().unwrap_or(Type::Any);
+                    if let Some(hit) = self.resolve_pattern(sub, &sub_ty) {
+                        return Some(hit);
+                    }
+                }
+                None
+            }
+            Pattern::Record { name, fields, span } => {
+                let field_tys: HashMap<String, Type> = self
+                    .analysis
+                    .checked
+                    .as_ref()
+                    .and_then(|c| c.records.get(name))
+                    .map(|r| r.fields.iter().cloned().collect())
+                    .unwrap_or_default();
+                for (fname, fpat) in fields {
+                    let fty = field_tys.get(fname).cloned().unwrap_or(Type::Any);
+                    if let Some(hit) = self.resolve_pattern(fpat, &fty) {
+                        return Some(hit);
+                    }
+                }
+                if span_contains(*span, self.cursor_pos)
+                    && let Some(&id) = self.analysis.index.types_by_name.get(name)
+                {
+                    return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
                 }
                 None
             }
@@ -2565,6 +2659,29 @@ impl<'a> ResolveCtx<'a> {
                     ownership: OwnershipMode::Default,
                     caps: vec![],
                 });
+            }
+            Pattern::Tuple(elems, _) => {
+                let elem_tys = match scrutinee_ty {
+                    Type::Tuple(ts) => ts.clone(),
+                    _ => Vec::new(),
+                };
+                for (i, sub) in elems.iter().enumerate() {
+                    let sub_ty = elem_tys.get(i).cloned().unwrap_or(Type::Any);
+                    self.bind_pattern(sub, &sub_ty);
+                }
+            }
+            Pattern::Record { name, fields, .. } => {
+                let field_tys: HashMap<String, Type> = self
+                    .analysis
+                    .checked
+                    .as_ref()
+                    .and_then(|c| c.records.get(name))
+                    .map(|r| r.fields.iter().cloned().collect())
+                    .unwrap_or_default();
+                for (fname, fpat) in fields {
+                    let fty = field_tys.get(fname).cloned().unwrap_or(Type::Any);
+                    self.bind_pattern(fpat, &fty);
+                }
             }
             Pattern::Variant { path, bindings, .. } => {
                 let var_name = path.last().cloned().unwrap_or_default();
@@ -3266,6 +3383,7 @@ fn scan_stmts_caps(
     for s in stmts {
         match &s.kind {
             StmtKind::VarDecl { value, .. }
+            | StmtKind::LetPattern { value, .. }
             | StmtKind::ConstDecl { value, .. }
             | StmtKind::Yield(value)
             | StmtKind::Expr(value) => scan_expr_caps(value, caps, callees),
@@ -3302,7 +3420,8 @@ fn scan_stmts_caps(
                 scan_expr_caps(count, caps, callees);
                 scan_stmts_caps(body, caps, callees);
             }
-            StmtKind::ForEach { iterable, body, .. } => {
+            StmtKind::ForEach { iterable, body, .. }
+            | StmtKind::ForEachPattern { iterable, body, .. } => {
                 scan_expr_caps(iterable, caps, callees);
                 scan_stmts_caps(body, caps, callees);
             }
@@ -3394,6 +3513,9 @@ fn scan_expr_caps(
         ExprKind::Match { scrutinee, arms } => {
             scan_expr_caps(scrutinee, caps, callees);
             for a in arms {
+                if let Some(g) = &a.guard {
+                    scan_expr_caps(g, caps, callees);
+                }
                 scan_expr_caps(&a.body, caps, callees);
             }
         }

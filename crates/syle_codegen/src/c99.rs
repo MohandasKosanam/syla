@@ -1232,6 +1232,97 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
     if (strcmp(name, "math::max") == 0) { int64_t a = syle_as_int(args[0]), b = syle_as_int(args[1]); return syle_int(a > b ? a : b); }
     if (strcmp(name, "text::len") == 0) return syle_int((int64_t)strlen(syle_as_str(args[0])));
     if (strcmp(name, "text::contains") == 0) return syle_bool(strstr(syle_as_str(args[0]), syle_as_str(args[1])) != NULL);
+    if (strcmp(name, "text::split_once") == 0) {
+        const char *s = syle_as_str(args[0]);
+        const char *sep = syle_as_str(args[1]);
+        const char *pos = strstr(s, sep);
+        if (!pos) return syle_new_variant("Option", "None", NULL, 0);
+        size_t l1 = (size_t)(pos - s), seplen = strlen(sep), l2 = strlen(pos + seplen);
+        char *a = (char *)syle_xalloc(l1 + 1), *b = (char *)syle_xalloc(l2 + 1);
+        memcpy(a, s, l1); a[l1] = 0; memcpy(b, pos + seplen, l2 + 1);
+        SyleVal tup = syle_new_tuple(2);
+        tup.u.list->items[0] = syle_str(a); tup.u.list->items[1] = syle_str(b);
+        free(a); free(b);
+        return syle_new_variant("Option", "Some", &tup, 1);
+    }
+    if (strcmp(name, "path::join") == 0) {
+        const char *b = syle_as_str(args[0]), *p = syle_as_str(args[1]);
+        size_t bl = strlen(b), pl = strlen(p);
+        if (pl == 0) return syle_str(b);
+        if (bl == 0 || p[0] == '/' || p[0] == '\\' || (pl >= 2 && p[1] == ':')) return syle_str(p);
+        while (bl > 0 && (b[bl - 1] == '/' || b[bl - 1] == '\\')) bl--;
+        char *buf = (char *)syle_xalloc(bl + pl + 2);
+        for (size_t i = 0; i < bl; i++) buf[i] = b[i] == '\\' ? '/' : b[i];
+        buf[bl] = '/';
+        for (size_t i = 0; i < pl; i++) buf[bl + 1 + i] = p[i] == '\\' ? '/' : p[i];
+        buf[bl + 1 + pl] = 0;
+        SyleVal out = syle_str(buf); free(buf); return out;
+    }
+    if (strcmp(name, "path::basename") == 0 || strcmp(name, "path::dirname") == 0 || strcmp(name, "path::extension") == 0) {
+        const char *raw = syle_as_str(args[0]);
+        size_t len = strlen(raw);
+        while (len > 0 && (raw[len - 1] == '/' || raw[len - 1] == '\\')) len--;
+        int64_t slash = -1;
+        for (size_t i = 0; i < len; i++) if (raw[i] == '/' || raw[i] == '\\') slash = (int64_t)i;
+        if (strcmp(name, "path::dirname") == 0) {
+            if (len == 0) return (raw[0] == '/' || raw[0] == '\\') ? syle_str("/") : syle_str("");
+            if (slash < 0) return syle_str("");
+            if (slash == 0) return syle_str("/");
+            char *buf = (char *)syle_xalloc((size_t)slash + 1);
+            for (int64_t i = 0; i < slash; i++) buf[i] = raw[i] == '\\' ? '/' : raw[i];
+            buf[slash] = 0; SyleVal out = syle_str(buf); free(buf); return out;
+        }
+        size_t start = slash < 0 ? 0 : (size_t)(slash + 1);
+        size_t blen = len > start ? len - start : 0;
+        if (strcmp(name, "path::basename") == 0) {
+            char *buf = (char *)syle_xalloc(blen + 1);
+            memcpy(buf, raw + start, blen); buf[blen] = 0;
+            SyleVal out = syle_str(buf); free(buf); return out;
+        }
+        int64_t dot = -1;
+        for (size_t i = 0; i < blen; i++) if (raw[start + i] == '.') dot = (int64_t)i;
+        if (dot > 0 && (size_t)dot + 1 < blen) {
+            size_t elen = blen - (size_t)dot - 1;
+            char *buf = (char *)syle_xalloc(elen + 1);
+            memcpy(buf, raw + start + (size_t)dot + 1, elen); buf[elen] = 0;
+            SyleVal s = syle_str(buf); free(buf);
+            return syle_new_variant("Option", "Some", &s, 1);
+        }
+        return syle_new_variant("Option", "None", NULL, 0);
+    }
+    if (strcmp(name, "path::normalize") == 0) {
+        const char *raw = syle_as_str(args[0]);
+        size_t len = strlen(raw);
+        int is_abs = len > 0 && (raw[0] == '/' || raw[0] == '\\');
+        size_t *sp_arr = (size_t *)syle_xalloc(sizeof(size_t) * (len + 1));
+        size_t *sl_arr = (size_t *)syle_xalloc(sizeof(size_t) * (len + 1));
+        size_t count = 0, i = 0;
+        while (i < len) {
+            while (i < len && (raw[i] == '/' || raw[i] == '\\')) i++;
+            size_t start = i;
+            while (i < len && raw[i] != '/' && raw[i] != '\\') i++;
+            size_t slen = i - start;
+            if (slen == 0 || (slen == 1 && raw[start] == '.')) continue;
+            if (slen == 2 && raw[start] == '.' && raw[start + 1] == '.') {
+                if (count > 0 && !(sl_arr[count - 1] == 2 && raw[sp_arr[count - 1]] == '.' && raw[sp_arr[count - 1] + 1] == '.')) {
+                    count--; continue;
+                }
+                if (is_abs) continue;
+            }
+            sp_arr[count] = start; sl_arr[count] = slen; count++;
+        }
+        if (!is_abs && count == 0) { free(sp_arr); free(sl_arr); return syle_str("."); }
+        size_t tot = is_abs ? 1 : 0;
+        for (size_t k = 0; k < count; k++) tot += sl_arr[k] + (k > 0 ? 1 : 0);
+        char *buf = (char *)syle_xalloc(tot + 1); size_t pos = 0;
+        if (is_abs) buf[pos++] = '/';
+        for (size_t k = 0; k < count; k++) {
+            if (k > 0) buf[pos++] = '/';
+            memcpy(buf + pos, raw + sp_arr[k], sl_arr[k]); pos += sl_arr[k];
+        }
+        buf[pos] = 0; free(sp_arr); free(sl_arr);
+        SyleVal out = syle_str(buf); free(buf); return out;
+    }
     if (strcmp(name, "collections::sum") == 0) {
         int64_t acc = 0;
         for (size_t i = 0; i < args[0].u.list->len; i++) acc += syle_as_int(args[0].u.list->items[i]);
@@ -1282,27 +1373,135 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
             }
             return out;
         }
+        if (strcmp(method, "get") == 0) {
+            int64_t idx = syle_as_int(args[0]);
+            if (idx >= 0 && (size_t)idx < recv.u.list->len) {
+                return syle_new_variant("Option", "Some", &recv.u.list->items[idx], 1);
+            }
+            return syle_new_variant("Option", "None", NULL, 0);
+        }
+        if (strcmp(method, "first") == 0) {
+            if (recv.u.list->len > 0) return syle_new_variant("Option", "Some", &recv.u.list->items[0], 1);
+            return syle_new_variant("Option", "None", NULL, 0);
+        }
+        if (strcmp(method, "last") == 0) {
+            if (recv.u.list->len > 0) return syle_new_variant("Option", "Some", &recv.u.list->items[recv.u.list->len - 1], 1);
+            return syle_new_variant("Option", "None", NULL, 0);
+        }
+        if (strcmp(method, "slice") == 0) {
+            int64_t s = syle_as_int(args[0]), e = syle_as_int(args[1]);
+            size_t len = recv.u.list->len;
+            size_t st = s < 0 ? 0 : ((size_t)s > len ? len : (size_t)s);
+            size_t en = e < (int64_t)st ? st : ((size_t)e > len ? len : (size_t)e);
+            SyleVal out = syle_new_list(en - st);
+            for (size_t i = st; i < en; i++) syle_list_push(out, recv.u.list->items[i]);
+            return out;
+        }
+        if (strcmp(method, "fold") == 0) {
+            SyleVal acc = args[0];
+            for (size_t i = 0; i < recv.u.list->len; i++) {
+                SyleVal fa[2] = { acc, recv.u.list->items[i] };
+                acc = syle_call_dynamic(args[1], fa, 2);
+            }
+            return acc;
+        }
+        if (strcmp(method, "any") == 0) {
+            for (size_t i = 0; i < recv.u.list->len; i++) {
+                if (syle_as_bool(syle_call_dynamic(args[0], &recv.u.list->items[i], 1))) return syle_bool(1);
+            }
+            return syle_bool(0);
+        }
+        if (strcmp(method, "all") == 0) {
+            for (size_t i = 0; i < recv.u.list->len; i++) {
+                if (!syle_as_bool(syle_call_dynamic(args[0], &recv.u.list->items[i], 1))) return syle_bool(0);
+            }
+            return syle_bool(1);
+        }
+        if (strcmp(method, "find") == 0) {
+            for (size_t i = 0; i < recv.u.list->len; i++) {
+                if (syle_as_bool(syle_call_dynamic(args[0], &recv.u.list->items[i], 1))) {
+                    return syle_new_variant("Option", "Some", &recv.u.list->items[i], 1);
+                }
+            }
+            return syle_new_variant("Option", "None", NULL, 0);
+        }
+        if (strcmp(method, "enumerate") == 0) {
+            SyleVal out = syle_new_list(recv.u.list->len);
+            for (size_t i = 0; i < recv.u.list->len; i++) {
+                SyleVal tup = syle_new_tuple(2);
+                tup.u.list->items[0] = syle_int((int64_t)i);
+                tup.u.list->items[1] = recv.u.list->items[i];
+                syle_list_push(out, tup);
+            }
+            return out;
+        }
+        if (strcmp(method, "zip") == 0) {
+            size_t n = recv.u.list->len < args[0].u.list->len ? recv.u.list->len : args[0].u.list->len;
+            SyleVal out = syle_new_list(n);
+            for (size_t i = 0; i < n; i++) {
+                SyleVal tup = syle_new_tuple(2);
+                tup.u.list->items[0] = recv.u.list->items[i];
+                tup.u.list->items[1] = args[0].u.list->items[i];
+                syle_list_push(out, tup);
+            }
+            return out;
+        }
     }
     if (recv.tag == SYLE_T_STR) {
         if (strcmp(method, "len") == 0) return syle_int((int64_t)strlen(recv.u.str));
         if (strcmp(method, "contains") == 0) return syle_bool(strstr(recv.u.str, syle_as_str(args[0])) != NULL);
+        if (strcmp(method, "split_once") == 0) {
+            SyleVal ba[2] = { recv, args[0] };
+            return syle_builtin("text::split_once", ba, 2);
+        }
     }
     if (recv.tag == SYLE_T_VARIANT) {
         if (strcmp(method, "is_ok") == 0) return syle_bool(strcmp(recv.u.var->variant, "Ok") == 0);
         if (strcmp(method, "is_err") == 0) return syle_bool(strcmp(recv.u.var->variant, "Err") == 0);
         if (strcmp(method, "is_some") == 0) return syle_bool(strcmp(recv.u.var->variant, "Some") == 0);
         if (strcmp(method, "is_none") == 0) return syle_bool(strcmp(recv.u.var->variant, "None") == 0);
-        if (strcmp(method, "unwrap") == 0) {
+        if (strcmp(method, "unwrap") == 0 || strcmp(method, "expect") == 0) {
             if (strcmp(recv.u.var->variant, "Ok") == 0 || strcmp(recv.u.var->variant, "Some") == 0) {
                 return recv.u.var->len ? recv.u.var->payload[0] : syle_unit();
             }
-            syle_fail("Called unwrap() on None or Err");
+            syle_fail(strcmp(method, "expect") == 0 ? syle_as_str(args[0]) : "Called unwrap() on None or Err");
         }
         if (strcmp(method, "unwrap_or") == 0) {
             if (strcmp(recv.u.var->variant, "Ok") == 0 || strcmp(recv.u.var->variant, "Some") == 0) {
                 return recv.u.var->len ? recv.u.var->payload[0] : syle_unit();
             }
             return args[0];
+        }
+        if (strcmp(method, "ok_or") == 0) {
+            if (strcmp(recv.u.var->variant, "Some") == 0) {
+                SyleVal p = recv.u.var->len ? recv.u.var->payload[0] : syle_unit();
+                return syle_new_variant("Result", "Ok", &p, 1);
+            }
+            return syle_new_variant("Result", "Err", &args[0], 1);
+        }
+        if (strcmp(method, "ok") == 0) {
+            if (strcmp(recv.u.var->variant, "Ok") == 0) {
+                SyleVal p = recv.u.var->len ? recv.u.var->payload[0] : syle_unit();
+                return syle_new_variant("Option", "Some", &p, 1);
+            }
+            return syle_new_variant("Option", "None", NULL, 0);
+        }
+        if (strcmp(method, "err") == 0) {
+            if (strcmp(recv.u.var->variant, "Err") == 0) {
+                SyleVal p = recv.u.var->len ? recv.u.var->payload[0] : syle_unit();
+                return syle_new_variant("Option", "Some", &p, 1);
+            }
+            return syle_new_variant("Option", "None", NULL, 0);
+        }
+        if (strcmp(method, "context") == 0) {
+            if (strcmp(recv.u.var->variant, "Ok") == 0) return recv;
+            const char *pfx = syle_as_str(args[0]);
+            const char *err = recv.u.var->len ? syle_as_str(syle_cast(recv.u.var->payload[0], SYLE_T_STR)) : "";
+            size_t nl = strlen(pfx) + strlen(err) + 3;
+            char *buf = (char *)syle_xalloc(nl);
+            snprintf(buf, nl, "%s: %s", pfx, err);
+            SyleVal s = syle_str(buf); free(buf);
+            return syle_new_variant("Result", "Err", &s, 1);
         }
     }
     syle_fail("Unsupported method in C99 backend");

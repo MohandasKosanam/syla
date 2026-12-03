@@ -142,6 +142,11 @@ pub enum StmtKind {
         value: Expr,
         style: SyntaxStyle,
     },
+    LetPattern {
+        pattern: Pattern,
+        ty: Option<TypeExpr>,
+        value: Expr,
+    },
     Assign {
         target: AssignTarget,
         op: Option<BinaryOp>,
@@ -188,6 +193,11 @@ pub enum StmtKind {
     },
     ForEach {
         var: String,
+        iterable: Expr,
+        body: Vec<Stmt>,
+    },
+    ForEachPattern {
+        pattern: Pattern,
         iterable: Expr,
         body: Vec<Stmt>,
     },
@@ -302,6 +312,7 @@ pub enum UnaryOp {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MatchArm {
     pub pattern: Pattern,
+    pub guard: Option<Expr>,
     pub body: Expr,
     pub span: Span,
 }
@@ -311,6 +322,12 @@ pub enum Pattern {
     Wildcard(Span),
     Literal(Literal, Span),
     Ident(String, Span),
+    Tuple(Vec<Pattern>, Span),
+    Record {
+        name: String,
+        fields: Vec<(String, Pattern)>,
+        span: Span,
+    },
     Variant {
         path: Vec<String>,
         bindings: Vec<Pattern>,

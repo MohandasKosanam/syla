@@ -1281,6 +1281,7 @@ fn syle_method(recv: &SyleVal, method: &str, args: Vec<SyleVal>) -> SyleVal {
             "pad_left" => syle_builtin("text::pad_left", vec![SyleVal::Str(s.clone()), args[0].clone(), args[1].clone()]),
             "pad_right" => syle_builtin("text::pad_right", vec![SyleVal::Str(s.clone()), args[0].clone(), args[1].clone()]),
             "index_of" => syle_builtin("text::index_of", vec![SyleVal::Str(s.clone()), args[0].clone()]),
+            "split_once" => syle_builtin("text::split_once", vec![SyleVal::Str(s.clone()), args[0].clone()]),
             _ => syle_fail(&format!("Unknown String method `{}`", method)),
         },
         SyleVal::List(l) => match method {
@@ -1319,6 +1320,72 @@ fn syle_method(recv: &SyleVal, method: &str, args: Vec<SyleVal>) -> SyleVal {
                 let items = l.lock().unwrap().clone();
                 let out: Vec<SyleVal> = items.into_iter().filter(|it| syle_call_dynamic(&args[0], vec![it.clone()]).as_bool()).collect();
                 SyleVal::List(Arc::new(Mutex::new(out)))
+            }
+            "get" => {
+                let idx = as_int(&args[0]);
+                let items = l.lock().unwrap();
+                if idx >= 0 && (idx as usize) < items.len() {
+                    make_some(items[idx as usize].clone())
+                } else {
+                    make_none()
+                }
+            }
+            "first" => l.lock().unwrap().first().cloned().map(make_some).unwrap_or_else(make_none),
+            "last" => l.lock().unwrap().last().cloned().map(make_some).unwrap_or_else(make_none),
+            "slice" => {
+                let s = as_int(&args[0]);
+                let e = as_int(&args[1]);
+                let items = l.lock().unwrap();
+                let len = items.len();
+                let start = (s.max(0) as usize).min(len);
+                let end = (e.max(0) as usize).min(len).max(start);
+                SyleVal::List(Arc::new(Mutex::new(items[start..end].to_vec())))
+            }
+            "fold" => {
+                let items = l.lock().unwrap().clone();
+                let mut acc = args[0].clone();
+                for it in items {
+                    acc = syle_call_dynamic(&args[1], vec![acc, it]);
+                }
+                acc
+            }
+            "any" => {
+                let items = l.lock().unwrap().clone();
+                SyleVal::Bool(items.into_iter().any(|it| syle_call_dynamic(&args[0], vec![it]).as_bool()))
+            }
+            "all" => {
+                let items = l.lock().unwrap().clone();
+                SyleVal::Bool(items.into_iter().all(|it| syle_call_dynamic(&args[0], vec![it]).as_bool()))
+            }
+            "find" => {
+                let items = l.lock().unwrap().clone();
+                items
+                    .into_iter()
+                    .find(|it| syle_call_dynamic(&args[0], vec![it.clone()]).as_bool())
+                    .map(make_some)
+                    .unwrap_or_else(make_none)
+            }
+            "enumerate" => {
+                let items = l.lock().unwrap();
+                let pairs: Vec<SyleVal> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| SyleVal::Tuple(vec![SyleVal::Int(i as i64), v.clone()]))
+                    .collect();
+                SyleVal::List(Arc::new(Mutex::new(pairs)))
+            }
+            "zip" => {
+                let SyleVal::List(other) = &args[0] else {
+                    syle_fail("`list.zip` expects a List");
+                };
+                let a = l.lock().unwrap().clone();
+                let b = other.lock().unwrap().clone();
+                let pairs: Vec<SyleVal> = a
+                    .into_iter()
+                    .zip(b)
+                    .map(|(x, y)| SyleVal::Tuple(vec![x, y]))
+                    .collect();
+                SyleVal::List(Arc::new(Mutex::new(pairs)))
             }
             _ => syle_fail(&format!("Unknown List method `{}`", method)),
         },
@@ -1412,6 +1479,47 @@ fn syle_method(recv: &SyleVal, method: &str, args: Vec<SyleVal>) -> SyleVal {
                     syle_call_dynamic(&args[0], vec![inner])
                 } else {
                     SyleVal::Variant(choice.clone(), variant.clone(), payload.clone())
+                }
+            }
+            "ok_or" => {
+                if variant == "Some" {
+                    make_ok(payload.first().cloned().unwrap_or(SyleVal::Unit))
+                } else {
+                    SyleVal::Variant("Result".into(), "Err".into(), vec![args[0].clone()])
+                }
+            }
+            "ok" => {
+                if variant == "Ok" {
+                    make_some(payload.first().cloned().unwrap_or(SyleVal::Unit))
+                } else {
+                    make_none()
+                }
+            }
+            "err" => {
+                if variant == "Err" {
+                    make_some(payload.first().cloned().unwrap_or(SyleVal::Unit))
+                } else {
+                    make_none()
+                }
+            }
+            "expect" => {
+                let msg = args[0].display();
+                if variant == "Some" || variant == "Ok" {
+                    payload.first().cloned().unwrap_or(SyleVal::Unit)
+                } else if variant == "None" {
+                    syle_fail(&msg)
+                } else {
+                    let inner = payload.first().map(|v| v.display()).unwrap_or_default();
+                    syle_fail(&format!("{}: {}", msg, inner))
+                }
+            }
+            "context" => {
+                if variant == "Ok" {
+                    SyleVal::Variant(choice.clone(), variant.clone(), payload.clone())
+                } else {
+                    let prefix = args[0].display();
+                    let inner = payload.first().map(|v| v.display()).unwrap_or_default();
+                    make_err(format!("{}: {}", prefix, inner))
                 }
             }
             _ => syle_fail(&format!("Unknown variant method `{}`", method)),
@@ -1550,6 +1658,17 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
             let sub = as_str(&args[1]);
             match s.find(&sub) {
                 Some(byte_idx) => make_some(SyleVal::Int(s[..byte_idx].chars().count() as i64)),
+                None => make_none(),
+            }
+        }
+        "text::split_once" => {
+            let s = as_str(&args[0]);
+            let sep = as_str(&args[1]);
+            match s.split_once(&sep) {
+                Some((l, r)) => make_some(SyleVal::Tuple(vec![
+                    SyleVal::Str(l.to_string()),
+                    SyleVal::Str(r.to_string()),
+                ])),
                 None => make_none(),
             }
         }
@@ -1701,8 +1820,61 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
             }
         }
 
+        // std::path
+        "path::join" => SyleVal::Str(syle_path_join(&as_str(&args[0]), &as_str(&args[1]))),
+        "path::basename" => SyleVal::Str(syle_path_basename(&as_str(&args[0]))),
+        "path::dirname" => SyleVal::Str(syle_path_dirname(&as_str(&args[0]))),
+        "path::extension" => match syle_path_extension(&as_str(&args[0])) {
+            Some(ext) => make_some(SyleVal::Str(ext)),
+            None => make_none(),
+        },
+        "path::normalize" => SyleVal::Str(syle_path_normalize(&as_str(&args[0]))),
+
         other => syle_fail(&format!("Unknown builtin function `{}`", other)),
     }
+}
+
+fn syle_path_normalize(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let is_abs = norm.starts_with('/');
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in norm.split('/') {
+        if seg.is_empty() || seg == "." { continue; }
+        if seg == ".." {
+            if let Some(&last) = stack.last() { if last != ".." { stack.pop(); continue; } }
+            if !is_abs { stack.push(".."); }
+        } else { stack.push(seg); }
+    }
+    if is_abs { format!("/{}", stack.join("/")) }
+    else if stack.is_empty() { ".".to_string() }
+    else { stack.join("/") }
+}
+
+fn syle_path_join(base: &str, part: &str) -> String {
+    let b = base.replace('\\', "/");
+    let p = part.replace('\\', "/");
+    if p.is_empty() { return b; }
+    if b.is_empty() || p.starts_with('/') || (p.len() >= 2 && p.as_bytes()[1] == b':') { return p; }
+    format!("{}/{}", b.trim_end_matches('/'), p)
+}
+
+fn syle_path_basename(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let trimmed = norm.trim_end_matches('/');
+    if trimmed.is_empty() { return String::new(); }
+    match trimmed.rfind('/') { Some(idx) => trimmed[idx + 1..].to_string(), None => trimmed.to_string() }
+}
+
+fn syle_path_dirname(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let trimmed = norm.trim_end_matches('/');
+    if trimmed.is_empty() { return if norm.starts_with('/') { "/".to_string() } else { String::new() }; }
+    match trimmed.rfind('/') { Some(0) => "/".to_string(), Some(idx) => trimmed[..idx].to_string(), None => String::new() }
+}
+
+fn syle_path_extension(raw: &str) -> Option<String> {
+    let base = syle_path_basename(raw);
+    match base.rfind('.') { Some(pos) if pos > 0 && pos + 1 < base.len() => Some(base[pos + 1..].to_string()), _ => None }
 }
 
 fn syle_find_python() -> Option<std::path::PathBuf> {

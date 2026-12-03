@@ -529,6 +529,7 @@ impl Vm {
                 "pad_left" => call_builtin("text::pad_left", vec![Value::String(s), args[0].clone(), args[1].clone()], &self.policy),
                 "pad_right" => call_builtin("text::pad_right", vec![Value::String(s), args[0].clone(), args[1].clone()], &self.policy),
                 "index_of" => call_builtin("text::index_of", vec![Value::String(s), args[0].clone()], &self.policy),
+                "split_once" => call_builtin("text::split_once", vec![Value::String(s), args[0].clone()], &self.policy),
                 _ => Err(format!("Unknown String method `{}`", method)),
             },
             Value::List(l) => match method {
@@ -589,6 +590,113 @@ impl Vm {
                         }
                     }
                     Ok(Value::List(Arc::new(Mutex::new(out))))
+                }
+                "get" => {
+                    let Value::Int(idx) = args[0].deref_inner() else {
+                        return Err("`list.get` expects an Integer index".into());
+                    };
+                    let items = l.lock().unwrap();
+                    if idx >= 0 && (idx as usize) < items.len() {
+                        Ok(make_some(items[idx as usize].clone()))
+                    } else {
+                        Ok(make_none())
+                    }
+                }
+                "first" => {
+                    let items = l.lock().unwrap();
+                    Ok(items.first().cloned().map(make_some).unwrap_or_else(make_none))
+                }
+                "last" => {
+                    let items = l.lock().unwrap();
+                    Ok(items.last().cloned().map(make_some).unwrap_or_else(make_none))
+                }
+                "slice" => {
+                    let (Value::Int(s), Value::Int(e)) = (args[0].deref_inner(), args[1].deref_inner()) else {
+                        return Err("`list.slice` expects Integer start and end".into());
+                    };
+                    let items = l.lock().unwrap();
+                    let len = items.len();
+                    let start = (s.max(0) as usize).min(len);
+                    let end = (e.max(0) as usize).min(len).max(start);
+                    Ok(Value::List(Arc::new(Mutex::new(items[start..end].to_vec()))))
+                }
+                "fold" => {
+                    let items = l.lock().unwrap().clone();
+                    let mut acc = args[0].clone();
+                    let Value::Closure { fn_name, captures } = args[1].deref_inner() else {
+                        return Err("`list.fold` requires a function argument".into());
+                    };
+                    for item in items {
+                        let mut call_args = captures.clone();
+                        call_args.push(acc);
+                        call_args.push(item);
+                        acc = self.dispatch_call(&fn_name, call_args, depth)?;
+                    }
+                    Ok(acc)
+                }
+                "any" => {
+                    let items = l.lock().unwrap().clone();
+                    let Value::Closure { fn_name, captures } = args[0].deref_inner() else {
+                        return Err("`list.any` requires a predicate".into());
+                    };
+                    for item in items {
+                        let mut call_args = captures.clone();
+                        call_args.push(item);
+                        if matches!(self.dispatch_call(&fn_name, call_args, depth)?, Value::Bool(true)) {
+                            return Ok(Value::Bool(true));
+                        }
+                    }
+                    Ok(Value::Bool(false))
+                }
+                "all" => {
+                    let items = l.lock().unwrap().clone();
+                    let Value::Closure { fn_name, captures } = args[0].deref_inner() else {
+                        return Err("`list.all` requires a predicate".into());
+                    };
+                    for item in items {
+                        let mut call_args = captures.clone();
+                        call_args.push(item);
+                        if !matches!(self.dispatch_call(&fn_name, call_args, depth)?, Value::Bool(true)) {
+                            return Ok(Value::Bool(false));
+                        }
+                    }
+                    Ok(Value::Bool(true))
+                }
+                "find" => {
+                    let items = l.lock().unwrap().clone();
+                    let Value::Closure { fn_name, captures } = args[0].deref_inner() else {
+                        return Err("`list.find` requires a predicate".into());
+                    };
+                    for item in items {
+                        let mut call_args = captures.clone();
+                        call_args.push(item.clone());
+                        if matches!(self.dispatch_call(&fn_name, call_args, depth)?, Value::Bool(true)) {
+                            return Ok(make_some(item));
+                        }
+                    }
+                    Ok(make_none())
+                }
+                "enumerate" => {
+                    let items = l.lock().unwrap();
+                    let pairs: Vec<Value> = items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| Value::Tuple(vec![Value::Int(i as i64), v.clone()]))
+                        .collect();
+                    Ok(Value::List(Arc::new(Mutex::new(pairs))))
+                }
+                "zip" => {
+                    let Value::List(other) = args[0].deref_inner() else {
+                        return Err("`list.zip` expects a List".into());
+                    };
+                    let a = l.lock().unwrap().clone();
+                    let b = other.lock().unwrap().clone();
+                    let pairs: Vec<Value> = a
+                        .into_iter()
+                        .zip(b)
+                        .map(|(x, y)| Value::Tuple(vec![x, y]))
+                        .collect();
+                    Ok(Value::List(Arc::new(Mutex::new(pairs))))
                 }
                 _ => Err(format!("Unknown List method `{}`", method)),
             },
@@ -731,6 +839,59 @@ impl Vm {
                             choice,
                             variant,
                             payload,
+                        })
+                    }
+                }
+                "ok_or" => {
+                    if variant == "Some" {
+                        Ok(make_ok(payload.first().cloned().unwrap_or(Value::Unit)))
+                    } else {
+                        Ok(Value::Variant {
+                            choice: "Result".into(),
+                            variant: "Err".into(),
+                            payload: vec![args[0].clone()],
+                        })
+                    }
+                }
+                "ok" => {
+                    if variant == "Ok" {
+                        Ok(make_some(payload.first().cloned().unwrap_or(Value::Unit)))
+                    } else {
+                        Ok(make_none())
+                    }
+                }
+                "err" => {
+                    if variant == "Err" {
+                        Ok(make_some(payload.first().cloned().unwrap_or(Value::Unit)))
+                    } else {
+                        Ok(make_none())
+                    }
+                }
+                "expect" => {
+                    let msg = args[0].display_str();
+                    if variant == "Some" || variant == "Ok" {
+                        Ok(payload.first().cloned().unwrap_or(Value::Unit))
+                    } else if variant == "None" {
+                        Err(msg)
+                    } else {
+                        let inner = payload.first().map(|v| v.display_str()).unwrap_or_default();
+                        Err(format!("{}: {}", msg, inner))
+                    }
+                }
+                "context" => {
+                    if variant == "Ok" {
+                        Ok(Value::Variant {
+                            choice,
+                            variant,
+                            payload,
+                        })
+                    } else {
+                        let prefix = args[0].display_str();
+                        let inner = payload.first().map(|v| v.display_str()).unwrap_or_default();
+                        Ok(Value::Variant {
+                            choice: "Result".into(),
+                            variant: "Err".into(),
+                            payload: vec![Value::String(format!("{}: {}", prefix, inner))],
                         })
                     }
                 }
