@@ -5,7 +5,7 @@
 - **Base checkpoint:** `84d1234` (SYLA-003 close), working tree clean at start
 - **Current phase:** Complete for this increment; report written
   (`SYLA-004-ENGINEERING-REPORT.md`); final gate green.
-- **Last verified checkpoint:** recorded in `Checkpoints` below after the commit.
+- **Last verified checkpoint:** `9a0da25` (213 tests, Clippy clean, release built).
 
 ## Verified baseline (reproduced at mission start)
 
@@ -104,4 +104,4 @@ logs are copied into `docs/reviews/logs/`.
 | Commit | Contents |
 | --- | --- |
 | `84d1234` | SYLA-003 close (base) |
-| (`git log -1`) | SYLA-004 loop ownership, WASM profile, execution model, apps 13–16, report (213 tests) |
+| `9a0da25` | SYLA-004 loop ownership, WASM profile, execution model, apps 13–16, report (213 tests) |
