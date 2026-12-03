@@ -403,6 +403,40 @@ impl DiagnosticBag {
     }
 }
 
+/// Returns `true` if a relative module path attempts parent-directory escape (`..`),
+/// prefix/root components, or embedded NUL bytes.
+pub fn rel_path_has_escape(rel: &std::path::Path) -> bool {
+    if rel.to_string_lossy().contains('\0') {
+        return true;
+    }
+    rel.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir
+                | std::path::Component::Prefix(_)
+                | std::path::Component::RootDir
+        )
+    })
+}
+
+/// Canonicalizes `candidate` and verifies that it resides inside at least one
+/// canonicalized directory root in `allowed_roots`. Fails closed (`false`) if
+/// `candidate` does not exist or cannot be canonicalized.
+pub fn module_path_is_confined(
+    candidate: &std::path::Path,
+    allowed_roots: &[&std::path::Path],
+) -> bool {
+    if candidate.to_string_lossy().contains('\0') {
+        return false;
+    }
+    let Ok(canon) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    allowed_roots
+        .iter()
+        .any(|root| std::fs::canonicalize(root).is_ok_and(|cr| canon.starts_with(&cr)))
+}
+
 pub fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {

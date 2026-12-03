@@ -1,6 +1,6 @@
 //! Unified Syle compilation pipeline, local module resolution, and source formatter.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use crate::manifest::SyleManifest;
 use crate::pkg;
@@ -123,10 +123,23 @@ fn compile_with_base(
             }
         }
 
+    let root_mod_name = program.module_name.clone().unwrap_or_else(|| {
+        Path::new(name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main")
+            .to_string()
+    });
+    program.file_modules.insert(fid.0, root_mod_name.clone());
+
     if let Some(dir) = base_dir {
-        let mut visited = HashSet::new();
-        if let Ok(abs) = std::fs::canonicalize(Path::new(name)) {
-            visited.insert(abs);
+        let mut load_state = ModuleLoadState::default();
+        if let Ok(abs) = std::fs::canonicalize(Path::new(name))
+            .or_else(|_| std::fs::canonicalize(dir.join(name)))
+        {
+            load_state.loaded.insert(abs.clone(), (fid.0, root_mod_name));
+            load_state.active_stack.push(abs);
         }
         let mut search_paths = Vec::new();
         if let Some(m) = manifest {
@@ -145,7 +158,7 @@ fn compile_with_base(
             &mut mod_ctx,
             &mut sm,
             &mut bag,
-            &mut visited,
+            &mut load_state,
         );
     }
 
@@ -443,21 +456,80 @@ struct ModuleSearchCtx<'a> {
     dep_entries: &'a BTreeMap<String, PathBuf>,
 }
 
+#[derive(Default)]
+struct ModuleLoadState {
+    loaded: HashMap<PathBuf, (u32, String)>,
+    active_stack: Vec<PathBuf>,
+}
+
+fn push_import_edges(
+    imports: &mut Vec<ModuleImportEdge>,
+    importer_file_id: u32,
+    path: &[String],
+    alias: &Option<String>,
+    target_file_id: u32,
+    target_module_name: &str,
+) {
+    let default_qual = path
+        .last()
+        .map(|s| s.trim_end_matches(".syl").to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| target_module_name.to_string());
+    let primary_qual = alias.clone().unwrap_or_else(|| default_qual.clone());
+    imports.push(ModuleImportEdge {
+        importer_file_id,
+        qualifier: primary_qual.clone(),
+        target_file_id,
+        target_module_name: target_module_name.to_string(),
+    });
+    if alias.is_none() && target_module_name != primary_qual {
+        imports.push(ModuleImportEdge {
+            importer_file_id,
+            qualifier: target_module_name.to_string(),
+            target_file_id,
+            target_module_name: target_module_name.to_string(),
+        });
+    }
+}
+
+fn format_cycle_chain(stack: &[PathBuf], repeating: &Path) -> String {
+    let start_idx = stack.iter().position(|p| p == repeating).unwrap_or(0);
+    let mut parts: Vec<String> = stack[start_idx..]
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("module")
+                .to_string()
+        })
+        .collect();
+    parts.push(
+        repeating
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("module")
+            .to_string(),
+    );
+    parts.join(" -> ")
+}
+
 fn resolve_local_modules(
     program: &mut Program,
     base_dir: &Path,
     ctx: &mut ModuleSearchCtx<'_>,
     sm: &mut SourceMap,
     bag: &mut DiagnosticBag,
-    visited: &mut HashSet<PathBuf>,
+    state: &mut ModuleLoadState,
 ) {
     let search_paths = ctx.search_paths;
     let dep_roots = ctx.dep_roots;
     let dep_entries = ctx.dep_entries;
     let mut merged = Vec::new();
+    let mut imported_file_modules = BTreeMap::new();
+    let mut imported_edges = Vec::new();
     let existing = std::mem::take(&mut program.statements);
     for stmt in existing {
-        if let StmtKind::UseModule { ref path, .. } = stmt.kind
+        if let StmtKind::UseModule { ref path, ref alias } = stmt.kind
             && !path.is_empty() && path[0] != "std" && !is_builtin_std_module(&path[0]) {
                 let rel_path = if path.len() == 1 && path[0].ends_with(".syl") {
                     PathBuf::from(&path[0])
@@ -470,7 +542,7 @@ fn resolve_local_modules(
                     p
                 };
 
-                if rel_path_has_escape(&rel_path) {
+                if syle_diagnostics::rel_path_has_escape(&rel_path) {
                     bag.push(
                         Diagnostic::error(
                             "E0122",
@@ -539,8 +611,28 @@ fn resolve_local_modules(
                         merged.push(stmt);
                         continue;
                     }
-                    if let Ok(canon) = std::fs::canonicalize(&candidate)
-                        && visited.insert(canon.clone()) {
+                    if let Ok(canon) = std::fs::canonicalize(&candidate) {
+                        if state.active_stack.contains(&canon) {
+                            let chain = format_cycle_chain(&state.active_stack, &canon);
+                            bag.push(
+                                Diagnostic::error(
+                                    "E0123",
+                                    "Circular module dependency",
+                                    format!("Circular module import detected: {}.", chain),
+                                    stmt.span,
+                                )
+                                .with_help("Break the module cycle by extracting shared types or functions into a third module."),
+                            );
+                        } else if let Some(&(target_fid, ref target_mod_name)) = state.loaded.get(&canon) {
+                            push_import_edges(
+                                &mut imported_edges,
+                                stmt.span.file_id.0,
+                                path,
+                                alias,
+                                target_fid,
+                                target_mod_name,
+                            );
+                        } else {
                             match std::fs::read_to_string(&canon) {
                                 Ok(mod_src) => {
                                     let fid = sm.add_file(canon.display().to_string(), &mod_src);
@@ -548,6 +640,16 @@ fn resolve_local_modules(
                                     bag.extend(ldiags);
                                     let mut parsed = parse(&toks);
                                     bag.extend(parsed.diagnostics);
+                                    let mod_name = parsed.program.module_name.clone().unwrap_or_else(|| {
+                                        canon
+                                            .file_stem()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("module")
+                                            .to_string()
+                                    });
+                                    imported_file_modules.insert(fid.0, mod_name.clone());
+                                    state.loaded.insert(canon.clone(), (fid.0, mod_name.clone()));
+                                    state.active_stack.push(canon.clone());
                                     let sub_dir = canon.parent().unwrap_or(base_dir);
                                     resolve_local_modules(
                                         &mut parsed.program,
@@ -555,7 +657,18 @@ fn resolve_local_modules(
                                         ctx,
                                         sm,
                                         bag,
-                                        visited,
+                                        state,
+                                    );
+                                    state.active_stack.pop();
+                                    imported_file_modules.extend(parsed.program.file_modules);
+                                    imported_edges.extend(parsed.program.module_imports);
+                                    push_import_edges(
+                                        &mut imported_edges,
+                                        stmt.span.file_id.0,
+                                        path,
+                                        alias,
+                                        fid.0,
+                                        &mod_name,
                                     );
                                     merged.extend(parsed.program.statements);
                                 }
@@ -569,6 +682,7 @@ fn resolve_local_modules(
                                 }
                             }
                         }
+                    }
                     merged.push(stmt);
                     continue;
                 } else {
@@ -586,17 +700,8 @@ fn resolve_local_modules(
         merged.push(stmt);
     }
     program.statements = merged;
-}
-
-fn rel_path_has_escape(rel: &Path) -> bool {
-    rel.components().any(|c| {
-        matches!(
-            c,
-            std::path::Component::ParentDir
-                | std::path::Component::RootDir
-                | std::path::Component::Prefix(_)
-        )
-    })
+    program.file_modules.extend(imported_file_modules);
+    program.module_imports.extend(imported_edges);
 }
 
 /// True when `candidate` (an existing module file) canonicalizes to a path inside the
@@ -610,16 +715,10 @@ fn module_path_is_permitted(
     search_paths: &[PathBuf],
     dep_roots: &BTreeMap<String, PathBuf>,
 ) -> bool {
-    let Ok(target) = std::fs::canonicalize(candidate) else {
-        return false;
-    };
     let mut roots: Vec<&Path> = vec![base_dir];
     roots.extend(search_paths.iter().map(PathBuf::as_path));
     roots.extend(dep_roots.values().map(PathBuf::as_path));
-    roots
-        .into_iter()
-        .filter_map(|root| std::fs::canonicalize(root).ok())
-        .any(|root| target.starts_with(&root))
+    syle_diagnostics::module_path_is_confined(candidate, &roots)
 }
 
 fn is_builtin_std_module(name: &str) -> bool {
@@ -639,6 +738,24 @@ pub fn format_program(program: &Program, style: FormatStyle) -> String {
 }
 
 fn format_stmt(stmt: &Stmt, indent: usize, style: FormatStyle, out: &mut String) {
+    let vis_prefix = match stmt.visibility {
+        Visibility::Default => "",
+        Visibility::Public => "public ",
+        Visibility::Private => "private ",
+    };
+    if !vis_prefix.is_empty() {
+        let pad = "    ".repeat(indent);
+        let mut inner = String::new();
+        format_stmt_unprefixed(stmt, indent, style, &mut inner);
+        out.push_str(&pad);
+        out.push_str(vis_prefix);
+        out.push_str(inner.strip_prefix(&pad).unwrap_or(&inner));
+    } else {
+        format_stmt_unprefixed(stmt, indent, style, out);
+    }
+}
+
+fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, style: FormatStyle, out: &mut String) {
     let pad = "    ".repeat(indent);
     match &stmt.kind {
         StmtKind::EditionDecl(y) => out.push_str(&format!("{}Edition {}.\n", pad, y)),

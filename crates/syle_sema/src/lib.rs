@@ -38,6 +38,21 @@ pub struct TraitDef {
     pub span: Span,
 }
 
+#[derive(Debug, Clone)]
+struct ModuleSymMeta {
+    visibility: Visibility,
+    canonical_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModuleLookup {
+    Found(String),
+    PrivateError,
+    AmbiguousError,
+    MissingInModule(String),
+    NotModuleSymbol,
+}
+
 /// Output of semantic analysis for a single Syle program.
 #[derive(Debug, Clone)]
 pub struct CheckedProgram {
@@ -55,6 +70,10 @@ pub struct CheckedProgram {
     pub expr_types: HashMap<(usize, usize), Type>,
     /// Marks conventional `x = val` statements that resolved to mutating an existing variable.
     pub reassignments: HashSet<(usize, usize)>,
+    /// Maps top-level declaration span `(file_id, start, end)` -> canonical IR symbol name.
+    pub decl_canonical_names: HashMap<(u32, usize, usize), String>,
+    /// Maps qualified/resolved reference span `(file_id, start, end)` -> canonical IR symbol name.
+    pub resolved_symbols: HashMap<(u32, usize, usize), String>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -64,12 +83,7 @@ static BUILTIN_FN_TABLE: OnceLock<HashMap<String, FnSig>> = OnceLock::new();
 /// authoritative `syle_sema` registry (shared across sema, LSP, and CLI tools).
 pub fn lookup_builtin_function(name: &str) -> Option<&'static FnSig> {
     let table = BUILTIN_FN_TABLE.get_or_init(|| {
-        SemanticAnalyzer::new(Program {
-            edition: None,
-            module_name: None,
-            statements: Vec::new(),
-        })
-        .functions
+        SemanticAnalyzer::new(Program::default()).functions
     });
     table.get(name)
 }
@@ -90,6 +104,8 @@ pub fn analyze(program: &Program) -> CheckedProgram {
         methods: analyzer.methods,
         expr_types: analyzer.expr_types,
         reassignments: analyzer.reassignments,
+        decl_canonical_names: analyzer.decl_canonical_names,
+        resolved_symbols: analyzer.resolved_symbols,
         diagnostics: analyzer.diagnostics,
     }
 }
@@ -113,10 +129,15 @@ struct SemanticAnalyzer {
     methods: HashMap<(String, String), FnSig>,
     expr_types: HashMap<(usize, usize), Type>,
     reassignments: HashSet<(usize, usize)>,
+    module_defs: HashMap<(u32, String), ModuleSymMeta>,
+    all_defs_by_name: HashMap<String, Vec<u32>>,
+    decl_canonical_names: HashMap<(u32, usize, usize), String>,
+    resolved_symbols: HashMap<(u32, usize, usize), String>,
     diagnostics: Vec<Diagnostic>,
     current_return_type: Option<Type>,
     current_generic_bounds: HashMap<String, Vec<String>>,
     current_self_type: Option<Type>,
+    current_file_id: u32,
     loop_depth: usize,
     lambda_counter: usize,
 }
@@ -142,10 +163,15 @@ impl SemanticAnalyzer {
             methods: HashMap::new(),
             expr_types: HashMap::new(),
             reassignments: HashSet::new(),
+            module_defs: HashMap::new(),
+            all_defs_by_name: HashMap::new(),
+            decl_canonical_names: HashMap::new(),
+            resolved_symbols: HashMap::new(),
             diagnostics: Vec::new(),
             current_return_type: None,
             current_generic_bounds: HashMap::new(),
             current_self_type: None,
+            current_file_id: 0,
             loop_depth: 0,
             lambda_counter: 0,
         };
@@ -155,6 +181,246 @@ impl SemanticAnalyzer {
 
     fn span_key(span: Span) -> (usize, usize) {
         (span.start, span.end)
+    }
+
+    fn span_key3(span: Span) -> (u32, usize, usize) {
+        (span.file_id.0, span.start, span.end)
+    }
+
+    fn module_display_name(&self, fid: u32) -> String {
+        self.program
+            .file_modules
+            .get(&fid)
+            .cloned()
+            .unwrap_or_else(|| format!("module#{}", fid))
+    }
+
+    fn collect_decl_names(stmt: &Stmt, out: &mut Vec<String>) {
+        match &stmt.kind {
+            StmtKind::RecordDecl { name, .. }
+            | StmtKind::ChoiceDecl { name, .. }
+            | StmtKind::TraitDecl { name, .. }
+            | StmtKind::ConstDecl { name, .. }
+            | StmtKind::VarDecl { name, .. }
+            | StmtKind::ExternFn { name, .. } => out.push(name.clone()),
+            StmtKind::FnDecl(f) => out.push(f.name.clone()),
+            StmtKind::LetPattern { pattern, .. } => Self::collect_pattern_names(pattern, out),
+            _ => {}
+        }
+    }
+
+    fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
+        match pat {
+            Pattern::Ident(n, _) => out.push(n.clone()),
+            Pattern::Tuple(elems, _) => {
+                for p in elems {
+                    Self::collect_pattern_names(p, out);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                for (_, p) in fields {
+                    Self::collect_pattern_names(p, out);
+                }
+            }
+            Pattern::Variant { bindings, .. } => {
+                for p in bindings {
+                    Self::collect_pattern_names(p, out);
+                }
+            }
+            Pattern::Wildcard(_) | Pattern::Literal(_, _) => {}
+        }
+    }
+
+    fn decl_name_for(&self, span: Span, raw: &str) -> String {
+        self.module_defs
+            .get(&(span.file_id.0, raw.to_string()))
+            .map(|m| m.canonical_name.clone())
+            .unwrap_or_else(|| raw.to_string())
+    }
+
+    fn is_imported_module_qualifier(&self, qual: &str) -> bool {
+        self.program
+            .module_imports
+            .iter()
+            .any(|e| e.importer_file_id == self.current_file_id && e.qualifier == qual)
+    }
+
+    fn resolve_module_symbol(
+        &mut self,
+        qualifier: Option<&str>,
+        sym: &str,
+        span: Span,
+    ) -> ModuleLookup {
+        if let Some(qual) = qualifier {
+            let matching_edges: Vec<(u32, String)> = self
+                .program
+                .module_imports
+                .iter()
+                .filter(|e| e.importer_file_id == self.current_file_id && e.qualifier == qual)
+                .map(|e| (e.target_file_id, e.target_module_name.clone()))
+                .collect();
+            if matching_edges.is_empty() {
+                if self.program.file_modules.get(&self.current_file_id).map(|s| s.as_str()) == Some(qual)
+                    && let Some(meta) = self.module_defs.get(&(self.current_file_id, sym.to_string()))
+                {
+                    let canon = meta.canonical_name.clone();
+                    self.resolved_symbols.insert(Self::span_key3(span), canon.clone());
+                    return ModuleLookup::Found(canon);
+                }
+                return ModuleLookup::NotModuleSymbol;
+            }
+            for (target_fid, target_name) in &matching_edges {
+                if let Some(meta) = self.module_defs.get(&(*target_fid, sym.to_string())).cloned() {
+                    if meta.visibility == Visibility::Private && *target_fid != self.current_file_id {
+                        self.error(
+                            "E0225",
+                            "Private module item is inaccessible",
+                            format!(
+                                "Item `{}` in module `{}` is marked `private` and cannot be accessed outside its defining module.",
+                                sym, target_name
+                            ),
+                            span,
+                            Some(&format!("Mark `{}` as `public` in module `{}` to export it.", sym, target_name)),
+                        );
+                        return ModuleLookup::PrivateError;
+                    }
+                    self.resolved_symbols
+                        .insert(Self::span_key3(span), meta.canonical_name.clone());
+                    return ModuleLookup::Found(meta.canonical_name);
+                }
+            }
+            return ModuleLookup::MissingInModule(
+                matching_edges
+                    .first()
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_else(|| qual.to_string()),
+            );
+        }
+
+        // Unqualified lookup: 1. current file's own declarations
+        if let Some(meta) = self.module_defs.get(&(self.current_file_id, sym.to_string())).cloned() {
+            if meta.canonical_name != sym {
+                self.resolved_symbols
+                    .insert(Self::span_key3(span), meta.canonical_name.clone());
+            }
+            return ModuleLookup::Found(meta.canonical_name);
+        }
+
+        // 2. Direct imports from current file (deduplicated by target_file_id for diamonds)
+        let mut seen_targets = HashSet::new();
+        let mut direct_matches: Vec<(u32, ModuleSymMeta, String)> = Vec::new();
+        for edge in &self.program.module_imports {
+            if edge.importer_file_id != self.current_file_id {
+                continue;
+            }
+            if !seen_targets.insert(edge.target_file_id) {
+                continue;
+            }
+            if let Some(meta) = self.module_defs.get(&(edge.target_file_id, sym.to_string())) {
+                direct_matches.push((
+                    edge.target_file_id,
+                    meta.clone(),
+                    edge.qualifier.clone(),
+                ));
+            }
+        }
+        if direct_matches.len() == 1 {
+            let (target_fid, meta, _) = &direct_matches[0];
+            if meta.visibility == Visibility::Private && *target_fid != self.current_file_id {
+                let mname = self.module_display_name(*target_fid);
+                self.error(
+                    "E0225",
+                    "Private module item is inaccessible",
+                    format!(
+                        "Item `{}` in module `{}` is marked `private` and cannot be accessed outside its defining module.",
+                        sym, mname
+                    ),
+                    span,
+                    Some(&format!("Mark `{}` as `public` in module `{}` to export it.", sym, mname)),
+                );
+                return ModuleLookup::PrivateError;
+            }
+            if meta.canonical_name != sym {
+                self.resolved_symbols
+                    .insert(Self::span_key3(span), meta.canonical_name.clone());
+            }
+            return ModuleLookup::Found(meta.canonical_name.clone());
+        } else if direct_matches.len() > 1 {
+            let pub_matches: Vec<_> = direct_matches
+                .iter()
+                .filter(|(_, m, _)| m.visibility != Visibility::Private)
+                .collect();
+            if pub_matches.is_empty() {
+                let (target_fid, _, _) = &direct_matches[0];
+                let mname = self.module_display_name(*target_fid);
+                self.error(
+                    "E0225",
+                    "Private module item is inaccessible",
+                    format!(
+                        "Item `{}` in module `{}` is marked `private` and cannot be accessed outside its defining module.",
+                        sym, mname
+                    ),
+                    span,
+                    None,
+                );
+                return ModuleLookup::PrivateError;
+            }
+            let choices: Vec<String> = pub_matches
+                .iter()
+                .map(|(_, _, q)| format!("`{}::{}`", q, sym))
+                .collect();
+            self.error(
+                "E0201",
+                "Ambiguous imported symbol",
+                format!(
+                    "Symbol `{}` is exported by multiple imported modules ({}).",
+                    sym,
+                    choices.join(", ")
+                ),
+                span,
+                Some("Qualify the reference with its module or alias name."),
+            );
+            return ModuleLookup::AmbiguousError;
+        }
+
+        // 3. Program-wide fallback (blocks private items in other files; preserves backward compat for non-private transitive defs)
+        if let Some(fids) = self.all_defs_by_name.get(sym).cloned()
+            && fids.len() == 1
+        {
+            let fid = fids[0];
+            if let Some(meta) = self.module_defs.get(&(fid, sym.to_string())).cloned() {
+                if meta.visibility == Visibility::Private && fid != self.current_file_id {
+                    let mname = self.module_display_name(fid);
+                    self.error(
+                        "E0225",
+                        "Private module item is inaccessible",
+                        format!(
+                            "Item `{}` in module `{}` is marked `private` and cannot be accessed outside its defining module.",
+                            sym, mname
+                        ),
+                        span,
+                        Some(&format!("Mark `{}` as `public` in module `{}` to export it.", sym, mname)),
+                    );
+                    return ModuleLookup::PrivateError;
+                }
+                if meta.canonical_name != sym {
+                    self.resolved_symbols
+                        .insert(Self::span_key3(span), meta.canonical_name.clone());
+                }
+                return ModuleLookup::Found(meta.canonical_name);
+            }
+        }
+
+        ModuleLookup::NotModuleSymbol
+    }
+
+    fn lookup_local_var(&self, name: &str) -> Option<&VarInfo> {
+        for scope in self.scopes.iter().skip(1).rev() {
+            if let Some(info) = scope.get(name) {
+                return Some(info);
+            }
+        }
+        None
     }
 
     fn record_expr_type(&mut self, span: Span, ty: &Type) {
@@ -176,15 +442,6 @@ impl SemanticAnalyzer {
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
-    }
-
-    fn lookup_var(&self, name: &str) -> Option<&VarInfo> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(info) = scope.get(name) {
-                return Some(info);
-            }
-        }
-        None
     }
 
     fn define_var(&mut self, name: String, info: VarInfo) {
@@ -374,10 +631,60 @@ impl SemanticAnalyzer {
         self.define_var("Option::None".into(), VarInfo { ty: Type::Option(Box::new(Type::Any)), mutable: false, is_const: true, decl_span: Span::dummy() });
     }
 
+    fn resolve_target_name_in_scope(&mut self, raw: &str, span: Span) -> String {
+        let lookup = if let Some((q, sym)) = raw.split_once("::") {
+            self.resolve_module_symbol(Some(q), sym, span)
+        } else {
+            self.resolve_module_symbol(None, raw, span)
+        };
+        match lookup {
+            ModuleLookup::Found(canon) => canon,
+            _ => raw.to_string(),
+        }
+    }
+
     fn run(&mut self) {
-        // First pass: collect capabilities, record/choice declarations, externs, and function headers
+        // Pre-pass: index module-level declarations, compute canonical IR names, and record visibility metadata.
         let stmts = self.program.statements.clone();
+        let mut name_files: HashMap<String, HashSet<u32>> = HashMap::new();
         for stmt in &stmts {
+            let mut names = Vec::new();
+            Self::collect_decl_names(stmt, &mut names);
+            for n in names {
+                name_files.entry(n).or_default().insert(stmt.span.file_id.0);
+            }
+        }
+        for stmt in &stmts {
+            let fid = stmt.span.file_id.0;
+            let mut names = Vec::new();
+            Self::collect_decl_names(stmt, &mut names);
+            for raw in names {
+                let collides = name_files.get(&raw).is_some_and(|fids| fids.len() > 1);
+                let canonical = if fid == 0 || !collides {
+                    raw.clone()
+                } else {
+                    format!("__m{}__{}", fid, raw)
+                };
+                self.module_defs.insert(
+                    (fid, raw.clone()),
+                    ModuleSymMeta {
+                        visibility: stmt.visibility,
+                        canonical_name: canonical.clone(),
+                    },
+                );
+                let fids = self.all_defs_by_name.entry(raw).or_default();
+                if !fids.contains(&fid) {
+                    fids.push(fid);
+                }
+                self.decl_canonical_names
+                    .entry(Self::span_key3(stmt.span))
+                    .or_insert(canonical);
+            }
+        }
+
+        // First pass: collect capabilities, record/choice declarations, externs, and function headers
+        for stmt in &stmts {
+            self.current_file_id = stmt.span.file_id.0;
             match &stmt.kind {
                 StmtKind::RequireCapability { capabilities } => {
                     for cap_name in capabilities {
@@ -410,29 +717,30 @@ impl SemanticAnalyzer {
                         );
                         continue;
                     }
-                    if self.records.contains_key(name)
-                        || self.choices.contains_key(name)
-                        || self.traits.contains_key(name)
+                    let canon = self.decl_name_for(stmt.span, name);
+                    if self.records.contains_key(&canon)
+                        || self.choices.contains_key(&canon)
+                        || self.traits.contains_key(&canon)
                     {
                         self.error(
                             "E0226",
                             "Duplicate type or trait declaration",
-                            format!("Type or trait `{}` is already declared in this program.", name),
+                            format!("Type or trait `{}` is already declared in this module.", name),
                             stmt.span,
                             None,
                         );
                         continue;
                     }
-                    self.record_bounds.insert(name.clone(), generic_bounds.clone());
+                    self.record_bounds.insert(canon.clone(), generic_bounds.clone());
                     let mut resolved_fields = Vec::new();
                     for f in fields {
                         let fty = self.resolve_type_expr(&f.ty, type_params);
                         resolved_fields.push((f.name.clone(), fty));
                     }
                     self.records.insert(
-                        name.clone(),
+                        canon.clone(),
                         RecordDef {
-                            name: name.clone(),
+                            name: canon,
                             type_params: type_params.clone(),
                             fields: resolved_fields,
                         },
@@ -454,20 +762,21 @@ impl SemanticAnalyzer {
                         );
                         continue;
                     }
-                    if self.records.contains_key(name)
-                        || self.choices.contains_key(name)
-                        || self.traits.contains_key(name)
+                    let canon = self.decl_name_for(stmt.span, name);
+                    if self.records.contains_key(&canon)
+                        || self.choices.contains_key(&canon)
+                        || self.traits.contains_key(&canon)
                     {
                         self.error(
                             "E0226",
                             "Duplicate type or trait declaration",
-                            format!("Type or trait `{}` is already declared in this program.", name),
+                            format!("Type or trait `{}` is already declared in this module.", name),
                             stmt.span,
                             None,
                         );
                         continue;
                     }
-                    self.choice_bounds.insert(name.clone(), generic_bounds.clone());
+                    self.choice_bounds.insert(canon.clone(), generic_bounds.clone());
                     let mut resolved_variants = Vec::new();
                     for v in variants {
                         let payload = v
@@ -481,9 +790,9 @@ impl SemanticAnalyzer {
                         });
                     }
                     self.choices.insert(
-                        name.clone(),
+                        canon.clone(),
                         ChoiceDef {
-                            name: name.clone(),
+                            name: canon,
                             type_params: type_params.clone(),
                             variants: resolved_variants,
                         },
@@ -505,14 +814,15 @@ impl SemanticAnalyzer {
                         );
                         continue;
                     }
-                    if self.traits.contains_key(name)
-                        || self.records.contains_key(name)
-                        || self.choices.contains_key(name)
+                    let canon = self.decl_name_for(stmt.span, name);
+                    if self.traits.contains_key(&canon)
+                        || self.records.contains_key(&canon)
+                        || self.choices.contains_key(&canon)
                     {
                         self.error(
                             "E0226",
                             "Duplicate trait or type declaration",
-                            format!("Trait or type `{}` is already declared in this program.", name),
+                            format!("Trait or type `{}` is already declared in this module.", name),
                             stmt.span,
                             None,
                         );
@@ -556,9 +866,9 @@ impl SemanticAnalyzer {
                     }
                     self.current_self_type = prev_self;
                     self.traits.insert(
-                        name.clone(),
+                        canon.clone(),
                         TraitDef {
-                            name: name.clone(),
+                            name: canon,
                             type_params: type_params.clone(),
                             generic_bounds: Vec::new(),
                             methods: trait_methods,
@@ -568,11 +878,14 @@ impl SemanticAnalyzer {
                     );
                 }
                 StmtKind::FnDecl(f) => {
-                    self.fn_bounds.insert(f.name.clone(), f.generic_bounds.clone());
-                    let sig = self.build_fn_sig(f, None);
-                    self.functions.insert(f.name.clone(), sig);
+                    let canon = self.decl_name_for(stmt.span, &f.name);
+                    self.fn_bounds.insert(canon.clone(), f.generic_bounds.clone());
+                    let mut sig = self.build_fn_sig(f, None);
+                    sig.name = canon.clone();
+                    self.functions.insert(canon, sig);
                 }
                 StmtKind::ExternFn { abi, library, name, params, return_type } => {
+                    let canon = self.decl_name_for(stmt.span, name);
                     let mut sig_params = Vec::new();
                     for p in params {
                         let pty = p
@@ -587,7 +900,7 @@ impl SemanticAnalyzer {
                         .map(|t| self.resolve_type_expr(t, &[]))
                         .unwrap_or(Type::Unit);
                     let sig = FnSig {
-                        name: name.clone(),
+                        name: canon.clone(),
                         type_params: Vec::new(),
                         params: sig_params,
                         ret,
@@ -596,21 +909,26 @@ impl SemanticAnalyzer {
                         span: stmt.span,
                     };
                     self.extern_libraries
-                        .insert(name.clone(), (abi.clone(), library.clone()));
-                    self.extern_functions.insert(name.clone(), sig.clone());
-                    self.functions.insert(name.clone(), sig);
+                        .insert(canon.clone(), (abi.clone(), library.clone()));
+                    self.extern_functions.insert(canon.clone(), sig.clone());
+                    self.functions.insert(canon, sig);
                 }
                 StmtKind::ImplBlock {
                     trait_name,
                     target,
                     methods,
                 } => {
-                    let target_self = self.make_self_type_for_target(target);
+                    let canon_target = self.resolve_target_name_in_scope(target, stmt.span);
+                    if canon_target != *target {
+                        self.resolved_symbols
+                            .insert(Self::span_key3(stmt.span), canon_target.clone());
+                    }
+                    let target_self = self.make_self_type_for_target(&canon_target);
                     let prev_self = self.current_self_type.replace(target_self);
                     let owner_bounds = self
                         .record_bounds
-                        .get(target)
-                        .or_else(|| self.choice_bounds.get(target))
+                        .get(&canon_target)
+                        .or_else(|| self.choice_bounds.get(&canon_target))
                         .cloned()
                         .unwrap_or_default();
                     let mut seen_methods = HashSet::new();
@@ -621,12 +939,13 @@ impl SemanticAnalyzer {
                             mbounds.push((tp.clone(), bs.clone()));
                         }
                         self.method_bounds
-                            .insert((target.clone(), m.name.clone()), mbounds);
-                        let sig = self.build_fn_sig(m, Some(target));
-                        self.methods.insert((target.clone(), m.name.clone()), sig);
+                            .insert((canon_target.clone(), m.name.clone()), mbounds);
+                        let sig = self.build_fn_sig(m, Some(&canon_target));
+                        self.methods.insert((canon_target.clone(), m.name.clone()), sig);
                     }
                     if let Some(tr_name) = trait_name {
-                        if !self.trait_impls.insert((target.clone(), tr_name.clone())) {
+                        let canon_tr = self.resolve_target_name_in_scope(tr_name, stmt.span);
+                        if !self.trait_impls.insert((canon_target.clone(), canon_tr.clone())) {
                             self.error(
                                 "E0226",
                                 "Duplicate trait implementation",
@@ -635,12 +954,12 @@ impl SemanticAnalyzer {
                                 None,
                             );
                         }
-                        if let Some(tr_def) = self.traits.get(tr_name).cloned() {
+                        if let Some(tr_def) = self.traits.get(&canon_tr).cloned() {
                             for (dm_name, def_body) in &tr_def.default_bodies {
                                 if !seen_methods.contains(dm_name)
                                     && let Some(req_sig) = tr_def.methods.get(dm_name)
                                 {
-                                    let self_concrete = self.make_self_type_for_target(target);
+                                    let self_concrete = self.make_self_type_for_target(&canon_target);
                                     let subst = HashMap::from([("Self".to_string(), self_concrete.clone())]);
                                     let def_fn = FnDecl {
                                         name: dm_name.clone(),
@@ -668,7 +987,7 @@ impl SemanticAnalyzer {
                                         .collect();
                                     concrete_sig.ret = req_sig.ret.substitute(&subst);
                                     let _ = def_fn;
-                                    self.methods.insert((target.clone(), dm_name.clone()), concrete_sig);
+                                    self.methods.insert((canon_target.clone(), dm_name.clone()), concrete_sig);
                                 }
                             }
                         }
@@ -681,6 +1000,7 @@ impl SemanticAnalyzer {
 
         // Second pass: analyze all statements sequentially
         for stmt in &stmts {
+            self.current_file_id = stmt.span.file_id.0;
             self.check_stmt(stmt);
         }
     }
@@ -846,25 +1166,67 @@ impl SemanticAnalyzer {
                             .iter()
                             .map(|g| self.resolve_type_expr(g, type_params))
                             .collect();
-                        if self.records.contains_key(name) {
-                            Type::Record {
-                                name: name.clone(),
-                                type_args: resolved_args,
-                            }
-                        } else if self.choices.contains_key(name) {
-                            Type::Choice {
-                                name: name.clone(),
-                                type_args: resolved_args,
-                            }
+                        let lookup = if let Some((qual, sym)) = name.split_once("::") {
+                            self.resolve_module_symbol(Some(qual), sym, *span)
                         } else {
-                            self.error(
-                                "E0210",
-                                "Unknown type",
-                                format!("Type `{}` is not defined in this scope.", name),
-                                *span,
-                                Some("Check the spelling or declare the record/choice before referencing it."),
-                            );
-                            Type::Error
+                            self.resolve_module_symbol(None, name, *span)
+                        };
+                        match lookup {
+                            ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => Type::Error,
+                            ModuleLookup::MissingInModule(m) => {
+                                self.error(
+                                    "E0210",
+                                    "Unknown type in module",
+                                    format!("Type `{}` is not defined in module `{}`.", name, m),
+                                    *span,
+                                    None,
+                                );
+                                Type::Error
+                            }
+                            ModuleLookup::Found(canon) => {
+                                if self.records.contains_key(&canon) {
+                                    Type::Record {
+                                        name: canon,
+                                        type_args: resolved_args,
+                                    }
+                                } else if self.choices.contains_key(&canon) {
+                                    Type::Choice {
+                                        name: canon,
+                                        type_args: resolved_args,
+                                    }
+                                } else {
+                                    self.error(
+                                        "E0210",
+                                        "Unknown type",
+                                        format!("Type `{}` is not defined in this scope.", name),
+                                        *span,
+                                        Some("Check the spelling or declare the record/choice before referencing it."),
+                                    );
+                                    Type::Error
+                                }
+                            }
+                            ModuleLookup::NotModuleSymbol => {
+                                if self.records.contains_key(name) {
+                                    Type::Record {
+                                        name: name.clone(),
+                                        type_args: resolved_args,
+                                    }
+                                } else if self.choices.contains_key(name) {
+                                    Type::Choice {
+                                        name: name.clone(),
+                                        type_args: resolved_args,
+                                    }
+                                } else {
+                                    self.error(
+                                        "E0210",
+                                        "Unknown type",
+                                        format!("Type `{}` is not defined in this scope.", name),
+                                        *span,
+                                        Some("Check the spelling or declare the record/choice before referencing it."),
+                                    );
+                                    Type::Error
+                                }
+                            }
                         }
                     }
                 }
@@ -893,8 +1255,13 @@ impl SemanticAnalyzer {
                 } else {
                     val_ty
                 };
+                let canon = if self.scopes.len() == 1 {
+                    self.decl_name_for(stmt.span, name)
+                } else {
+                    name.clone()
+                };
                 self.define_var(
-                    name.clone(),
+                    canon,
                     VarInfo {
                         ty: final_ty,
                         mutable: false,
@@ -913,8 +1280,15 @@ impl SemanticAnalyzer {
             } => {
                 let val_ty = self.check_expr(value);
                 // If conventional `x = expr.` and `x` already exists in scope:
-                if *style == SyntaxStyle::Conventional && !*mutable && ty.is_none()
-                    && let Some(existing) = self.lookup_var(name).cloned() {
+                if *style == SyntaxStyle::Conventional && !*mutable && ty.is_none() {
+                    let existing_opt = if let Some(info) = self.lookup_local_var(name).cloned() {
+                        Some(info)
+                    } else if let ModuleLookup::Found(canon) = self.resolve_module_symbol(None, name, stmt.span) {
+                        self.scopes.first().and_then(|g| g.get(&canon)).cloned()
+                    } else {
+                        None
+                    };
+                    if let Some(existing) = existing_opt {
                         if existing.is_const {
                             self.error(
                                 "E0206",
@@ -945,6 +1319,7 @@ impl SemanticAnalyzer {
                         self.reassignments.insert(Self::span_key(stmt.span));
                         return;
                     }
+                }
 
                 let final_ty = if let Some(ann) = ty {
                     let ann_ty = self.resolve_type_expr(ann, &[]);
@@ -954,8 +1329,13 @@ impl SemanticAnalyzer {
                 } else {
                     val_ty
                 };
+                let canon = if self.scopes.len() == 1 {
+                    self.decl_name_for(stmt.span, name)
+                } else {
+                    name.clone()
+                };
                 self.define_var(
-                    name.clone(),
+                    canon,
                     VarInfo {
                         ty: final_ty,
                         mutable: *mutable,
@@ -982,7 +1362,22 @@ impl SemanticAnalyzer {
                 let val_ty = self.check_expr(value);
                 match target {
                     AssignTarget::Ident(name, span) => {
-                        let Some(info) = self.lookup_var(name).cloned() else {
+                        let existing_opt = if let Some(info) = self.lookup_local_var(name).cloned() {
+                            Some(info)
+                        } else {
+                            match self.resolve_module_symbol(None, name, *span) {
+                                ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => {
+                                    return;
+                                }
+                                ModuleLookup::Found(canon) => {
+                                    self.scopes.first().and_then(|g| g.get(&canon)).cloned()
+                                }
+                                ModuleLookup::NotModuleSymbol | ModuleLookup::MissingInModule(_) => {
+                                    self.scopes.first().and_then(|g| g.get(name)).cloned()
+                                }
+                            }
+                        };
+                        let Some(info) = existing_opt else {
                             self.error(
                                 "E0201",
                                 "Undefined variable",
@@ -1065,9 +1460,13 @@ impl SemanticAnalyzer {
             }
 
             StmtKind::FnDecl(f) => {
-                let sig = self.functions.get(&f.name).cloned().unwrap();
+                let canon = self.decl_name_for(stmt.span, &f.name);
+                let sig = self.functions.get(&canon).cloned().unwrap();
                 let bounds = f.generic_bounds.clone();
+                let prev_fid = self.current_file_id;
+                self.current_file_id = stmt.span.file_id.0;
                 self.check_fn_body(f, &sig, &bounds);
+                self.current_file_id = prev_fid;
             }
 
             StmtKind::ImplBlock {
@@ -1075,7 +1474,10 @@ impl SemanticAnalyzer {
                 target,
                 methods,
             } => {
-                if !self.records.contains_key(target) && !self.choices.contains_key(target) {
+                let prev_fid = self.current_file_id;
+                self.current_file_id = stmt.span.file_id.0;
+                let canon_target = self.resolve_target_name_in_scope(target, stmt.span);
+                if !self.records.contains_key(&canon_target) && !self.choices.contains_key(&canon_target) {
                     self.error(
                         "E0210",
                         "Unknown `impl` target type",
@@ -1084,17 +1486,18 @@ impl SemanticAnalyzer {
                         None,
                     );
                 }
-                let self_concrete = self.make_self_type_for_target(target);
+                let self_concrete = self.make_self_type_for_target(&canon_target);
                 let prev_self = self.current_self_type.replace(self_concrete.clone());
                 let owner_bounds = self
                     .record_bounds
-                    .get(target)
-                    .or_else(|| self.choice_bounds.get(target))
+                    .get(&canon_target)
+                    .or_else(|| self.choice_bounds.get(&canon_target))
                     .cloned()
                     .unwrap_or_default();
 
                 if let Some(tr_name) = trait_name {
-                    if let Some(tr_def) = self.traits.get(tr_name).cloned() {
+                    let canon_tr = self.resolve_target_name_in_scope(tr_name, stmt.span);
+                    if let Some(tr_def) = self.traits.get(&canon_tr).cloned() {
                         let impl_names: HashSet<&str> =
                             methods.iter().map(|m| m.name.as_str()).collect();
                         let self_subst =
@@ -1104,7 +1507,7 @@ impl SemanticAnalyzer {
                             if !impl_names.contains(req_name.as_str()) {
                                 if let Some(def_body) = tr_def.default_bodies.get(req_name) {
                                     if let Some(sig) =
-                                        self.methods.get(&(target.clone(), req_name.clone())).cloned()
+                                        self.methods.get(&(canon_target.clone(), req_name.clone())).cloned()
                                     {
                                         let def_fn = FnDecl {
                                             name: req_name.clone(),
@@ -1153,7 +1556,7 @@ impl SemanticAnalyzer {
                                 continue;
                             };
                             let Some(impl_sig) =
-                                self.methods.get(&(target.clone(), m.name.clone())).cloned()
+                                self.methods.get(&(canon_target.clone(), m.name.clone())).cloned()
                             else {
                                 continue;
                             };
@@ -1229,7 +1632,7 @@ impl SemanticAnalyzer {
                 }
 
                 for m in methods {
-                    if let Some(sig) = self.methods.get(&(target.clone(), m.name.clone())).cloned() {
+                    if let Some(sig) = self.methods.get(&(canon_target.clone(), m.name.clone())).cloned() {
                         let mut combined_bounds = owner_bounds.clone();
                         for (tp, bs) in &m.generic_bounds {
                             combined_bounds.push((tp.clone(), bs.clone()));
@@ -1238,6 +1641,7 @@ impl SemanticAnalyzer {
                     }
                 }
                 self.current_self_type = prev_self;
+                self.current_file_id = prev_fid;
             }
 
             StmtKind::Yield(expr) => {
@@ -1498,28 +1902,165 @@ impl SemanticAnalyzer {
                 Literal::Nothing => Type::Unit,
             },
             ExprKind::Ident(name) => {
-                if let Some(info) = self.lookup_var(name) {
+                if let Some(info) = self.lookup_local_var(name) {
                     info.ty.clone()
-                } else if let Some(sig) = self.functions.get(name) {
-                    Type::Function {
-                        params: sig.params.iter().map(|p| p.2.clone()).collect(),
-                        ret: Box::new(sig.ret.clone()),
-                    }
                 } else {
-                    self.error(
-                        "E0201",
-                        "Undefined variable",
-                        format!("The variable `{}` has no accessible declaration.", name),
-                        expr.span,
-                        Some(&format!("Declare `{}` before referencing it in this expression.", name)),
-                    );
-                    Type::Error
+                    match self.resolve_module_symbol(None, name, expr.span) {
+                        ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => Type::Error,
+                        ModuleLookup::Found(canon) => {
+                            if let Some(info) = self.scopes.first().and_then(|g| g.get(&canon)) {
+                                info.ty.clone()
+                            } else if let Some(sig) = self.functions.get(&canon) {
+                                Type::Function {
+                                    params: sig.params.iter().map(|p| p.2.clone()).collect(),
+                                    ret: Box::new(sig.ret.clone()),
+                                }
+                            } else {
+                                self.error(
+                                    "E0201",
+                                    "Undefined variable",
+                                    format!("The variable `{}` has no accessible declaration.", name),
+                                    expr.span,
+                                    Some(&format!("Declare `{}` before referencing it in this expression.", name)),
+                                );
+                                Type::Error
+                            }
+                        }
+                        ModuleLookup::NotModuleSymbol | ModuleLookup::MissingInModule(_) => {
+                            if let Some(info) = self.scopes.first().and_then(|g| g.get(name)) {
+                                info.ty.clone()
+                            } else if let Some(sig) = self.functions.get(name) {
+                                Type::Function {
+                                    params: sig.params.iter().map(|p| p.2.clone()).collect(),
+                                    ret: Box::new(sig.ret.clone()),
+                                }
+                            } else {
+                                self.error(
+                                    "E0201",
+                                    "Undefined variable",
+                                    format!("The variable `{}` has no accessible declaration.", name),
+                                    expr.span,
+                                    Some(&format!("Declare `{}` before referencing it in this expression.", name)),
+                                );
+                                Type::Error
+                            }
+                        }
+                    }
                 }
             }
             ExprKind::Path(segments) => {
                 let joined = segments.join("::");
-                if let Some(info) = self.lookup_var(&joined) {
+                if let Some(info) = self.lookup_local_var(&joined) {
                     info.ty.clone()
+                } else if segments.len() >= 2 && self.is_imported_module_qualifier(&segments[0]) {
+                    if segments.len() == 2 {
+                        match self.resolve_module_symbol(Some(&segments[0]), &segments[1], expr.span) {
+                            ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => Type::Error,
+                            ModuleLookup::MissingInModule(m) => {
+                                self.error(
+                                    "E0201",
+                                    "Undefined module member",
+                                    format!("Module `{}` does not define `{}`.", m, segments[1]),
+                                    expr.span,
+                                    None,
+                                );
+                                Type::Error
+                            }
+                            ModuleLookup::Found(canon) => {
+                                if let Some(info) = self.scopes.first().and_then(|g| g.get(&canon)) {
+                                    info.ty.clone()
+                                } else if let Some(sig) = self.functions.get(&canon) {
+                                    Type::Function {
+                                        params: sig.params.iter().map(|p| p.2.clone()).collect(),
+                                        ret: Box::new(sig.ret.clone()),
+                                    }
+                                } else {
+                                    self.error(
+                                        "E0201",
+                                        "Undefined module value",
+                                        format!("`{}` in module `{}` is not a value or function.", segments[1], segments[0]),
+                                        expr.span,
+                                        None,
+                                    );
+                                    Type::Error
+                                }
+                            }
+                            ModuleLookup::NotModuleSymbol => Type::Error,
+                        }
+                    } else if segments.len() == 3 {
+                        match self.resolve_module_symbol(Some(&segments[0]), &segments[1], expr.span) {
+                            ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => Type::Error,
+                            ModuleLookup::Found(canon_choice) => {
+                                if let Some(choice) = self.choices.get(&canon_choice).cloned() {
+                                    let var_name = &segments[2];
+                                    if let Some(v) = choice.variants.iter().find(|v| &v.name == var_name) {
+                                        self.resolved_symbols.insert(
+                                            Self::span_key3(expr.span),
+                                            format!("{}::{}", canon_choice, var_name),
+                                        );
+                                        let subst: HashMap<String, Type> = choice
+                                            .type_params
+                                            .iter()
+                                            .map(|tp| (tp.clone(), self.tctx.fresh_var()))
+                                            .collect();
+                                        let choice_ty = Type::Choice {
+                                            name: canon_choice,
+                                            type_args: choice
+                                                .type_params
+                                                .iter()
+                                                .map(|tp| subst[tp].clone())
+                                                .collect(),
+                                        };
+                                        if v.payload.is_empty() {
+                                            choice_ty
+                                        } else {
+                                            Type::Function {
+                                                params: v.payload.iter().map(|t| t.substitute(&subst)).collect(),
+                                                ret: Box::new(choice_ty),
+                                            }
+                                        }
+                                    } else {
+                                        self.error(
+                                            "E0216",
+                                            "Unknown choice variant",
+                                            format!("Choice `{}` has no variant `{}`.", segments[1], var_name),
+                                            expr.span,
+                                            None,
+                                        );
+                                        Type::Error
+                                    }
+                                } else {
+                                    self.error(
+                                        "E0201",
+                                        "Undefined symbol path",
+                                        format!("Symbol `{}` could not be resolved.", joined),
+                                        expr.span,
+                                        None,
+                                    );
+                                    Type::Error
+                                }
+                            }
+                            _ => {
+                                self.error(
+                                    "E0201",
+                                    "Undefined symbol path",
+                                    format!("Symbol `{}` could not be resolved.", joined),
+                                    expr.span,
+                                    None,
+                                );
+                                Type::Error
+                            }
+                        }
+                    } else {
+                        self.error(
+                            "E0201",
+                            "Undefined symbol path",
+                            format!("Symbol `{}` could not be resolved.", joined),
+                            expr.span,
+                            None,
+                        );
+                        Type::Error
+                    }
                 } else if let Some(sig) = self.functions.get(&joined) {
                     Type::Function {
                         params: sig.params.iter().map(|p| p.2.clone()).collect(),
@@ -1528,7 +2069,22 @@ impl SemanticAnalyzer {
                 } else if segments.len() == 2 {
                     let choice_name = &segments[0];
                     let var_name = &segments[1];
-                    if let Some(choice) = self.choices.get(choice_name).cloned() {
+                    let resolved_choice = match self.resolve_module_symbol(None, choice_name, expr.span) {
+                        ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => {
+                            return Type::Error;
+                        }
+                        ModuleLookup::Found(c) => {
+                            if c != *choice_name {
+                                self.resolved_symbols.insert(
+                                    Self::span_key3(expr.span),
+                                    format!("{}::{}", c, var_name),
+                                );
+                            }
+                            c
+                        }
+                        _ => choice_name.clone(),
+                    };
+                    if let Some(choice) = self.choices.get(&resolved_choice).cloned() {
                         if let Some(v) = choice.variants.iter().find(|v| &v.name == var_name) {
                             let subst: HashMap<String, Type> = choice
                                 .type_params
@@ -1536,7 +2092,7 @@ impl SemanticAnalyzer {
                                 .map(|tp| (tp.clone(), self.tctx.fresh_var()))
                                 .collect();
                             let choice_ty = Type::Choice {
-                                name: choice_name.clone(),
+                                name: resolved_choice,
                                 type_args: choice
                                     .type_params
                                     .iter()
@@ -1762,7 +2318,28 @@ impl SemanticAnalyzer {
                 Type::Tuple(types)
             }
             ExprKind::RecordLit { name, fields } => {
-                if let Some(rec) = self.records.get(name).cloned() {
+                let canon_name = match if let Some((qual, sym)) = name.split_once("::") {
+                    self.resolve_module_symbol(Some(qual), sym, expr.span)
+                } else {
+                    self.resolve_module_symbol(None, name, expr.span)
+                } {
+                    ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => {
+                        return Type::Error;
+                    }
+                    ModuleLookup::MissingInModule(m) => {
+                        self.error(
+                            "E0210",
+                            "Undefined record type in module",
+                            format!("Record `{}` is not defined in module `{}`.", name, m),
+                            expr.span,
+                            None,
+                        );
+                        return Type::Error;
+                    }
+                    ModuleLookup::Found(canon) => canon,
+                    ModuleLookup::NotModuleSymbol => name.clone(),
+                };
+                if let Some(rec) = self.records.get(&canon_name).cloned() {
                     let subst: HashMap<String, Type> = rec
                         .type_params
                         .iter()
@@ -1797,7 +2374,7 @@ impl SemanticAnalyzer {
                         }
                     }
                     let rec_ty = Type::Record {
-                        name: name.clone(),
+                        name: canon_name,
                         type_args: rec
                             .type_params
                             .iter()
@@ -1960,8 +2537,13 @@ impl SemanticAnalyzer {
         match pat {
             Pattern::Wildcard(_) => {}
             Pattern::Ident(name, span) => {
+                let bound_name = if self.scopes.len() == 1 {
+                    self.decl_name_for(*span, name)
+                } else {
+                    name.clone()
+                };
                 self.define_var(
-                    name.clone(),
+                    bound_name,
                     VarInfo {
                         ty: resolved,
                         mutable: false,
@@ -2024,7 +2606,26 @@ impl SemanticAnalyzer {
                 }
             }
             Pattern::Record { name, fields, span } => {
-                let Some(rec_def) = self.records.get(name).cloned() else {
+                let canon_name = match if let Some((qual, sym)) = name.split_once("::") {
+                    self.resolve_module_symbol(Some(qual), sym, *span)
+                } else {
+                    self.resolve_module_symbol(None, name, *span)
+                } {
+                    ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => return,
+                    ModuleLookup::MissingInModule(m) => {
+                        self.error(
+                            "E0210",
+                            "Unknown record in pattern",
+                            format!("Record `{}` is not defined in module `{}`.", name, m),
+                            *span,
+                            None,
+                        );
+                        return;
+                    }
+                    ModuleLookup::Found(canon) => canon,
+                    ModuleLookup::NotModuleSymbol => name.clone(),
+                };
+                let Some(rec_def) = self.records.get(&canon_name).cloned() else {
                     self.error(
                         "E0210",
                         "Unknown record in pattern",
@@ -2038,7 +2639,7 @@ impl SemanticAnalyzer {
                     Type::Record {
                         name: rname,
                         type_args,
-                    } if rname == name => type_args.clone(),
+                    } if rname == &canon_name => type_args.clone(),
                     Type::Any | Type::TypeVar(_) => {
                         rec_def.type_params.iter().map(|_| self.tctx.fresh_var()).collect()
                     }
@@ -2077,8 +2678,49 @@ impl SemanticAnalyzer {
             }
             Pattern::Variant { path, bindings, span } => {
                 let var_name = path.last().cloned().unwrap_or_default();
-                let (choice_name, type_args) = if path.len() >= 2 {
-                    (path[0].clone(), vec![])
+                let (choice_name, type_args) = if path.len() == 3
+                    && self.is_imported_module_qualifier(&path[0])
+                {
+                    match self.resolve_module_symbol(Some(&path[0]), &path[1], *span) {
+                        ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => return,
+                        ModuleLookup::Found(canon_c) => {
+                            self.resolved_symbols.insert(
+                                Self::span_key3(*span),
+                                format!("{}::{}", canon_c, var_name),
+                            );
+                            let targs = match &resolved {
+                                Type::Choice { name, type_args } if name == &canon_c => {
+                                    type_args.clone()
+                                }
+                                _ => vec![],
+                            };
+                            (canon_c, targs)
+                        }
+                        _ => ("".to_string(), vec![]),
+                    }
+                } else if path.len() >= 2 {
+                    let canon_c = match self.resolve_module_symbol(None, &path[0], *span) {
+                        ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => return,
+                        ModuleLookup::Found(c) => {
+                            if c != path[0] {
+                                self.resolved_symbols.insert(
+                                    Self::span_key3(*span),
+                                    format!("{}::{}", c, var_name),
+                                );
+                            }
+                            c
+                        }
+                        _ => path[0].clone(),
+                    };
+                    let targs = match &resolved {
+                        Type::Choice { name, type_args } if name == &canon_c => type_args.clone(),
+                        Type::Option(t) if canon_c == "Option" => vec![(**t).clone()],
+                        Type::Result(o, e) if canon_c == "Result" => {
+                            vec![(**o).clone(), (**e).clone()]
+                        }
+                        _ => vec![],
+                    };
+                    (canon_c, targs)
                 } else {
                     match &resolved {
                         Type::Choice { name, type_args } => (name.clone(), type_args.clone()),
@@ -2140,9 +2782,43 @@ impl SemanticAnalyzer {
         let arg_types: Vec<Type> = args.iter().map(|a| self.check_expr(a)).collect();
 
         // Direct named function or path
-        let direct_name = match &callee.kind {
-            ExprKind::Ident(n) => Some(n.clone()),
-            ExprKind::Path(p) => Some(p.join("::")),
+        let direct_name: Option<String> = match &callee.kind {
+            ExprKind::Ident(n) => {
+                if self.lookup_local_var(n).is_some() {
+                    None
+                } else {
+                    match self.resolve_module_symbol(None, n, callee.span) {
+                        ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => {
+                            return Type::Error;
+                        }
+                        ModuleLookup::Found(canon) => Some(canon),
+                        _ => Some(n.clone()),
+                    }
+                }
+            }
+            ExprKind::Path(p) => {
+                if p.len() == 2 && self.is_imported_module_qualifier(&p[0]) {
+                    match self.resolve_module_symbol(Some(&p[0]), &p[1], callee.span) {
+                        ModuleLookup::PrivateError | ModuleLookup::AmbiguousError => {
+                            return Type::Error;
+                        }
+                        ModuleLookup::MissingInModule(m) => {
+                            self.error(
+                                "E0201",
+                                "Undefined module function",
+                                format!("Function `{}` is not defined in module `{}`.", p[1], m),
+                                span,
+                                None,
+                            );
+                            return Type::Error;
+                        }
+                        ModuleLookup::Found(canon) => Some(canon),
+                        ModuleLookup::NotModuleSymbol => Some(p.join("::")),
+                    }
+                } else {
+                    Some(p.join("::"))
+                }
+            }
             _ => None,
         };
 

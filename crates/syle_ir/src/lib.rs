@@ -192,7 +192,12 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
     for stmt in &checked.program.statements {
         match &stmt.kind {
             StmtKind::FnDecl(f) => {
-                let ir_fn = builder.lower_function(&f.name, &f.params, &[], &f.body);
+                let canon = checked
+                    .decl_canonical_names
+                    .get(&(stmt.span.file_id.0, stmt.span.start, stmt.span.end))
+                    .map(String::as_str)
+                    .unwrap_or(&f.name);
+                let ir_fn = builder.lower_function(canon, &f.params, &[], &f.body);
                 builder.functions.push(ir_fn);
             }
             StmtKind::ImplBlock {
@@ -200,10 +205,15 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                 target,
                 methods,
             } => {
+                let canon_target = checked
+                    .resolved_symbols
+                    .get(&(stmt.span.file_id.0, stmt.span.start, stmt.span.end))
+                    .map(String::as_str)
+                    .unwrap_or(target.as_str());
                 let mut seen_methods = HashSet::new();
                 for m in methods {
                     seen_methods.insert(m.name.clone());
-                    let mangled = format!("{}::{}", target, m.name);
+                    let mangled = format!("{}::{}", canon_target, m.name);
                     let ir_fn = builder.lower_function(&mangled, &m.params, &[], &m.body);
                     builder.functions.push(ir_fn);
                 }
@@ -212,7 +222,7 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                 {
                     for dm in defaults {
                         if !seen_methods.contains(&dm.name) {
-                            let mangled = format!("{}::{}", target, dm.name);
+                            let mangled = format!("{}::{}", canon_target, dm.name);
                             let ir_fn = builder.lower_function(&mangled, &dm.params, &[], &dm.body);
                             builder.functions.push(ir_fn);
                         }
@@ -491,6 +501,16 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             StmtKind::ConstDecl { name, value, .. }
             | StmtKind::VarDecl { name, value, .. } => {
                 // Conventional reassignment to existing mutable variable
+                let bind_name = if self.scopes.len() == 1 {
+                    self.mod_builder
+                        .checked
+                        .decl_canonical_names
+                        .get(&(stmt.span.file_id.0, stmt.span.start, stmt.span.end))
+                        .cloned()
+                        .unwrap_or_else(|| name.clone())
+                } else {
+                    name.clone()
+                };
                 if self
                     .mod_builder
                     .checked
@@ -498,7 +518,14 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     .contains(&(stmt.span.start, stmt.span.end))
                 {
                     let val_reg = self.lower_expr(value);
-                    if let Some(existing_reg) = self.lookup_var(name) {
+                    let ref_key = self
+                        .mod_builder
+                        .checked
+                        .resolved_symbols
+                        .get(&(stmt.span.file_id.0, stmt.span.start, stmt.span.end))
+                        .cloned()
+                        .unwrap_or_else(|| name.clone());
+                    if let Some(existing_reg) = self.lookup_var(&ref_key).or_else(|| self.lookup_var(name)) {
                         self.emit(IrInstr::Copy {
                             dst: existing_reg,
                             src: val_reg,
@@ -513,7 +540,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     src: val_reg,
                 });
                 let track = !self.expr_is_copy(value);
-                self.bind_var(name.clone(), dst, track);
+                self.bind_var(bind_name, dst, track);
             }
 
             StmtKind::LetPattern { pattern, value, .. } => {
@@ -899,10 +926,20 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 if let Some(r) = self.lookup_var(name) {
                     return r;
                 }
+                let resolved_name = self
+                    .mod_builder
+                    .checked
+                    .resolved_symbols
+                    .get(&(expr.span.file_id.0, expr.span.start, expr.span.end))
+                    .cloned()
+                    .unwrap_or_else(|| name.clone());
+                if let Some(r) = self.lookup_var(&resolved_name) {
+                    return r;
+                }
                 // Function reference used as value
                 self.emit(IrInstr::MakeClosure {
                     dst,
-                    fn_name: name.clone(),
+                    fn_name: resolved_name,
                     captures: vec![],
                 });
                 dst
@@ -912,18 +949,30 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 if let Some(r) = self.lookup_var(&joined) {
                     return r;
                 }
-                if segments.len() == 2 && self.mod_builder.checked.choices.contains_key(&segments[0]) {
+                let resolved = self
+                    .mod_builder
+                    .checked
+                    .resolved_symbols
+                    .get(&(expr.span.file_id.0, expr.span.start, expr.span.end))
+                    .cloned()
+                    .unwrap_or(joined);
+                if let Some(r) = self.lookup_var(&resolved) {
+                    return r;
+                }
+                if let Some((choice, var)) = resolved.split_once("::")
+                    && self.mod_builder.checked.choices.contains_key(choice)
+                {
                     self.emit(IrInstr::MakeVariant {
                         dst,
-                        choice: segments[0].clone(),
-                        variant: segments[1].clone(),
+                        choice: choice.to_string(),
+                        variant: var.to_string(),
                         payload: vec![],
                     });
                     return dst;
                 }
                 self.emit(IrInstr::MakeClosure {
                     dst,
-                    fn_name: joined,
+                    fn_name: resolved,
                     captures: vec![],
                 });
                 dst
@@ -1050,25 +1099,58 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                             });
                             return dst;
                         }
+                        let target = self
+                            .mod_builder
+                            .checked
+                            .resolved_symbols
+                            .get(&(callee.span.file_id.0, callee.span.start, callee.span.end))
+                            .cloned()
+                            .unwrap_or_else(|| n.clone());
+                        if let Some(r) = self.lookup_var(&target) {
+                            self.emit(IrInstr::Call {
+                                dst,
+                                callee: CallTarget::Dynamic(r),
+                                args: arg_regs,
+                            });
+                            return dst;
+                        }
                         self.emit(IrInstr::Call {
                             dst,
-                            callee: CallTarget::Named(n.clone()),
+                            callee: CallTarget::Named(target),
                             args: arg_regs,
                         });
                     }
                     ExprKind::Path(p) => {
-                        if p.len() == 2 && self.mod_builder.checked.choices.contains_key(&p[0]) {
+                        let raw = p.join("::");
+                        let target = self
+                            .mod_builder
+                            .checked
+                            .resolved_symbols
+                            .get(&(callee.span.file_id.0, callee.span.start, callee.span.end))
+                            .cloned()
+                            .unwrap_or(raw);
+                        if let Some(r) = self.lookup_var(&target) {
+                            self.emit(IrInstr::Call {
+                                dst,
+                                callee: CallTarget::Dynamic(r),
+                                args: arg_regs,
+                            });
+                            return dst;
+                        }
+                        if let Some((choice, var)) = target.split_once("::")
+                            && self.mod_builder.checked.choices.contains_key(choice)
+                        {
                             self.emit(IrInstr::MakeVariant {
                                 dst,
-                                choice: p[0].clone(),
-                                variant: p[1].clone(),
+                                choice: choice.to_string(),
+                                variant: var.to_string(),
                                 payload: arg_regs,
                             });
                             return dst;
                         }
                         self.emit(IrInstr::Call {
                             dst,
-                            callee: CallTarget::Named(p.join("::")),
+                            callee: CallTarget::Named(target),
                             args: arg_regs,
                         });
                     }
@@ -1136,13 +1218,20 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 dst
             }
             ExprKind::RecordLit { name, fields } => {
+                let canon = self
+                    .mod_builder
+                    .checked
+                    .resolved_symbols
+                    .get(&(expr.span.file_id.0, expr.span.start, expr.span.end))
+                    .cloned()
+                    .unwrap_or_else(|| name.clone());
                 let regs: Vec<(String, Reg)> = fields
                     .iter()
                     .map(|(k, v)| (k.clone(), self.lower_expr(v)))
                     .collect();
                 self.emit(IrInstr::MakeRecord {
                     dst,
-                    name: name.clone(),
+                    name: canon,
                     fields: regs,
                 });
                 dst
@@ -1184,10 +1273,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     .filter_map(|c| self.lookup_var(c))
                     .collect();
                 let fn_name = self.mod_builder.next_lambda_name("lambda");
-                let body_stmts = vec![Stmt {
-                    kind: StmtKind::Return(Some((**body).clone())),
-                    span: body.span,
-                }];
+                let body_stmts = vec![Stmt::new(
+                    StmtKind::Return(Some((**body).clone())),
+                    body.span,
+                )];
                 let ir_fn = self
                     .mod_builder
                     .lower_function(&fn_name, params, &captures, &body_stmts);
@@ -1313,10 +1402,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                         _ => None,
                     }) {
                         wrapped.pop();
-                        wrapped.push(Stmt {
-                            kind: StmtKind::Return(Some(last_expr)),
-                            span: expr.span,
-                        });
+                        wrapped.push(Stmt::new(
+                            StmtKind::Return(Some(last_expr)),
+                            expr.span,
+                        ));
                     }
                 let ir_fn = self
                     .mod_builder
@@ -1630,8 +1719,18 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
     fn bind_pattern_vars(&mut self, scr: Reg, pat: &Pattern) {
         match pat {
-            Pattern::Ident(name, _) => {
-                self.bind_var(name.clone(), scr, false);
+            Pattern::Ident(name, span) => {
+                let bind_name = if self.scopes.len() == 1 {
+                    self.mod_builder
+                        .checked
+                        .decl_canonical_names
+                        .get(&(span.file_id.0, span.start, span.end))
+                        .cloned()
+                        .unwrap_or_else(|| name.clone())
+                } else {
+                    name.clone()
+                };
+                self.bind_var(bind_name, scr, false);
             }
             Pattern::Tuple(elems, _) => {
                 for (i, sub) in elems.iter().enumerate() {

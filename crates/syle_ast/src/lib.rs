@@ -1,12 +1,31 @@
 //! Abstract Syntax Tree (AST) representing Syle programs independently of source formatting.
 
+use std::collections::BTreeMap;
 use syle_diagnostics::Span;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Visibility {
+    #[default]
+    Default,
+    Public,
+    Private,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleImportEdge {
+    pub importer_file_id: u32,
+    pub qualifier: String,
+    pub target_file_id: u32,
+    pub target_module_name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Program {
     pub edition: Option<String>,
     pub module_name: Option<String>,
     pub statements: Vec<Stmt>,
+    pub file_modules: BTreeMap<u32, String>,
+    pub module_imports: Vec<ModuleImportEdge>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +120,22 @@ impl TypeExpr {
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
+    pub visibility: Visibility,
+}
+
+impl Stmt {
+    pub fn new(kind: StmtKind, span: Span) -> Self {
+        Self {
+            kind,
+            span,
+            visibility: Visibility::Default,
+        }
+    }
+
+    pub fn with_visibility(mut self, visibility: Visibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

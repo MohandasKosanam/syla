@@ -301,6 +301,8 @@ impl<'a> Parser<'a> {
             edition,
             module_name,
             statements,
+            file_modules: Default::default(),
+            module_imports: Vec::new(),
         }
     }
 
@@ -329,9 +331,58 @@ impl<'a> Parser<'a> {
         self.with_depth(|p| p.parse_stmt_inner())
     }
 
+    fn looks_like_decl_starter(tok: &TokenKind) -> bool {
+        match tok {
+            TokenKind::KwFn
+            | TokenKind::KwDefine
+            | TokenKind::KwStruct
+            | TokenKind::KwEnum
+            | TokenKind::KwConst
+            | TokenKind::KwLet => true,
+            TokenKind::Ident(s) => {
+                s == "trait"
+                    || s == "record"
+                    || s == "choice"
+                    || s == "To"
+                    || s == "mutable"
+                    || s.eq_ignore_ascii_case("constant")
+            }
+            _ => false,
+        }
+    }
+
+    fn eat_visibility_prefix(&mut self) -> Visibility {
+        let vis = match self.peek() {
+            TokenKind::Ident(s)
+                if (s == "public" || s == "pub") && Self::looks_like_decl_starter(self.peek_next()) =>
+            {
+                Visibility::Public
+            }
+            TokenKind::Ident(s)
+                if (s == "private" || s == "priv") && Self::looks_like_decl_starter(self.peek_next()) =>
+            {
+                Visibility::Private
+            }
+            _ => return Visibility::Default,
+        };
+        self.advance();
+        vis
+    }
+
     fn parse_stmt_inner(&mut self) -> Option<Stmt> {
         self.skip_newlines();
+        let outer_start = self.peek_span();
+        let vis = self.eat_visibility_prefix();
         let start = self.peek_span();
+        let mut stmt = self.parse_stmt_body(start)?;
+        if vis != Visibility::Default && stmt.visibility == Visibility::Default {
+            stmt.visibility = vis;
+            stmt.span = outer_start.merge(stmt.span);
+        }
+        Some(stmt)
+    }
+
+    fn parse_stmt_body(&mut self, start: Span) -> Option<Stmt> {
         match self.peek().clone() {
             TokenKind::Eof => None,
             TokenKind::KwEdition => self.parse_edition_stmt(start),
@@ -360,6 +411,7 @@ impl<'a> Parser<'a> {
                 Some(Stmt {
                     kind: StmtKind::Break,
                     span: tok.span,
+                    visibility: Visibility::Default,
                 })
             }
             TokenKind::KwContinue => {
@@ -368,6 +420,7 @@ impl<'a> Parser<'a> {
                 Some(Stmt {
                     kind: StmtKind::Continue,
                     span: tok.span,
+                    visibility: Visibility::Default,
                 })
             }
             TokenKind::KwIf => self.parse_if_stmt(start),
@@ -380,10 +433,27 @@ impl<'a> Parser<'a> {
             TokenKind::KwEnum => self.parse_enum_decl(start),
             TokenKind::KwImpl => self.parse_impl_block(start),
             TokenKind::Ident(ref s)
-                if s == "trait" && self.looks_like_trait_decl_start() =>
+                if s == "trait" && self.looks_like_headed_decl_start() =>
             {
                 self.advance(); // trait
                 self.parse_trait_decl(start)
+            }
+            TokenKind::Ident(ref s)
+                if s == "record" && self.looks_like_headed_decl_start() =>
+            {
+                self.advance(); // record
+                self.parse_record_body(start)
+            }
+            TokenKind::Ident(ref s)
+                if s == "choice" && self.looks_like_headed_decl_start() =>
+            {
+                self.advance(); // choice
+                self.parse_choice_body(start)
+            }
+            TokenKind::Ident(ref s)
+                if s.eq_ignore_ascii_case("constant") && matches!(self.peek_next(), TokenKind::Ident(_)) =>
+            {
+                self.parse_const_stmt(start)
             }
             TokenKind::Ident(ref s)
                 if s.eq_ignore_ascii_case("implement") && self.looks_like_english_impl_start() =>
@@ -447,6 +517,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::EditionDecl(year),
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -458,6 +529,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::ModuleDecl(name),
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -516,6 +588,7 @@ impl<'a> Parser<'a> {
                     return_type,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             });
         }
         if self.eat_ident_ci("extension") {
@@ -575,6 +648,7 @@ impl<'a> Parser<'a> {
                     version,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             });
         }
 
@@ -601,6 +675,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::UseModule { path, alias },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -617,6 +692,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::RequireCapability { capabilities: caps },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -720,6 +796,7 @@ impl<'a> Parser<'a> {
                 target_expr,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -765,6 +842,7 @@ impl<'a> Parser<'a> {
                 return_type,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -800,6 +878,7 @@ impl<'a> Parser<'a> {
                 return_type,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -844,6 +923,7 @@ impl<'a> Parser<'a> {
             return Some(Stmt {
                 kind: StmtKind::LetPattern { pattern, ty, value },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             });
         }
 
@@ -903,6 +983,7 @@ impl<'a> Parser<'a> {
                     style,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             });
         }
 
@@ -929,6 +1010,7 @@ impl<'a> Parser<'a> {
                 style,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -963,6 +1045,7 @@ impl<'a> Parser<'a> {
                 style: SyntaxStyle::Conventional,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -991,6 +1074,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::ConstDecl { name, ty, value },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1020,6 +1104,7 @@ impl<'a> Parser<'a> {
                 style: SyntaxStyle::English,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1047,6 +1132,7 @@ impl<'a> Parser<'a> {
                 value,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1117,6 +1203,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::Yield(value),
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1135,6 +1222,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::Return(value),
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1166,6 +1254,7 @@ impl<'a> Parser<'a> {
                     else_branch,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             });
         }
 
@@ -1206,6 +1295,7 @@ impl<'a> Parser<'a> {
                         else_branch: Some(vec![nested]),
                     },
                     span: start.merge(self.peek_span()),
+                    visibility: Visibility::Default,
                 });
             }
             let _ = self.eat(&TokenKind::Colon);
@@ -1233,6 +1323,7 @@ impl<'a> Parser<'a> {
                 else_branch,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1248,6 +1339,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::While { cond, body },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1266,6 +1358,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::Repeat { count, body },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1302,6 +1395,7 @@ impl<'a> Parser<'a> {
                     body,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             });
         }
 
@@ -1344,6 +1438,7 @@ impl<'a> Parser<'a> {
                     body,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             });
         }
 
@@ -1373,6 +1468,7 @@ impl<'a> Parser<'a> {
                 body,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1447,6 +1543,21 @@ impl<'a> Parser<'a> {
 
     fn parse_define_stmt(&mut self, start: Span) -> Option<Stmt> {
         self.advance(); // Define
+        let define_vis = if self.eat_ident_ci("public") || self.eat_ident_ci("pub") {
+            Visibility::Public
+        } else if self.eat_ident_ci("private") || self.eat_ident_ci("priv") {
+            Visibility::Private
+        } else {
+            Visibility::Default
+        };
+        let mut stmt = self.parse_define_body(start)?;
+        if define_vis != Visibility::Default && stmt.visibility == Visibility::Default {
+            stmt.visibility = define_vis;
+        }
+        Some(stmt)
+    }
+
+    fn parse_define_body(&mut self, start: Span) -> Option<Stmt> {
         if self.eat_ident_ci("constant") {
             let name = self.expect_ident("constant name")?;
             if !self.eat_ident_ci("as") && !self.eat(&TokenKind::Eq) {
@@ -1470,6 +1581,7 @@ impl<'a> Parser<'a> {
                     value,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             });
         }
 
@@ -1507,6 +1619,7 @@ impl<'a> Parser<'a> {
                     span: start.merge(end),
                 }),
                 span: start.merge(end),
+                visibility: Visibility::Default,
             });
         }
 
@@ -1564,6 +1677,7 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             }),
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1596,6 +1710,7 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             }),
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1646,6 +1761,7 @@ impl<'a> Parser<'a> {
                 fields,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1704,10 +1820,11 @@ impl<'a> Parser<'a> {
                 variants,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
-    fn looks_like_trait_decl_start(&self) -> bool {
+    fn looks_like_headed_decl_start(&self) -> bool {
         let Some(t1) = self.tokens.get(self.pos + 1) else {
             return false;
         };
@@ -1744,7 +1861,12 @@ impl<'a> Parser<'a> {
         }
         for i in 1..=5 {
             if let Some(tok) = self.tokens.get(self.pos + i) {
-                if matches!(tok.kind, TokenKind::KwFor) {
+                if matches!(tok.kind, TokenKind::KwFor | TokenKind::Colon) {
+                    return true;
+                }
+                if let TokenKind::Ident(w) = &tok.kind
+                    && w.eq_ignore_ascii_case("with")
+                {
                     return true;
                 }
                 if matches!(tok.kind, TokenKind::Newline | TokenKind::Eof | TokenKind::Dot | TokenKind::Eq) {
@@ -1837,6 +1959,7 @@ impl<'a> Parser<'a> {
                 methods,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1901,6 +2024,7 @@ impl<'a> Parser<'a> {
                 methods,
             },
             span: start.merge(self.peek_span()),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1937,6 +2061,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::TestBlock { name, body },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1965,6 +2090,7 @@ impl<'a> Parser<'a> {
                 message,
             },
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -1980,6 +2106,7 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             }),
             span: start.merge(end),
+            visibility: Visibility::Default,
         })
     }
 
@@ -2056,6 +2183,7 @@ impl<'a> Parser<'a> {
                 return Some(Stmt {
                     kind: StmtKind::Expr(expr),
                     span: start.merge(end),
+                    visibility: Visibility::Default,
                 });
             }
         };
@@ -2077,6 +2205,7 @@ impl<'a> Parser<'a> {
                         style: SyntaxStyle::Conventional,
                     },
                     span: start.merge(end),
+                    visibility: Visibility::Default,
                 })
             }
             ExprKind::Ident(name) => Some(Stmt {
@@ -2086,6 +2215,7 @@ impl<'a> Parser<'a> {
                     value,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             }),
             ExprKind::FieldAccess { object, field } => Some(Stmt {
                 kind: StmtKind::Assign {
@@ -2098,6 +2228,7 @@ impl<'a> Parser<'a> {
                     value,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             }),
             ExprKind::Index { object, index } => Some(Stmt {
                 kind: StmtKind::Assign {
@@ -2110,6 +2241,7 @@ impl<'a> Parser<'a> {
                     value,
                 },
                 span: start.merge(end),
+                visibility: Visibility::Default,
             }),
             _ => {
                 self.error(
@@ -2304,13 +2436,20 @@ impl<'a> Parser<'a> {
             });
         }
 
-        let name = if matches!(self.peek(), TokenKind::KwSet) {
+        let canonical = if matches!(self.peek(), TokenKind::KwSet) {
             self.advance();
             "Set".to_string()
         } else {
-            self.expect_ident("type name")?
+            let mut segs = vec![self.expect_ident("type name")?];
+            while self.eat(&TokenKind::ColonColon) {
+                segs.push(self.expect_ident("type path segment")?);
+            }
+            if segs.len() == 1 {
+                normalize_type_name(&segs[0])
+            } else {
+                segs.join("::")
+            }
         };
-        let canonical = normalize_type_name(&name);
         let mut generics = Vec::new();
         if self.eat(&TokenKind::Lt) {
             while !self.is_eof() && !matches!(self.peek(), TokenKind::Gt) {
@@ -3061,6 +3200,16 @@ impl<'a> Parser<'a> {
                         segments.push(s);
                         end = sspan;
                     }
+                    let is_path_record_lit = matches!(self.peek(), TokenKind::LBrace)
+                        && (!self.stop_at_lbrace
+                            || (segments.last().is_some_and(|s| s.chars().next().is_some_and(|c| c.is_uppercase()))
+                                && (matches!(self.peek_non_newline_at(1).kind, TokenKind::RBrace)
+                                    || (matches!(self.peek_non_newline_at(1).kind, TokenKind::Ident(_))
+                                        && matches!(self.peek_non_newline_at(2).kind, TokenKind::Colon)))));
+                    if is_path_record_lit {
+                        self.advance();
+                        return self.parse_record_literal(segments.join("::"), start);
+                    }
                     return Some(Expr {
                         kind: ExprKind::Path(segments),
                         span: start.merge(end),
@@ -3206,6 +3355,7 @@ impl<'a> Parser<'a> {
                             stmts: vec![Stmt {
                                 kind: StmtKind::Yield(val),
                                 span: bspan,
+                                visibility: Visibility::Default,
                             }],
                             tail: None,
                         },
@@ -3221,6 +3371,7 @@ impl<'a> Parser<'a> {
                             stmts: vec![Stmt {
                                 kind: StmtKind::Return(Some(val)),
                                 span: bspan,
+                                visibility: Visibility::Default,
                             }],
                             tail: None,
                         },
@@ -3337,7 +3488,7 @@ impl<'a> Parser<'a> {
                     let (seg, _) = self.expect_path_segment("variant name")?;
                     path.push(seg);
                 }
-                if path.len() == 1 && self.eat(&TokenKind::LBrace) {
+                if self.eat(&TokenKind::LBrace) {
                     let mut fields = Vec::new();
                     while !self.is_eof() && !matches!(self.peek(), TokenKind::RBrace) {
                         let fspan = self.peek_span();
@@ -3354,7 +3505,7 @@ impl<'a> Parser<'a> {
                     }
                     let rbr = self.expect_token(TokenKind::RBrace, "`}`")?;
                     Some(Pattern::Record {
-                        name,
+                        name: path.join("::"),
                         fields,
                         span: start.merge(rbr.span),
                     })

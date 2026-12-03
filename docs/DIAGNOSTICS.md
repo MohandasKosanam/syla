@@ -47,6 +47,7 @@ Let good be 12.5.
 | `E0120` | Module / dependency load error | I/O error reading imported `.syl` file or resolving package dependency. |
 | `E0121` | Module not found | `Use module ...` path does not resolve locally, in `[paths].module_paths`, or in `[dependencies]`. |
 | `E0122` | Module path escapes permitted root | `Use module ...` contains `..`/rooted segments or canonicalizes outside project/search/dependency roots (enforced in CLI and LSP). |
+| `E0123` | Circular module dependency | Recursive `Use module ...` imports form a cycle across `.syl` files. |
 | `E0150` | Invalid grammar extension syntax | Malformed `Extend grammar rule "..." => ...`. |
 | `E0151` | Unknown grammar extension | Unregistered `Use extension "..."` bundle. |
 | `E0152` | Ambiguous grammar extension | Rule collides with core keyword or duplicate rule. |
@@ -94,6 +95,7 @@ Let ok be 1 < x and x < 10.
 | `E0222` | Non-exhaustive `match` expression | `Match` arms do not cover all variants or lack a catch-all `_` arm. |
 | `E0223` | Invalid trait implementation | `impl Trait for Type` omits required methods, has mismatched signatures, or defines unknown trait methods. |
 | `E0224` | Trait bound not satisfied | Type argument passed to a generic function or type does not implement the required trait bound. |
+| `E0225` | Private module item is inaccessible | Item marked `private` / `priv` accessed outside its defining module. |
 | `E0226` | Duplicate declaration | Duplicate trait, type, function, or trait implementation declaration in scope. |
 
 **Example (`E0205`):**

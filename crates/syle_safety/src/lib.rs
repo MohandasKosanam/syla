@@ -433,6 +433,12 @@ impl<'a> SafetyAnalyzer<'a> {
             }
 
             StmtKind::ImplBlock { target, methods, .. } => {
+                let canon_target = self
+                    .checked
+                    .resolved_symbols
+                    .get(&(stmt.span.file_id.0, stmt.span.start, stmt.span.end))
+                    .map(String::as_str)
+                    .unwrap_or(target.as_str());
                 for m in methods {
                     let prev = self.in_function;
                     self.in_function = true;
@@ -440,7 +446,7 @@ impl<'a> SafetyAnalyzer<'a> {
                     let sig = self
                         .checked
                         .methods
-                        .get(&(target.clone(), m.name.clone()));
+                        .get(&(canon_target.to_string(), m.name.clone()));
                     for p in &m.params {
                         let base_ty = sig
                             .and_then(|s| s.params.iter().find(|(n, _, _)| n == &p.name))
@@ -1004,11 +1010,16 @@ impl<'a> SafetyAnalyzer<'a> {
                 self.merge_all_branch_states(&[then_s, else_s]);
             }
             ExprKind::Call { callee, args } => {
-                let full_path = match &callee.kind {
+                let resolved = self
+                    .checked
+                    .resolved_symbols
+                    .get(&(callee.span.file_id.0, callee.span.start, callee.span.end))
+                    .cloned();
+                let full_path = resolved.or_else(|| match &callee.kind {
                     ExprKind::Ident(n) => Some(n.clone()),
                     ExprKind::Path(p) => Some(p.join("::")),
                     _ => None,
-                };
+                });
                 let sig_params = full_path
                     .as_ref()
                     .and_then(|n| self.checked.functions.get(n))

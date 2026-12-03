@@ -45,6 +45,24 @@ fn needs_blank_line(prev: &Stmt, cur: &Stmt) -> bool {
 }
 
 fn format_stmt(stmt: &Stmt, indent: usize, indent_unit: &str, out: &mut String) {
+    let vis_prefix = match stmt.visibility {
+        Visibility::Default => "",
+        Visibility::Public => "public ",
+        Visibility::Private => "private ",
+    };
+    if !vis_prefix.is_empty() {
+        let pad = indent_unit.repeat(indent);
+        let mut inner = String::new();
+        format_stmt_unprefixed(stmt, indent, indent_unit, &mut inner);
+        out.push_str(&pad);
+        out.push_str(vis_prefix);
+        out.push_str(inner.strip_prefix(&pad).unwrap_or(&inner));
+    } else {
+        format_stmt_unprefixed(stmt, indent, indent_unit, out);
+    }
+}
+
+fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &mut String) {
     let pad = indent_unit.repeat(indent);
     match &stmt.kind {
         StmtKind::EditionDecl(y) => {
