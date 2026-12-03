@@ -754,22 +754,7 @@ impl Vm {
                 "to_list" => Ok(set_to_list_val(&s)),
                 _ => Err(format!("Unknown Set method `{}`", method)),
             },
-            Value::Channel(ch) => match method {
-                "send" => {
-                    ch.0.lock()
-                        .unwrap()
-                        .send(args[0].clone())
-                        .map_err(|e| format!("Channel send failed: {}", e))?;
-                    Ok(Value::Unit)
-                }
-                "recv" => ch
-                    .1
-                    .lock()
-                    .unwrap()
-                    .recv()
-                    .map_err(|e| format!("Channel recv failed: {}", e)),
-                _ => Err(format!("Unknown Channel method `{}`", method)),
-            },
+            Value::Channel(ch) => ch.dispatch_method(method, &args),
             Value::Variant {
                 choice,
                 variant,

@@ -3803,7 +3803,32 @@ fn lookup_builtin_method(receiver_ty: &Type, method: &str) -> Option<ResolvedTar
         }
         Type::Channel(elem) => match method {
             "send" => mk(format!("fn Channel.send(&self, item: {}) -> Unit", elem), Type::Unit, false),
+            "try_send" => mk(
+                format!("fn Channel.try_send(&self, item: {}) -> Result<Unit, String>", elem),
+                Type::Result(Box::new(Type::Unit), Box::new(Type::String)),
+                false,
+            ),
+            "send_result" => mk(
+                format!("fn Channel.send_result(&self, item: {}) -> Result<Unit, String>", elem),
+                Type::Result(Box::new(Type::Unit), Box::new(Type::String)),
+                false,
+            ),
             "recv" => mk(format!("fn Channel.recv(&self) -> {}", elem), (**elem).clone(), false),
+            "recv_result" => mk(
+                format!("fn Channel.recv_result(&self) -> Result<{}, String>", elem),
+                Type::Result(elem.clone(), Box::new(Type::String)),
+                false,
+            ),
+            "try_recv" => mk(
+                format!("fn Channel.try_recv(&self) -> Result<Option<{}>, String>", elem),
+                Type::Result(Box::new(Type::Option(elem.clone())), Box::new(Type::String)),
+                false,
+            ),
+            "close" => mk("fn Channel.close(&self) -> Boolean".into(), Type::Boolean, false),
+            "is_closed" => mk("fn Channel.is_closed(&self) -> Boolean".into(), Type::Boolean, false),
+            "len" => mk("fn Channel.len(&self) -> Integer".into(), Type::Integer, false),
+            "is_empty" => mk("fn Channel.is_empty(&self) -> Boolean".into(), Type::Boolean, false),
+            "capacity" => mk("fn Channel.capacity(&self) -> Option<Integer>".into(), Type::Option(Box::new(Type::Integer)), false),
             _ => None,
         },
         Type::Option(inner) => match method {

@@ -1,12 +1,12 @@
 //! Modular Syle runtime values, standard library modules, JSON engine, and capability sandbox.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use syle_types::Capability;
@@ -49,8 +49,189 @@ impl RuntimePolicy {
     }
 }
 
+pub const MAX_CHANNEL_CAPACITY: usize = 1_000_000;
+
+#[derive(Debug)]
+struct ChannelState {
+    queue: VecDeque<Value>,
+    cap: Option<usize>,
+    closed: bool,
+}
+
+/// Bounded and closeable FIFO channel shared safely across concurrent tasks.
+#[derive(Debug)]
+pub struct SyleChannel {
+    state: Mutex<ChannelState>,
+    not_empty: Condvar,
+    not_full: Condvar,
+}
+
+impl SyleChannel {
+    pub fn new_unbounded() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ChannelState {
+                queue: VecDeque::new(),
+                cap: None,
+                closed: false,
+            }),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+        })
+    }
+
+    pub fn new_bounded(cap: i64) -> Result<Arc<Self>, String> {
+        if cap < 1 || cap as u64 > MAX_CHANNEL_CAPACITY as u64 {
+            return Err(format!(
+                "Channel::bounded capacity must be between 1 and {}, got {}",
+                MAX_CHANNEL_CAPACITY, cap
+            ));
+        }
+        let cap = cap as usize;
+        Ok(Arc::new(Self {
+            state: Mutex::new(ChannelState {
+                queue: VecDeque::with_capacity(cap.min(64)),
+                cap: Some(cap),
+                closed: false,
+            }),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+        }))
+    }
+
+    pub fn send(&self, val: Value) -> Result<(), String> {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if st.closed {
+                return Err("Channel send failed: channel is closed".to_string());
+            }
+            if st.cap.is_none_or(|c| st.queue.len() < c) {
+                st.queue.push_back(val);
+                self.not_empty.notify_one();
+                return Ok(());
+            }
+            st = self.not_full.wait(st).unwrap();
+        }
+    }
+
+    pub fn send_result(&self, val: Value) -> Value {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if st.closed {
+                return make_err("Channel closed");
+            }
+            if st.cap.is_none_or(|c| st.queue.len() < c) {
+                st.queue.push_back(val);
+                self.not_empty.notify_one();
+                return make_ok(Value::Unit);
+            }
+            st = self.not_full.wait(st).unwrap();
+        }
+    }
+
+    pub fn try_send(&self, val: Value) -> Value {
+        let mut st = self.state.lock().unwrap();
+        if st.closed {
+            return make_err("Channel closed");
+        }
+        if st.cap.is_some_and(|c| st.queue.len() >= c) {
+            return make_err("Channel full");
+        }
+        st.queue.push_back(val);
+        self.not_empty.notify_one();
+        make_ok(Value::Unit)
+    }
+
+    pub fn recv(&self) -> Result<Value, String> {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if let Some(v) = st.queue.pop_front() {
+                self.not_full.notify_one();
+                return Ok(v);
+            }
+            if st.closed {
+                return Err("Channel recv failed: channel is closed".to_string());
+            }
+            st = self.not_empty.wait(st).unwrap();
+        }
+    }
+
+    pub fn recv_result(&self) -> Value {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if let Some(v) = st.queue.pop_front() {
+                self.not_full.notify_one();
+                return make_ok(v);
+            }
+            if st.closed {
+                return make_err("Channel closed");
+            }
+            st = self.not_empty.wait(st).unwrap();
+        }
+    }
+
+    pub fn try_recv(&self) -> Value {
+        let mut st = self.state.lock().unwrap();
+        if let Some(v) = st.queue.pop_front() {
+            self.not_full.notify_one();
+            return make_ok(make_some(v));
+        }
+        if st.closed {
+            return make_err("Channel closed");
+        }
+        make_ok(make_none())
+    }
+
+    pub fn close(&self) -> bool {
+        let mut st = self.state.lock().unwrap();
+        let changed = !st.closed;
+        st.closed = true;
+        self.not_empty.notify_all();
+        self.not_full.notify_all();
+        changed
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.state.lock().unwrap().closed
+    }
+
+    pub fn len(&self) -> i64 {
+        self.state.lock().unwrap().queue.len() as i64
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.state.lock().unwrap().queue.is_empty()
+    }
+
+    pub fn capacity(&self) -> Option<i64> {
+        self.state.lock().unwrap().cap.map(|c| c as i64)
+    }
+
+    pub fn dispatch_method(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+        match method {
+            "send" => {
+                self.send(args[0].clone())?;
+                Ok(Value::Unit)
+            }
+            "try_send" => Ok(self.try_send(args[0].clone())),
+            "send_result" => Ok(self.send_result(args[0].clone())),
+            "recv" => self.recv(),
+            "recv_result" => Ok(self.recv_result()),
+            "try_recv" => Ok(self.try_recv()),
+            "close" => Ok(Value::Bool(self.close())),
+            "is_closed" => Ok(Value::Bool(self.is_closed())),
+            "len" => Ok(Value::Int(self.len())),
+            "is_empty" => Ok(Value::Bool(self.is_empty())),
+            "capacity" => Ok(match self.capacity() {
+                Some(c) => make_some(Value::Int(c)),
+                None => make_none(),
+            }),
+            _ => Err(format!("Unknown Channel method `{}`", method)),
+        }
+    }
+}
+
 pub type TaskHandle = Arc<Mutex<Option<JoinHandle<Result<Value, String>>>>>;
-pub type ChannelPair = Arc<(Mutex<mpsc::Sender<Value>>, Mutex<mpsc::Receiver<Value>>)>;
+pub type ChannelHandle = Arc<SyleChannel>;
 
 /// Thread-safe dynamic representation of Syle runtime values.
 #[derive(Clone)]
@@ -79,7 +260,7 @@ pub enum Value {
         captures: Vec<Value>,
     },
     Task(TaskHandle),
-    Channel(ChannelPair),
+    Channel(ChannelHandle),
     /// Borrowed wrapper referencing an underlying value cleanly.
     Ref {
         mutable: bool,
@@ -406,6 +587,7 @@ pub fn call_builtin(
             Value::List(l) => Ok(Value::Int(l.lock().unwrap().len() as i64)),
             Value::Map(m) => Ok(Value::Int(m.lock().unwrap().len() as i64)),
             Value::Set(s) => Ok(Value::Int(s.lock().unwrap().len() as i64)),
+            Value::Channel(c) => Ok(Value::Int(c.len())),
             other => Err(format!("`len` not supported for `{}`", other.type_name())),
         },
         "Set::new" | "collections::set_new" => Ok(make_set()),
@@ -464,8 +646,23 @@ pub fn call_builtin(
         },
         "type_of" => Ok(Value::String(args[0].type_name().to_string())),
         "channel" | "Channel::new" => {
-            let (tx, rx) = mpsc::channel();
-            Ok(Value::Channel(Arc::new((Mutex::new(tx), Mutex::new(rx)))))
+            if policy.denied.contains(&Capability::Concurrency) {
+                return Err(
+                    "Security error [E0403]: Capability `Concurrency` was explicitly denied by the runtime sandbox."
+                        .into(),
+                );
+            }
+            Ok(Value::Channel(SyleChannel::new_unbounded()))
+        }
+        "Channel::bounded" => {
+            if policy.denied.contains(&Capability::Concurrency) {
+                return Err(
+                    "Security error [E0403]: Capability `Concurrency` was explicitly denied by the runtime sandbox."
+                        .into(),
+                );
+            }
+            let cap = as_int(&deref(0))?;
+            Ok(Value::Channel(SyleChannel::new_bounded(cap)?))
         }
         "join" => match deref(0) {
             Value::Task(handle) => {

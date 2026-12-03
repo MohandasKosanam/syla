@@ -123,7 +123,10 @@ fn stdlib_namespace_items(ns: &str) -> Vec<(&'static str, &'static str, &'static
             ("call", "fn(&String, &String, &String) -> Result<String, String>", "Call Python module function with JSON args [PythonHost]"),
         ],
         "Set" => vec![("new", "fn() -> Set<T>", "Create empty Set")],
-        "Channel" => vec![("new", "fn() -> Channel<T>", "Create typed message channel [Concurrency]")],
+        "Channel" => vec![
+            ("new", "fn() -> Channel<T>", "Create unbounded typed channel [Concurrency]"),
+            ("bounded", "fn(capacity: Integer) -> Channel<T>", "Create bounded typed channel with backpressure [Concurrency]"),
+        ],
         "Option" => vec![
             ("Some", "Some(value)", "Present Option variant"),
             ("None", "None", "Empty Option variant"),
@@ -523,7 +526,16 @@ fn push_member_completions(
         ],
         Some(Type::Channel(_)) => &[
             ("send", "fn(&self, item: T) -> Unit"),
+            ("try_send", "fn(&self, item: T) -> Result<Unit, String>"),
+            ("send_result", "fn(&self, item: T) -> Result<Unit, String>"),
             ("recv", "fn(&self) -> T"),
+            ("recv_result", "fn(&self) -> Result<T, String>"),
+            ("try_recv", "fn(&self) -> Result<Option<T>, String>"),
+            ("close", "fn(&self) -> Boolean"),
+            ("is_closed", "fn(&self) -> Boolean"),
+            ("len", "fn(&self) -> Integer"),
+            ("is_empty", "fn(&self) -> Boolean"),
+            ("capacity", "fn(&self) -> Option<Integer>"),
         ],
         _ => &[],
     };

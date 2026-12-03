@@ -583,6 +583,13 @@ impl SemanticAnalyzer {
         add_fn(funcs, "join", vec![("task", OwnershipMode::Owned, Type::Task(Box::new(Type::Any)))], Type::Any, None);
         add_fn(funcs, "channel", vec![], Type::Channel(Box::new(Type::Any)), None);
         add_fn(funcs, "Channel::new", vec![], Type::Channel(Box::new(Type::Any)), None);
+        add_fn(
+            funcs,
+            "Channel::bounded",
+            vec![("capacity", OwnershipMode::Default, Type::Integer)],
+            Type::Channel(Box::new(Type::Any)),
+            None,
+        );
         add_fn(funcs, "Some", vec![("value", OwnershipMode::Default, Type::Any)], Type::Option(Box::new(Type::Any)), None);
         add_fn(funcs, "Option::Some", vec![("value", OwnershipMode::Default, Type::Any)], Type::Option(Box::new(Type::Any)), None);
         add_fn(funcs, "Ok", vec![("value", OwnershipMode::Default, Type::Any)], Type::Result(Box::new(Type::Any), Box::new(Type::String)), None);
@@ -3597,12 +3604,45 @@ impl SemanticAnalyzer {
             },
             Type::Channel(elem) => match method {
                 "send" => {
-                    if let Some(arg) = arg_types.first() {
+                    if self.expect_method_arity("Channel", method, 1, arg_types.len(), span)
+                        && let Some(arg) = arg_types.first()
+                    {
                         self.expect_type(arg, &elem, args[0].span, "channel send");
                     }
                     Type::Unit
                 }
-                "recv" => *elem,
+                "try_send" | "send_result" => {
+                    if self.expect_method_arity("Channel", method, 1, arg_types.len(), span)
+                        && let Some(arg) = arg_types.first()
+                    {
+                        self.expect_type(arg, &elem, args[0].span, "channel send");
+                    }
+                    Type::Result(Box::new(Type::Unit), Box::new(Type::String))
+                }
+                "recv" => {
+                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
+                    *elem
+                }
+                "recv_result" => {
+                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
+                    Type::Result(elem, Box::new(Type::String))
+                }
+                "try_recv" => {
+                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
+                    Type::Result(Box::new(Type::Option(elem)), Box::new(Type::String))
+                }
+                "close" | "is_closed" | "is_empty" => {
+                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
+                    Type::Boolean
+                }
+                "len" => {
+                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
+                    Type::Integer
+                }
+                "capacity" => {
+                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
+                    Type::Option(Box::new(Type::Integer))
+                }
                 _ => {
                     self.error("E0211", "Unknown Channel method", format!("`Channel` has no method `{}`.", method), span, None);
                     Type::Error

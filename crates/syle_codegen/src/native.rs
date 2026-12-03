@@ -578,11 +578,11 @@ fn emit_instr(out: &mut String, instr: &IrInstr) {
 }
 
 const NATIVE_PRELUDE: &str = r#"
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -665,6 +665,161 @@ fn syle_fail(msg: &str) -> ! {
     std::process::exit(1);
 }
 
+const MAX_CHANNEL_CAPACITY: usize = 1_000_000;
+
+struct SyleChannelState {
+    queue: VecDeque<SyleVal>,
+    cap: Option<usize>,
+    closed: bool,
+}
+
+struct SyleChannel {
+    state: Mutex<SyleChannelState>,
+    not_empty: Condvar,
+    not_full: Condvar,
+}
+
+impl SyleChannel {
+    fn new_unbounded() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(SyleChannelState {
+                queue: VecDeque::new(),
+                cap: None,
+                closed: false,
+            }),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+        })
+    }
+
+    fn new_bounded(cap: i64) -> Arc<Self> {
+        if cap < 1 || cap as u64 > MAX_CHANNEL_CAPACITY as u64 {
+            syle_fail(&format!(
+                "Channel::bounded capacity must be between 1 and {}, got {}",
+                MAX_CHANNEL_CAPACITY, cap
+            ));
+        }
+        let cap = cap as usize;
+        Arc::new(Self {
+            state: Mutex::new(SyleChannelState {
+                queue: VecDeque::with_capacity(cap.min(64)),
+                cap: Some(cap),
+                closed: false,
+            }),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+        })
+    }
+
+    fn send(&self, val: SyleVal) {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if st.closed {
+                syle_fail("Channel send failed: channel is closed");
+            }
+            if st.cap.is_none_or(|c| st.queue.len() < c) {
+                st.queue.push_back(val);
+                self.not_empty.notify_one();
+                return;
+            }
+            st = self.not_full.wait(st).unwrap();
+        }
+    }
+
+    fn send_result(&self, val: SyleVal) -> SyleVal {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if st.closed {
+                return make_err("Channel closed".to_string());
+            }
+            if st.cap.is_none_or(|c| st.queue.len() < c) {
+                st.queue.push_back(val);
+                self.not_empty.notify_one();
+                return make_ok(SyleVal::Unit);
+            }
+            st = self.not_full.wait(st).unwrap();
+        }
+    }
+
+    fn try_send(&self, val: SyleVal) -> SyleVal {
+        let mut st = self.state.lock().unwrap();
+        if st.closed {
+            return make_err("Channel closed".to_string());
+        }
+        if st.cap.is_some_and(|c| st.queue.len() >= c) {
+            return make_err("Channel full".to_string());
+        }
+        st.queue.push_back(val);
+        self.not_empty.notify_one();
+        make_ok(SyleVal::Unit)
+    }
+
+    fn recv(&self) -> SyleVal {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if let Some(v) = st.queue.pop_front() {
+                self.not_full.notify_one();
+                return v;
+            }
+            if st.closed {
+                syle_fail("Channel recv failed: channel is closed");
+            }
+            st = self.not_empty.wait(st).unwrap();
+        }
+    }
+
+    fn recv_result(&self) -> SyleVal {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if let Some(v) = st.queue.pop_front() {
+                self.not_full.notify_one();
+                return make_ok(v);
+            }
+            if st.closed {
+                return make_err("Channel closed".to_string());
+            }
+            st = self.not_empty.wait(st).unwrap();
+        }
+    }
+
+    fn try_recv(&self) -> SyleVal {
+        let mut st = self.state.lock().unwrap();
+        if let Some(v) = st.queue.pop_front() {
+            self.not_full.notify_one();
+            return make_ok(make_some(v));
+        }
+        if st.closed {
+            return make_err("Channel closed".to_string());
+        }
+        make_ok(make_none())
+    }
+
+    fn close(&self) -> bool {
+        let mut st = self.state.lock().unwrap();
+        let changed = !st.closed;
+        st.closed = true;
+        self.not_empty.notify_all();
+        self.not_full.notify_all();
+        changed
+    }
+
+    fn is_closed(&self) -> bool {
+        self.state.lock().unwrap().closed
+    }
+
+    fn len(&self) -> i64 {
+        self.state.lock().unwrap().queue.len() as i64
+    }
+
+    fn is_empty(&self) -> bool {
+        self.state.lock().unwrap().queue.is_empty()
+    }
+
+    fn capacity(&self) -> Option<i64> {
+        self.state.lock().unwrap().cap.map(|c| c as i64)
+    }
+}
+
 #[derive(Clone)]
 enum SyleVal {
     Int(i64),
@@ -681,7 +836,7 @@ enum SyleVal {
     Variant(String, String, Vec<SyleVal>),
     Closure(String, Vec<SyleVal>),
     Task(Arc<Mutex<Option<JoinHandle<SyleVal>>>>),
-    Channel(Arc<(Mutex<mpsc::Sender<SyleVal>>, Mutex<mpsc::Receiver<SyleVal>>)>),
+    Channel(Arc<SyleChannel>),
 }
 
 impl PartialEq for SyleVal {
@@ -1548,10 +1703,22 @@ fn syle_method(recv: &SyleVal, method: &str, args: Vec<SyleVal>) -> SyleVal {
         },
         SyleVal::Channel(ch) => match method {
             "send" => {
-                ch.0.lock().unwrap().send(args[0].clone()).unwrap_or_else(|e| syle_fail(&format!("Channel send failed: {}", e)));
+                ch.send(args[0].clone());
                 SyleVal::Unit
             }
-            "recv" => ch.1.lock().unwrap().recv().unwrap_or_else(|e| syle_fail(&format!("Channel recv failed: {}", e))),
+            "try_send" => ch.try_send(args[0].clone()),
+            "send_result" => ch.send_result(args[0].clone()),
+            "recv" => ch.recv(),
+            "recv_result" => ch.recv_result(),
+            "try_recv" => ch.try_recv(),
+            "close" => SyleVal::Bool(ch.close()),
+            "is_closed" => SyleVal::Bool(ch.is_closed()),
+            "len" => SyleVal::Int(ch.len()),
+            "is_empty" => SyleVal::Bool(ch.is_empty()),
+            "capacity" => match ch.capacity() {
+                Some(c) => make_some(SyleVal::Int(c)),
+                None => make_none(),
+            },
             _ => syle_fail(&format!("Unknown Channel method `{}`", method)),
         },
         other => syle_fail(&format!("Type `{}` has no method `{}`", other.type_name(), method)),
@@ -1565,6 +1732,7 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
             SyleVal::List(l) => SyleVal::Int(l.lock().unwrap().len() as i64),
             SyleVal::Map(m) => SyleVal::Int(m.lock().unwrap().len() as i64),
             SyleVal::Set(s) => SyleVal::Int(s.lock().unwrap().len() as i64),
+            SyleVal::Channel(c) => SyleVal::Int(c.len()),
             other => syle_fail(&format!("`len` not supported for `{}`", other.type_name())),
         },
         "Set::new" | "collections::set_new" => SyleVal::Set(Arc::new(Mutex::new(Vec::new()))),
@@ -1591,10 +1759,8 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
             SyleVal::List(Arc::new(Mutex::new((s..e).map(SyleVal::Int).collect())))
         }
         "type_of" => SyleVal::Str(args[0].type_name().to_string()),
-        "channel" | "Channel::new" => {
-            let (tx, rx) = mpsc::channel();
-            SyleVal::Channel(Arc::new((Mutex::new(tx), Mutex::new(rx))))
-        }
+        "channel" | "Channel::new" => SyleVal::Channel(SyleChannel::new_unbounded()),
+        "Channel::bounded" => SyleVal::Channel(SyleChannel::new_bounded(as_int(&args[0]))),
         "join" => args[0].await_task(),
 
         // std::math

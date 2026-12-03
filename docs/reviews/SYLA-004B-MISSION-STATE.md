@@ -4,7 +4,7 @@
 - **Branch:** `syle-autonomous-correction`
 - **Recovery Base Checkpoint:** `1fd6afa` (parent `9a0da25`), clean tree
 - **Remote Destination:** `origin` -> `https://github.com/MohandasKosanam/syle-a.git` (`main` and `v1.0.0` at `e7c8b19`; `gh` authenticated as `MohandasKosanam`)
-- **Current Phase:** Completed Phase A (`.syla` canonical source extension migration); starting Phases B–C (bounded & closeable channels + synchronization)
+- **Current Phase:** Completed Phases B–C (bounded & closeable channels); starting Phases D–F (structured task scopes, cooperative cancellation & resource limits)
 
 ## Verified Baseline Reproduction (`1fd6afa`)
 - `git status --short`: clean working tree (0 modified/untracked files)
@@ -18,9 +18,9 @@
 ## Completed Objectives
 - [x] Baseline recovery & Freebuff handoff verification (`213` tests, clean tree, `origin` verified)
 - [x] Phase A: `.syla` canonical source migration + dedicated verified commit + `docs/SOURCE_EXTENSION_MIGRATION.md` (`cargo clippy --workspace --all-targets --locked -- -D warnings` exit 0; `SYLE_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast`: **215 passed, 0 failed, 0 ignored, 0 SKIPPED**)
+- [x] Phase B–C: Bounded & closeable channels, backpressure, synchronization & ownership tests (`bounded_channels`: **7/7 passed**, `syle_lsp`: **10/10 passed**, `execution_model`: **9/9 passed**, `wasm_execution_profile`: **6/6 passed**, `release_v1`: **1/1 passed**; VM + Native + WASM single-threaded + C99 rejection)
 
 ## Pending Objectives
-- [ ] Phase B–C: Bounded & closeable channels, backpressure, synchronization & ownership tests
 - [ ] Phase D–F: Structured task scopes, cooperative cancellation & runtime resource limits
 - [ ] Phase G: WASM `--execution-profile` & C99 boundaries for new execution primitives
 - [ ] Phase H–J: Evaluate & implement/defer genuine async executor, typed EventBus, deterministic reactive cells
@@ -31,4 +31,4 @@
 - None.
 
 ## Exact Next Engineering Action
-1. Execute Phases B & C: implement bounded & closeable `Channel<T>` with backpressure, explicit close lifecycle, sender/receiver failure distinction (`send`/`try_send`/`send_result`/`recv`/`try_recv`/`recv_result`/`close`/`is_closed`/`len`/`capacity`), ownership move verification, single-threaded WASM queue parity + explicit trap rules, and C99 explicit rejection, covered by deterministic `bounded_channels` adversarial tests.
+1. Execute Phases D, E & F: implement structured task scopes (`TaskScope`), cooperative `CancellationToken` integrated cleanly into blocking channel operations (`send`/`send_result`/`recv`/`recv_result`), and runtime resource limits (`MAX_ACTIVE_TASKS`, capacity/task bounds) across VM and Native (plus explicit WASM `--execution-profile single-threaded` and C99 boundaries), verified by `structured_concurrency` tests without sleeps.

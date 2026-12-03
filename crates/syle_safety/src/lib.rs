@@ -1334,7 +1334,7 @@ impl<'a> SafetyAnalyzer<'a> {
                                 self.check_expr_move(a);
                             }
                         }
-                    } else if matches!(method.as_str(), "push" | "insert" | "send") {
+                    } else if matches!(method.as_str(), "push" | "insert" | "send" | "try_send" | "send_result") {
                         self.check_expr_move(a);
                     } else {
                         self.check_expr_borrow(a);

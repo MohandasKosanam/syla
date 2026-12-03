@@ -379,7 +379,10 @@ fn enforce_expr_capabilities(expr: &Expr, manifest: &SyleManifest, bag: &mut Dia
         ExprKind::Call { callee, args } => {
             let is_channel = match &callee.kind {
                 ExprKind::Ident(n) => n == "channel",
-                ExprKind::Path(p) => p.join("::") == "Channel::new",
+                ExprKind::Path(p) => {
+                    let s = p.join("::");
+                    s == "Channel::new" || s == "Channel::bounded"
+                }
                 _ => false,
             };
             if is_channel
