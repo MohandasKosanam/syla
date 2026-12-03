@@ -114,6 +114,8 @@ Measured via `syle bench benchmarks --iterations 5` (process-per-run wall time f
 - [Live Browser WASM Playground (GitHub Pages)](https://mohandaskosanam.github.io/syle-a/) / [Source](playground/index.html)
 - [VS Code Extension](editors/vscode/)
 - [Conformance Suite](conformance/spec_suite.syl)
+- [Application Qualification Suite](examples/apps/) — 8 applications + 3 dual English/concise pairs
+- [Backend Support Matrix](docs/BACKENDS.md)
 
 ---
 

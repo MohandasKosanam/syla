@@ -101,3 +101,61 @@ Declare required capabilities explicitly with `Require capability FileRead, File
 - Package management (`syle.toml` `[dependencies]` + `syle.lock`):
   - Local path dependencies (`[dependencies] name = { path = "../dep", version = "0.1.0" }`).
   - `syle pkg lock` writes deterministic SHA-256 `syle.lock`; `syle pkg audit` and compiler checks enforce transitive capability bounds against root `syle.toml`.
+
+## 11. Numeric, Conversion & Equality Semantics (normative)
+
+These rules are identical on the VM, the Rust-mediated native backend, the C99
+backend and the WebAssembly backend, and are covered by
+`crates/syle_cli/tests/semantic_edge_cases.rs`.
+
+- `Integer` arithmetic (`+`, `-`, `*`, `**`) wraps modulo 2^64 (two's-complement).
+  Wrapping is a specified result: `2 ** 63` is `-9223372036854775808`.
+- `/` and `%` truncate toward zero; a zero divisor traps. `i64::MIN / -1` traps
+  (result not representable); `i64::MIN % -1` is `0`.
+- Integer `**` with a negative exponent traps; convert operands to `Float` to use
+  fractional exponents. Exponentiation is O(log |b|) with wrapping multiplication.
+- `Float` `/` by `0.0` traps; `Float` `%` is `fmod`; `Float` `**` is IEEE `pow`.
+- `Float -> Integer` conversions (`to_int`, `as Integer`) reject NaN, infinities and
+  values outside the `i64` range instead of saturating.
+- `Integer -> Character` accepts only Unicode scalar values; surrogates
+  (`U+D800..=U+DFFF`) and values above `U+10FFFF` are rejected.
+- Structural equality is defined for lists and tuples (ordered), sets (cardinality
+  plus membership), maps and records (by key, order-independent) and choices
+  (choice name, variant name and payload). Characters order by scalar value.
+- Match guards are evaluated left to right; a failing guard runs the arm's scope
+  cleanup and falls through to the next arm.
+
+## 12. Console Input
+
+```syl
+Require capability Console.
+Use module std::sys.
+Use module std::text.
+
+Let mutable done be false.
+While not done do:
+    Let maybe be sys::read_line_opt("value: ").
+    Match maybe:
+        case Some(line) =>
+            Match text::parse_int(line):
+                case Ok(n) => Yield n * 2.
+                case Err(msg) => Yield "invalid: " + msg.
+            End.
+        case None =>
+            Set done to true.
+    End.
+End.
+```
+
+- `sys::read_line(prompt) -> String` strips the trailing CR/LF and returns `""` at
+  end of input (compatibility behavior).
+- `sys::read_line_opt(prompt) -> Option<String>` returns `None` at end of input and
+  `Some(line)` otherwise, so redirected or piped input can be consumed until EOF.
+  A final line without a trailing newline is still returned.
+- Both require the `Console` capability (allowed by default, deniable). No
+  declaration, operator or cast reads input implicitly, and parsing never grants
+  a capability. Host I/O failures surface as runtime errors rather than empty
+  strings.
+- Redirection works unchanged: `printf '4\n6\n' | syle run program.syl`, and a
+  `syle.toml` `[capabilities]` policy or `--deny-capability Console` produces
+  `E0403` before any byte is read.

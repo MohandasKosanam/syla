@@ -1,0 +1,59 @@
+id	area	requirement	status	backend_evidence	notes
+A1	Deep semantics	Integer overflow is specified, not accidental	VERIFIED	VM/Native/WASM/C99 semantics test	numeric_boundary_semantics_parity: 2**63 wraps to i64::MIN
+A2	Deep semantics	Division and remainder edge cases	VERIFIED	VM/Native/WASM/C99 semantics + trap tests	i64::MIN/-1 traps, i64::MIN%-1 = 0, zero divisor traps
+A3	Deep semantics	Numeric conversions are validated	VERIFIED	VM/Native/WASM/C99 trap tests	NaN/inf/out-of-range Float->Int trailing tests; stdlib divergence fixed
+A4	Deep semantics	Unicode scalar validation	VERIFIED	VM/Native/WASM/C99 trap tests	U+D800, U+110000, negative rejected; valid scalar round-trips
+A5	Deep semantics	Floating-point behavior is consistent	VERIFIED	VM/Native/WASM/C99 trap + parity tests	fmod, IEEE pow, float division by zero traps
+A6	Deep semantics	Equality and ordering are defined	VERIFIED	VM/Native/WASM/C99 structural equality test	WASM tuple arity defect fixed; C99 deep equality added
+A7	Deep semantics	Generic substitution and trait constraints	VERIFIED	VM/Native/WASM/C99 spec suite + application 7	E0224 help text added; E0226 duplicate method rejection added
+A8	Deep semantics	Pattern exhaustiveness and guarded arms	VERIFIED	VM/Native/WASM/C99 guard test + spec suite	E0222 unchanged; guard-failure scope drops fixed in IR
+A9	Deep semantics	Collection edge cases	VERIFIED	VM/Native/WASM/C99 collection test	sets by membership, maps sorted keys, map remove returns Option
+A10	Deep semantics	Optimizer equivalence	VERIFIED	workspace conformance tests + constant-fold trap preservation	Pow no longer DCE'd; folding matches runtime div/pow
+A11	Deep semantics	Evaluation order	VERIFIED	VM/Native/WASM/C99 guard ordering test	guards left-to-right, short-circuit preserved
+B1	Human expression	Controlled English grammar stays limited and deterministic	VERIFIED	parser tests + E0105 diagnostics tests	context-specific help for `is`/`the`/`that`; ambiguous prose rejected
+B2	Human expression	Punctuation-free forms where deterministic	VERIFIED	VM/Native/WASM/C99 `match ... with` test	colon still accepted; both lower identically
+B3	Human expression	Traditional and mathematical notation preserved	VERIFIED	conformance `all_four_syntax_styles...` + dual pairs	identical canonical IR
+B4	Human expression	Cross-form equivalence tested	VERIFIED	3 dual-form pairs across VM/native, IR byte-comparison	invoice, students, text statistics
+B5	Human expression	Ambiguity rejected rather than guessed	VERIFIED	adversarial + fuzz suites	E0105/E0107/E0110 behaviors unchanged
+C1	Interactive I/O	Explicit console output	VERIFIED	all backends	Yield
+C2	Interactive I/O	Reading input lines	VERIFIED	all backends	sys::read_line
+C3	Interactive I/O	Validated numeric input	VERIFIED	all backends	text::parse_int composed in calculator + EOF loop
+C4	Interactive I/O	EOF handling	VERIFIED	all backends	sys::read_line_opt returns None; WASM host signals -1
+C5	Interactive I/O	Repeated input and redirection	VERIFIED	all backends	console_io loop with piped stdin
+C6	Interactive I/O	Explicit I/O failures and runtime authorization	VERIFIED	VM/native	E0403 on denied Console; host I/O errors surface as runtime errors
+D1	Ownership	Move semantics and use-after-move	VERIFIED	conformance + adversarial E0301 tests	unchanged, regression-covered
+D2	Ownership	Copy vs move distinctions	VERIFIED	conformance ownership test	primitives/&T copy; heap types move
+D3	Ownership	Shared and exclusive borrowing	VERIFIED	conformance + adversarial E0302/E0303/E0304 tests	NLL expiry
+D4	Ownership	Indirect aliases and nested references	PARTIALLY_VERIFIED	adversarial tests + application restructuring	applications 3/6/7 exposed that methods taking self by value consume the receiver; borrow-parameter ergonomics remain limited
+D5	Ownership	Partial moves	VERIFIED	adversarial E0301 field-move tests	unchanged
+D6	Ownership	Closure captures and generic owned values	VERIFIED	spec suite closures + spawn capture tests	unchanged
+D7	Ownership	Branch/loop-dependent ownership, returned references	VERIFIED	adversarial E0305/E0306 tests	conservative rejection retained
+D8	Ownership	Resource cleanup	VERIFIED	IR scope-drop emission + guard-failure fix	deterministic Drop instructions at scope exit
+E1	Standard library	Text and Unicode APIs	VERIFIED	spec suite + application 4 + dual text stats	documented in LANGUAGE_SPEC/SEMANTICS
+E2	Standard library	Collections APIs	VERIFIED	spec suite + semantics test	deterministic ordering
+E3	Standard library	Mathematics and conversions	VERIFIED	semantics tests + trap tests	stdlib to_int aligned with VM cast
+E4	Standard library	Option/Result and iteration	VERIFIED	spec suite	combinators verified
+E5	Standard library	JSON, paths	VERIFIED	application 5 + spec suite	explicit validation of dynamic values
+E6	Standard library	Filesystem and time	VERIFIED	application 8 (fs), conformance (time)	capability-gated
+E7	Standard library	Console I/O documented with capability requirements	VERIFIED	console_io suite + docs updates	LANGUAGE_SPEC §12, SECURITY capability table
+F1	Backends	VM execution	VERIFIED	reference engine	all suites
+F2	Backends	Rust-mediated native execution	VERIFIED	compiled binaries executed	applications, parity, console, static apps
+F3	Backends	C99 execution with live MSVC	VERIFIED	MSVC 19.44 compiled + executed	C99 traps, collections, EOF loop, traits
+F4	Backends	WebAssembly execution	VERIFIED	Node v25 executes wasm	WASM traps, structural equality, EOF loop
+F5	Backends	Direct native codegen (Cranelift or x86-64)	DEFERRED	not implemented	rejected: no measured need; replaces verified working backends without a capability gain. Requirements and decision recorded in docs/BACKENDS.md
+G1	Interoperability	C ABI FFI across VM and native	VERIFIED	ffi_and_packages c_abi test	Ffi capability enforced
+G2	Interoperability	Python integration executes	VERIFIED	CPython 3.14.10 executed via py bridge	capability PythonHost enforced; host is not a sandbox
+G3	Interoperability	Runtime capability enforcement at trust boundaries	VERIFIED	security_hardening + console denial tests	E0401/E0402/E0403
+H1	Concurrency	Tasks, channels, spawn, await behavior	VERIFIED	VM + native use real std::thread; spec suite and conformance	message ordering and task join verified; channel recv blocks until send
+H2	Concurrency	Cross-backend concurrency	PARTIALLY_VERIFIED	WASM runs spawn inline (single-threaded); C99 exits non-zero "Unsupported builtin in C99 backend"	documented in docs/BACKENDS.md; WebAssembly cannot provide threads without shared-memory support, so deterministic inline execution is explicit rather than a silent emulation claim
+I1	Applications	Eight meaningful applications	VERIFIED	VM + compiled native binaries	examples/apps/01-08 with independent expected results
+I2	Applications	Realistic inputs and independently calculated outputs	VERIFIED	applications.rs exact-output assertions	invoice 10976 cents, 14 units, stock 6/2/0/4, totals 165/650
+I3	Applications	Invalid input handling	VERIFIED	calculator error paths, JSON validation, inventory rejection	explicit messages, no crash
+I4	Applications	Dual English/concise implementations	VERIFIED	3 pairs, identical IR + output	examples/apps/dual
+J1	Tooling	CLI commands operate end-to-end	VERIFIED	conformance CLI test	run/check/build/emit/fmt/test/lsp/repl/playground/bench
+J2	Tooling	Formatter idempotence and semantic round trips	VERIFIED	formatter_roundtrip over whole example corpus	fixed point, identical IR and output
+J3	Tooling	Comment preservation	PARTIALLY_VERIFIED	formatter refuses commented sources	AST has no comment trivia; silent loss prevented, preservation deferred
+J4	Tooling	LSP analysis consistent with compiler	VERIFIED	manifest_and_lsp + LSP formatter shared path	canonical formatter now shared
+J5	Tooling	Playground security limits	VERIFIED	playground_and_bench tests	loopback binding, size/time bounds, E0122 confinement
+K1	Self-hosting	Existing compiler components in Syle	VERIFIED	selfhost_bootstrap_parity test (VM/native/rust parity)	frontend parity, not a fixpoint
+K2	Self-hosting	Full compiler fixpoint	DEFERRED	not claimed	no compiler-generation evidence; frontend bootstrap is the verified scope

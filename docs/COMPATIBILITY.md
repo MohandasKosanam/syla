@@ -45,3 +45,25 @@ An earlier prototype proposed `Ask "Prompt"` fused with `Let number be an intege
 ### Generic Lifetime Parameters & Full Compiler Self-Hosting
 - Explicit lifetime annotations (`'a`) remain out of scope for Edition 2026 (`&T`/`&mut T` borrows remain local/NLL-checked).
 - Self-hosting currently covers the frontend (`selfhost/*.syl`), with full Stage-2 backend bootstrap reserved for a future milestone.
+
+### Behavioral corrections from the SYLA-002 hardening pass
+
+These are intentional correctness fixes; Edition 2026 code that depended on the
+old behavior should be updated.
+
+1. **Integer power with a negative exponent traps.** It previously returned a
+   `Float`, silently changing the static type of an `Integer` operation. Use
+   `Float` operands (`2.0 ** -1.0`) for fractional powers.
+2. **`Float -> Integer` rejects NaN and out-of-range values** instead of
+   saturating (`NaN -> 0`, `+inf -> i64::MAX`). Programs relying on saturation
+   must check for non-finite values first.
+3. **`i64::MIN / -1` traps** with a division-overflow error; `i64::MIN % -1` is `0`.
+4. **`Integer -> Character` rejects surrogates and values above `U+10FFFF`.**
+5. **Structural equality is now defined for containers** (lists, tuples, sets,
+   maps, records) on every backend. Previously WebAssembly tuples compared equal
+   to every other tuple.
+6. **`syle fmt` refuses commented sources** unless `--strip-comments` is passed,
+   because the formatter cannot preserve comments yet. Canonical formatting is
+   now delegated to the precedence-aware formatter used by the language server.
+7. **`sys::read_line_opt` is additive.** `sys::read_line` keeps its historical
+   empty-string-at-EOF behavior, so existing programs are unaffected.

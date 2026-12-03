@@ -12,7 +12,7 @@ External and host-interacting operations in Syle require both:
 
 | Capability | Governing Surface | Default Policy (`syle run`) | Security Classification |
 | --- | --- | --- | --- |
-| `Console` | `Yield`/`Print`/`Say`, `sys::read_line(prompt)` | Allowed by default (deniable via `--deny-capability Console` or `syle.toml`) | Terminal I/O |
+| `Console` | `Yield`/`Print`/`Say`, `sys::read_line(prompt)`, `sys::read_line_opt(prompt)` | Allowed by default (deniable via `--deny-capability Console` or `syle.toml`) | Terminal I/O, including line input |
 | `FileRead` | `fs::read_file`, `fs::exists` | Opt-in via `Require capability FileRead.` | Host filesystem read |
 | `FileWrite` | `fs::write_file`, `fs::remove_file` | Opt-in via `Require capability FileWrite.` | Host filesystem write/delete |
 | `Network` | `net::http_get` | Opt-in via `Require capability Network.` | Plain HTTP/TCP network client |
@@ -64,4 +64,5 @@ Compiler and LSP local module resolution (`Use module ...`) must never escape pe
 ## 6. Known Security Limitations
 
 - Generated C99 binaries (`--target c` / `--target native-c`) do not enforce Rust/VM bounds or lifetime checks at runtime and inherit C undefined-behavior risks for malformed generated code or FFI bugs.
-- Generated `.wasm` binaries execute safely inside client WASM sandboxes (no host filesystem/network/process imports); `env.syle_read_line` is emitted only when `sys::read_line` is called.
+- Generated `.wasm` binaries execute safely inside client WASM sandboxes (no host filesystem/network/process imports); `env.syle_read_line` is emitted only when `sys::read_line` or `sys::read_line_opt` is called.
+- Console input is explicit and capability-gated: declarations never read input, parsing never grants a capability, and `sys::read_line`/`sys::read_line_opt` fail closed with `E0403` when `Console` is denied. Hosts embedding generated WASM must treat `env.syle_read_line` as untrusted input and enforce their own size limits; the runtime caps one line at 4096 bytes.

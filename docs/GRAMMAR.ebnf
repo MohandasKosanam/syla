@@ -166,7 +166,7 @@ for_stmt        = ( "For" | "for" ) ,
 
 match_stmt      = ( "Match" | "match" ) , expr ,
                   ( "{" , { match_arm_stmt } , "}" , [ term ]
-                  | [ ":" ] , { "case" , match_arm_en } , "End" , term ) ;
+                  | [ ":" | "with" ] , { "case" , match_arm_en } , "End" , term ) ;
 
 match_arm_stmt  = pattern , [ match_guard ] , "=>" , ( brace_block | stmt_or_expr_arm ) , [ "," ] ;
 match_arm_en    = pattern , [ match_guard ] , ( "=>" | ":" ) , ( brace_block | expr , term | statement ) ;
@@ -229,7 +229,7 @@ field_suffix    = "." , ( ident | INT_LIT ) ;
 primary_expr    = literal
                 | "if" , expr , "then" , expr , "else" , expr
                 | "match" , expr , ( "{" , { match_arm_expr } , "}"
-                                   | [ ":" ] , { "case" , match_arm_expr } , "End" )
+                                   | [ ":" | "with" ] , { "case" , match_arm_expr } , "End" )
                 | "(" , [ expr , { "," , expr } , [ "," ] ] , ")"
                 | "[" , [ expr , { "," , expr } , [ "," ] ] , "]"
                 | "{" , [ map_entry , { "," , map_entry } , [ "," ] ] , "}"

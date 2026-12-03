@@ -40,6 +40,26 @@ This document summarizes the static type rules, evaluation semantics, ownership 
 ## 4. Numeric & Runtime Trap Semantics
 
 - `Integer` uses signed 64-bit integers (`i64`); `Float` uses IEEE 754 `f64`.
-- Division (`/`) and modulo (`%`) on `Integer` use truncating signed division toward zero matching Rust/VM/WASM `i64.div_s` / `i64.rem_s`.
-- Division/modulo by zero and failed `Assert` conditions trap/fail at runtime across VM, Native (`rustc`), WASM, and C99.
-- **Overflow Caveat**: VM uses checked/wrapping semantics cleanly (`overflowing`/`wrapping` on Rust release); generated C99 inherits ISO C signed integer overflow UB if an external C compiler optimizes signed `int64_t` overflow without `-fwrapv`.
+- **Total integer arithmetic:** `+`, `-`, `*` and integer `**` are defined modulo 2^64 (two's-complement wrapping). `2 ** 63` is therefore `-9223372036854775808` on every backend. This is a specified result, not an implementation accident.
+- **Division and remainder:** `/` and `%` truncate toward zero (Rust/VM/WASM `i64.div_s` / `i64.rem_s`). A zero divisor traps. `i64::MIN / -1` traps with "signed integer division overflow" because the result is not representable; `i64::MIN % -1` is `0`.
+- **Integer power:** `a ** b` uses O(log |b|) binary exponentiation with wrapping multiplication, so large exponents have defined results. A negative exponent traps: an `Integer` operation never silently produces a `Float`; convert the operands to `Float` instead.
+- **Floating point:** `/` by `0.0` traps (consistent with integer division); `%` is `fmod`; `**` is IEEE `pow`.
+- **Conversions:** `Float -> Integer` (`to_int`, `as Integer`) rejects NaN, infinities and values outside `[i64::MIN, i64::MAX)` with a runtime error rather than saturating. `Integer -> Character` (`as Character`) accepts only Unicode scalar values (`U+0000..=U+D7FF`, `U+E000..=U+10FFFF`); surrogates and out-of-range integers are rejected.
+- Division/modulo by zero, the traps above, and failed `Assert` conditions fail at runtime across VM, Native (`rustc`), WASM and C99 with non-zero exit status.
+- Non-finite `Float` constants (produced by constant folding) are emitted as `f64::NAN`/`f64::INFINITY` in generated Rust and as `<math.h>` `NAN`/`INFINITY` in generated C99, so they compile on MSVC and rustc alike.
+
+## 5. Equality, Ordering & Collections
+
+- Lists and tuples compare element-wise in order; nested composites compare structurally.
+- Sets compare by cardinality plus membership: insertion order is irrelevant and duplicates are rejected at insertion time (`insert` returns `false`).
+- Maps and records compare by key, independent of iteration or insertion order. Stringified map keys iterate in deterministic sorted order, so `keys()`, `values()` and `entries()` are reproducible across runs and backends.
+- Choices compare by choice name, variant name and payload, so identical variant names from different choices are not equal.
+- `Character` values compare by Unicode scalar value (`'A' < 'a'`); `String` values compare lexicographically by bytes.
+- The same evaluation order applies on every backend: guards are evaluated left to right in source order, a failing guard discards its arm bindings (scope drops run) and falls through to the next arm, and short-circuit `and`/`or` never evaluate the right operand when the left determines the result.
+
+## 6. Console Input
+
+- `sys::read_line(prompt) -> String` reads one line, strips the trailing CR/LF, and returns `""` at end of input (compatibility behavior).
+- `sys::read_line_opt(prompt) -> Option<String>` distinguishes end of input from an empty line: `None` at EOF, `Some(line)` otherwise, including a final line without a trailing newline.
+- Both require the `Console` capability, which is allowed by default and may be denied (`--deny-capability Console`, `syle.toml`), producing `E0403`. No declaration or expression reads input implicitly.
+- On WebAssembly the host import `env.syle_read_line(prompt_ptr, prompt_len, out_ptr, out_cap)` returns the byte count or a negative value at EOF; a program that never calls an input builtin does not import it.
