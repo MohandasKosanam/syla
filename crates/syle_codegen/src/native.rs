@@ -283,7 +283,19 @@ fn emit_instr(out: &mut String, instr: &IrInstr) {
         IrInstr::LoadConst { dst, value } => {
             let val_code = match value {
                 IrConst::Int(v) => format!("SyleVal::Int({})", v),
-                IrConst::Float(v) => format!("SyleVal::Float({:?}_f64)", v),
+                IrConst::Float(v) => {
+                    // `{:?}` renders non-finite values as `inf`/`NaN`, which are not
+                    // Rust float literals. Emit explicit constants instead.
+                    if v.is_nan() {
+                        "SyleVal::Float(f64::NAN)".to_string()
+                    } else if *v == f64::INFINITY {
+                        "SyleVal::Float(f64::INFINITY)".to_string()
+                    } else if *v == f64::NEG_INFINITY {
+                        "SyleVal::Float(f64::NEG_INFINITY)".to_string()
+                    } else {
+                        format!("SyleVal::Float({:?}_f64)", v)
+                    }
+                }
                 IrConst::Bool(v) => format!("SyleVal::Bool({})", v),
                 IrConst::Char(c) => format!("SyleVal::Char({:?})", c),
                 IrConst::String(s) => format!("SyleVal::Str({:?}.to_string())", s),
@@ -1103,9 +1115,19 @@ fn syle_binop(op: &str, l: &SyleVal, r: &SyleVal) -> SyleVal {
             "Add" => SyleVal::Int(a.wrapping_add(*b)),
             "Sub" => SyleVal::Int(a.wrapping_sub(*b)),
             "Mul" => SyleVal::Int(a.wrapping_mul(*b)),
-            "Div" => if *b == 0 { syle_fail("Runtime error: division by zero"); } else { SyleVal::Int(a / b) },
-            "Mod" => if *b == 0 { syle_fail("Runtime error: modulo by zero"); } else { SyleVal::Int(a % b) },
-            "Pow" => if *b < 0 { SyleVal::Float((*a as f64).powf(*b as f64)) } else { SyleVal::Int(a.wrapping_pow(*b as u32)) },
+            "Div" => if *b == 0 { syle_fail("Runtime error: division by zero"); } else if *a == i64::MIN && *b == -1 { syle_fail("Runtime error: signed integer division overflow"); } else { SyleVal::Int(a.wrapping_div(*b)) },
+            "Mod" => if *b == 0 { syle_fail("Runtime error: modulo by zero"); } else { SyleVal::Int(a.wrapping_rem(*b)) },
+            "Pow" => if *b < 0 { syle_fail("Runtime error: negative exponent for integer power"); } else {
+                let mut base = *a;
+                let mut exp = *b as u64;
+                let mut acc: i64 = 1;
+                while exp > 0 {
+                    if (exp & 1) != 0 { acc = acc.wrapping_mul(base); }
+                    exp >>= 1;
+                    if exp > 0 { base = base.wrapping_mul(base); }
+                }
+                SyleVal::Int(acc)
+            },
             "Eq" => SyleVal::Bool(a == b),
             "NotEq" => SyleVal::Bool(a != b),
             "Lt" => SyleVal::Bool(a < b),
@@ -1176,7 +1198,7 @@ fn syle_cast(v: &SyleVal, target: &str) -> SyleVal {
     match target {
         "Int" => match v {
             SyleVal::Int(i) => SyleVal::Int(*i),
-            SyleVal::Float(f) => SyleVal::Int(*f as i64),
+            SyleVal::Float(f) => if !f.is_finite() || *f < -9223372036854775808.0 || *f >= 9223372036854775808.0 { syle_fail("Runtime error: cannot convert NaN or out-of-range Float to Integer"); } else { SyleVal::Int(*f as i64) },
             SyleVal::Bool(b) => SyleVal::Int(if *b { 1 } else { 0 }),
             SyleVal::Char(c) => SyleVal::Int(*c as i64),
             SyleVal::Str(s) => SyleVal::Int(s.trim().parse().unwrap_or_else(|e| syle_fail(&format!("Invalid integer conversion: {}", e)))),
@@ -1196,7 +1218,7 @@ fn syle_cast(v: &SyleVal, target: &str) -> SyleVal {
         "String" => SyleVal::Str(v.display()),
         "Char" => match v {
             SyleVal::Char(c) => SyleVal::Char(*c),
-            SyleVal::Int(i) => SyleVal::Char(char::from_u32(*i as u32).unwrap_or_else(|| syle_fail("Invalid Unicode scalar value"))),
+            SyleVal::Int(i) => SyleVal::Char(if *i >= 0 && *i <= 0x10FFFF { char::from_u32(*i as u32) } else { None }.unwrap_or_else(|| syle_fail("Invalid Unicode scalar value"))),
             other => syle_fail(&format!("Cannot cast `{}` to Character", other.type_name())),
         },
         _ => v.clone(),

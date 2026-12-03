@@ -254,6 +254,16 @@ impl<'a> Parser<'a> {
                 )
             });
             if matches!(cur.kind, TokenKind::Ident(_)) && !next_is_assign {
+                let help_msg = if cur.lexeme.eq_ignore_ascii_case("is") {
+                    "Use `:` instead of `is` to open a Controlled English block (`To f(x: Integer) returning Integer: ... End.`), or end statements with `.`."
+                } else if cur.lexeme.eq_ignore_ascii_case("the")
+                    || cur.lexeme.eq_ignore_ascii_case("and")
+                    || cur.lexeme.eq_ignore_ascii_case("that")
+                {
+                    "Avoid unparsed English articles/fillers; use explicit syntax such as `Let x be 1 + 2.` or `Yield total.`."
+                } else {
+                    "Use valid controlled English or conventional syntax (e.g. `Let x be 1 + 2.`)."
+                };
                 self.error(
                     "E0105",
                     "Unrecognized or ambiguous English phrase",
@@ -262,7 +272,7 @@ impl<'a> Parser<'a> {
                         cur.lexeme
                     ),
                     context_span.merge(cur.span),
-                    Some("Use valid controlled English or conventional syntax (e.g. `Let x be 1 + 2.`)."),
+                    Some(help_msg),
                 );
                 self.synchronize_to_next_stmt();
                 return;
@@ -3322,7 +3332,7 @@ impl<'a> Parser<'a> {
 
         let use_braces = self.eat(&TokenKind::LBrace);
         if !use_braces {
-            let _ = self.eat(&TokenKind::Colon);
+            let _ = self.eat_ident_ci("with") || self.eat(&TokenKind::Colon);
         }
         let mut arms = Vec::new();
         while !self.is_eof() {

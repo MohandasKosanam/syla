@@ -1,56 +1,88 @@
 # SYLA-002 Mission State
 
 - **Workspace:** `C:\Users\mohan\Downloads\syla`
-- **Active Branch:** `syle-autonomous-correction` (preserved pre-existing `main` and `syle-correction` at `e7c8b19`)
-- **Last Verified Checkpoint:** `fccd7c3` (`phase 5b: update specs, grammar, conformance suite, examples 11-12, and final evolution report`)
-- **Current Phase:** Phase 1 — Complete the development environment (after establishing Phase 0 baseline)
+- **Active Branch:** `syle-autonomous-correction` (pre-existing `main` and `syle-correction` preserved at `e7c8b19`)
+- **Last Verified Checkpoint:** see `git log -1` on `syle-autonomous-correction`; the Phase 2 checkpoint commit follows `a5eafc2`
+- **Current Phase:** Phase 2 complete (deep semantic correctness). Phase 3–12 work in progress.
 
-## Hardware & Environment Inventory (Observed 2026-12-03)
+## Hardware & Environment Inventory (observed 2026-12-03)
 
-- **CPU / RAM / Disk:** 16 logical processors, ~25.4 GB RAM (`25,439,199,232` bytes), ~127.5 GB free on `C:\` (`127,478,370,304` bytes).
-- **Rust / Cargo:** `rustc 1.100.1 (20ddd0171 2026-11-25)` (`x86_64-pc-windows-msvc`), `cargo 1.100.1 (3acc79c0c 2026-11-05)`, locked workspace (`Cargo.lock` present).
-- **Node.js:** `v25.2.1` at `C:\Program Files\nodejs\node.exe`.
-- **C / Native Toolchain (Not on default PATH, installed on disk):**
-  - Visual Studio 2022 Community MSVC `14.44.35207` (`cl.exe` v19.44.35230 x64, `link.exe`, `vcvars64.bat`)
-  - Windows SDK `10.0.26100.0` (`C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0`)
-  - `gcc` / `clang` / `wasmtime` / `wasmer`: not installed.
-- **Python (Not working via bare `python` Store stub, installed via `uv`):**
-  - `C:\Users\mohan\AppData\Roaming\uv\python\cpython-3.14-windows-x86_64-none\python.exe` -> `Python 3.14.10`
-  - `uv.exe` at `C:\Users\mohan\.local\bin\uv.exe`
+- **CPU / RAM / Disk:** 16 logical processors, ~25.4 GB RAM, ~127 GB free on `C:\`.
+- **Rust / Cargo:** `rustc 1.100.1`, `cargo 1.100.1`, `x86_64-pc-windows-msvc`, locked workspace (`Cargo.lock`).
+- **Node.js:** `v25.2.1` (`C:\Program Files\nodejs\node.exe`) — used as the live WASM host.
+- **C toolchain:** Visual Studio 2022 MSVC `14.44.35207` (`cl.exe` 19.44) + Windows SDK `10.0.26100.0`, discovered by `c99::find_c_compiler` (not on default `PATH`, no global state modified).
+- **Python:** uv-managed CPython 3.14.10 at `%APPDATA%\uv\python\cpython-3.14-windows-x86_64-none\python.exe`, discovered by `syle_stdlib::find_python_executable` / native `syle_find_python`.
+- **Compiler binary target:** `syle` (`crates/syle_cli/Cargo.toml` `[[bin]] name = "syle"`).
 
-## Baseline Verification Results (`fccd7c3`)
+## Verified Baseline (`a5eafc2`, Phase 1)
 
 - `cargo check --workspace --locked`: exit 0
-- `cargo clippy --workspace --all-targets --locked -- -D warnings`: exit 0 (0 warnings)
-- `cargo test --workspace --locked --no-fail-fast`: exit 0 (**124 passed, 0 failed, 0 ignored**)
-- Verified `docs/reviews/SYLE_GOD_MODE_FINAL_REPORT.md` claims against workspace:
-  - Confirmed 15 workspace crates in `Cargo.toml` with zero external crate dependencies currently declared.
-  - Confirmed `syle_codegen/src/native.rs` lowers via generated Rust + `rustc`; `c99.rs` had only `PATH` discovery so MSVC `cl.exe` was skipped locally; `syle_stdlib` / `native.rs` Python lookup hit Store stub failure without probing `uv` installs.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: exit 0
+- `cargo test --workspace --locked --no-fail-fast` with `SYLE_REQUIRE_CC=1`: **125 passed, 0 failed, 0 ignored, 0 skipped**
+- Live MSVC C99 execution exercised by `c99_backend_emits_valid_c99_for_core_features_and_matches_vm_when_cc_present` and `c99_backend_executes_traits_combinators_tuples_and_paths_matching_vm`.
 
-## Completed Objectives
+## Phase 2 Checkpoint (deep semantic correctness)
 
-- [x] Phase 0 — Baseline established, git/hardware/tool inventory recorded, locked test & clippy suites reproduced (`124 passed, 0 failed`).
-- [x] Phase 1 — Implemented MSVC `cl.exe` (`vswhere.exe` / VS2022/2019 + Windows SDK) child-env auto-discovery in `crates/syle_codegen/src/c99.rs` and validated non-stub CPython (`SYLE_PYTHON` / `PATH` / `%APPDATA%\uv\python` / `%LOCALAPPDATA%\Programs\Python`) discovery in `crates/syle_stdlib/src/lib.rs` & `crates/syle_codegen/src/native.rs`. Fixed real C99 `syle_new_tuple` arity/length bug (`text::split_once`, `enumerate`, `zip`) surfaced by live MSVC compilation, added second live C99 test (`c99_backend_executes_traits_combinators_tuples_and_paths_matching_vm`), and verified `cargo clippy --workspace --all-targets --locked -- -D warnings` + `cargo test --workspace --locked --no-fail-fast` (`125 passed, 0 failed, 0 ignored, 0 SKIPPED`) with `SYLE_REQUIRE_CC=1`.
+The interrupted Phase 2/3 implementation that was left uncommitted by the previous agent was
+recovered, reviewed, reproduced and corrected. It covers:
+
+- Numeric semantics: `i64::MIN / -1` traps; `i64::MIN % -1 == 0`; integer `**` traps on a
+  negative exponent and uses O(log n) binary squaring with two's-complement wrapping;
+  Float division by zero traps; Float modulo; `Float -> Integer` rejects NaN/out-of-range
+  instead of saturating; `Integer -> Character` validates the Unicode scalar range and
+  rejects surrogates.
+- Optimizer: `Pow` is no longer eliminated when unused (it can trap), constant folding
+  matches runtime division/power semantics.
+- IR: match-arm guard failure blocks now emit scope drops before jumping to the next arm.
+- Sema: duplicate method implementations rejected with `E0226`; bounded-generic failures
+  carry an actionable help message.
+- Parser: `match ... with` accepted as a punctuation-free form; `E0105` help text is
+  context-sensitive for `is` / `the` / `that`.
+- C99: deep structural equality for lists, tuples, sets, maps, records and choices; set/map
+  methods; character ordering; deterministic sorted map insertion order; portable `NAN` /
+  `INFINITY` constants.
+- WASM: rewritten numeric runtime (f64 pow/parse/cast), structural equality, traps.
+
+### Defects found and fixed during recovery verification
+
+1. `syle_stdlib::call_builtin("to_int")` cast `Float -> Integer` unchecked (NaN became 0,
+   infinity saturated to `i64::MAX`), diverging from VM/native/WASM/C99 which trap.
+2. Native backend emitted `inf_f64` / `NaN_f64` for non-finite `Float` constants, producing
+   a Rust compile error in the generated program.
+3. C99 emitted `0.0 / 0.0` for NaN constants, rejected by MSVC (`C2124`).
+4. WASM `MakeTuple` never stored tuple arity in the value's `aux` field, so every tuple
+   compared equal to every other tuple and rendered as `()`.
+
+### Verification evidence
+
+- `docs/reviews/logs/syla002-phase2-3-test.log` — 125 passed (interrupted implementation, as recovered).
+- `docs/reviews/logs/syla002-phase2-clippy.log` — Clippy exit 0.
+- `docs/reviews/logs/syla002-phase2-full-test.log` — 131 passed, 0 failed, 0 ignored.
+- New suite: `crates/syle_cli/tests/semantic_edge_cases.rs` (6 tests) asserting independently
+  derived expectations across VM, native, WASM and C99, including 6 runtime-trap programs.
 
 ## Remaining Objectives
 
-- [ ] Phase 2 — Deep semantic correctness & conformance audit + fixes (numeric edge cases, generic programming/trait coherence, pattern exhaustiveness/unreachability/side-effects, collections).
-- [ ] Phase 3 — Human-expression coherence, punctuation-free layout hardening, AST/IR semantic equivalence tests, improved diagnostics.
-- [ ] Phase 4 — Practical interactive console I/O (`Console` vs `ConsoleInput`, validated numeric input, EOF/errors, English input if sound, VM/Native/WASM/C99 stdin tests).
-- [ ] Phase 5 — Deep ownership/safety audit & hardening (aliases, nested refs, partial moves, reinit, returned refs, branch/loop/generic ownership, backend representation consistency).
-- [ ] Phase 6 — Standard library maturity audit & improvements (text/Unicode, collections, math, conversions, Option/Result, paths, fs, JSON, time, console, sys/env/process).
-- [ ] Phase 7 — Backend maturity & bounded direct native x86_64 PE/COFF (or evaluated Cranelift vs zero-dep x86_64) vertical slice + live C99 MSVC execution + full WASM validation/parity.
-- [ ] Phase 8 — Interoperability (C ABI signatures/strings/pointers, PythonHost boundary verification) & security boundaries.
-- [ ] Phase 9 — Concurrency (`Task`, `Channel`, `spawn`, `await`) audit across VM, Native, WASM, C99.
-- [ ] Phase 10 — Real application qualification suite (>= 8 nontrivial `.syl` applications + >= 3 dual Controlled English/concise pairs + independent verification).
-- [ ] Phase 11 — Tooling hardening (CLI, idempotent parse-format-parse formatter, LSP, playground).
-- [ ] Phase 12 — Self-hosting audit & targeted strengthening (`selfhost/`).
-- [ ] Final Deliverables — `SYLA-002-CONFORMANCE-RESULTS.tsv`, `SYLA-002-ENGINEERING-REPORT.md`, spec/grammar/docs updates, final `--locked` verification.
+- [ ] Phase 3 — Human-expression coherence (paragraph layout, cross-form equivalence tests, diagnostics).
+- [ ] Phase 4 — Interactive console I/O model (validated numeric input, EOF, repeated input, redirection, errors).
+- [ ] Phase 5 — Ownership/safety hardening evidence.
+- [ ] Phase 6 — Standard library maturity audit.
+- [ ] Phase 7 — Backend maturity (Cranelift evaluation, direct scalar native backend decision).
+- [ ] Phase 8 — Interoperability / ABI / PythonHost boundary verification.
+- [ ] Phase 9 — Concurrency semantics audit.
+- [ ] Phase 10 — 8-application qualification suite + 3 dual-form (English/concise) pairs.
+- [ ] Phase 11 — Tooling hardening (formatter idempotence, LSP, REPL, playground).
+- [ ] Phase 12 — Self-hosting audit.
+- [ ] Final deliverables — `SYLA-002-CONFORMANCE-RESULTS.tsv`, `SYLA-002-ENGINEERING-REPORT.md`,
+      spec/grammar updates, final `--locked` gate.
 
 ## Known Blockers
 
-- None yet. Standalone Wasmtime/Wasmer binaries are absent on this host; Node.js `v25.2.1` provides live V8 WebAssembly validation & execution.
+- None currently. Standalone Wasmtime/Wasmer are absent; Node.js v25 provides live WASM
+  validation and execution.
 
 ## Exact Next Engineering Action
 
-1. Execute Phase 2 & Phase 3: audit and fix numeric edge cases/traps across VM, Native Rust, WASM, and C99; verify generic/trait coherence, match exhaustiveness/unreachability, collections, punctuation-free/paragraph layout coherence, AST/IR equivalence tests, and unambiguous diagnostic suggestions.
+Continue with Phase 3/4: extend the Controlled-English grammar parity tests across source
+forms, then harden the explicit console-input model (`sys::read_line`, validated numeric
+input, EOF) with cross-backend execution tests.

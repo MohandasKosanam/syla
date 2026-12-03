@@ -509,6 +509,14 @@ fn emit_ir_instr(
             b.emit(WInstr::I32Const(items.len() as i32));
             b.emit(WInstr::Call(rt.new_tuple));
             b.emit(WInstr::LocalSet(regs[*dst]));
+            // Tuples are fixed-size sequences: record the arity in the value's
+            // `aux` field (offset 4), which the runtime uses for structural
+            // equality, length and display. Without it a tuple compares equal to
+            // every other tuple and renders as `()`.
+            b.emit(WInstr::LocalGet(regs[*dst]));
+            b.emit(WInstr::I32WrapI64);
+            b.emit(WInstr::I32Const(items.len() as i32));
+            b.emit(WInstr::I32Store(4));
             if !items.is_empty() {
                 b.emit(WInstr::LocalGet(regs[*dst]));
                 b.emit(WInstr::I32WrapI64);

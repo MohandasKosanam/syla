@@ -935,7 +935,13 @@ fn eval_cast(v: &Value, target: &CastKind) -> Result<Value, String> {
     match target {
         CastKind::Int => match val {
             Value::Int(i) => Ok(Value::Int(i)),
-            Value::Float(f) => Ok(Value::Int(f as i64)),
+            Value::Float(f) => {
+                if !f.is_finite() || f < -9223372036854775808.0 || f >= 9223372036854775808.0 {
+                    Err("Runtime error: cannot convert NaN or out-of-range Float to Integer".into())
+                } else {
+                    Ok(Value::Int(f as i64))
+                }
+            }
             Value::Bool(b) => Ok(Value::Int(if b { 1 } else { 0 })),
             Value::Char(c) => Ok(Value::Int(c as i64)),
             Value::String(s) => s
@@ -963,7 +969,9 @@ fn eval_cast(v: &Value, target: &CastKind) -> Result<Value, String> {
         CastKind::String => Ok(Value::String(val.display_str())),
         CastKind::Char => match val {
             Value::Char(c) => Ok(Value::Char(c)),
-            Value::Int(i) => char::from_u32(i as u32)
+            Value::Int(i) => u32::try_from(i)
+                .ok()
+                .and_then(char::from_u32)
                 .map(Value::Char)
                 .ok_or_else(|| "Invalid Unicode scalar value".to_string()),
             _ => Err(format!("Cannot cast `{}` to Character", val.type_name())),
@@ -982,22 +990,36 @@ fn eval_binop(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, String
             BinaryOp::Div => {
                 if *b == 0 {
                     Err("Runtime error: division by zero".into())
+                } else if *a == i64::MIN && *b == -1 {
+                    Err("Runtime error: signed integer division overflow".into())
                 } else {
-                    Ok(Value::Int(a / b))
+                    Ok(Value::Int(a.wrapping_div(*b)))
                 }
             }
             BinaryOp::Mod => {
                 if *b == 0 {
                     Err("Runtime error: modulo by zero".into())
                 } else {
-                    Ok(Value::Int(a % b))
+                    Ok(Value::Int(a.wrapping_rem(*b)))
                 }
             }
             BinaryOp::Pow => {
                 if *b < 0 {
-                    Ok(Value::Float((*a as f64).powf(*b as f64)))
+                    Err("Runtime error: negative exponent for integer power (convert operands to Float)".into())
                 } else {
-                    Ok(Value::Int(a.wrapping_pow(*b as u32)))
+                    let mut base = *a;
+                    let mut exp = *b as u64;
+                    let mut acc: i64 = 1;
+                    while exp > 0 {
+                        if (exp & 1) != 0 {
+                            acc = acc.wrapping_mul(base);
+                        }
+                        exp >>= 1;
+                        if exp > 0 {
+                            base = base.wrapping_mul(base);
+                        }
+                    }
+                    Ok(Value::Int(acc))
                 }
             }
             BinaryOp::Eq => Ok(Value::Bool(a == b)),

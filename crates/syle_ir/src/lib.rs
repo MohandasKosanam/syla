@@ -1334,14 +1334,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                             else_bb: guard_fail_bb,
                         });
 
+                        self.cur_bb = guard_fail_bb;
+                        self.emit_scope_drops();
+                        self.terminate(Terminator::Jump(next_arm_bb));
+
                         self.cur_bb = body_bb;
                         let arm_val = self.lower_expr(&arm.body);
                         self.emit(IrInstr::Copy { dst, src: arm_val });
                         self.pop_scope();
                         self.terminate(Terminator::Jump(merge_bb));
-
-                        self.cur_bb = guard_fail_bb;
-                        self.terminate(Terminator::Jump(next_arm_bb));
                     } else {
                         self.terminate(Terminator::Branch {
                             cond,

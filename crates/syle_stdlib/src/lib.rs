@@ -412,7 +412,16 @@ pub fn call_builtin(
         "str" | "to_string" => Ok(Value::String(args[0].display_str())),
         "to_int" => match deref(0) {
             Value::Int(i) => Ok(Value::Int(i)),
-            Value::Float(f) => Ok(Value::Int(f as i64)),
+            Value::Float(f) => {
+                // Must match `syle_vm::eval_cast`, the native/WASM cast runtime and the
+                // C99 emitter: NaN and values outside the i64 range are a runtime error
+                // rather than a saturating machine cast.
+                if !f.is_finite() || f < -9223372036854775808.0 || f >= 9223372036854775808.0 {
+                    Err("Runtime error: cannot convert NaN or out-of-range Float to Integer".into())
+                } else {
+                    Ok(Value::Int(f as i64))
+                }
+            }
             Value::Bool(b) => Ok(Value::Int(if b { 1 } else { 0 })),
             Value::Char(c) => Ok(Value::Int(c as i64)),
             Value::String(s) => s

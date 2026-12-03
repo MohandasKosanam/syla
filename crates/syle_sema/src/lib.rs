@@ -941,7 +941,22 @@ impl SemanticAnalyzer {
                         self.method_bounds
                             .insert((canon_target.clone(), m.name.clone()), mbounds);
                         let sig = self.build_fn_sig(m, Some(&canon_target));
-                        self.methods.insert((canon_target.clone(), m.name.clone()), sig);
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            self.methods.entry((canon_target.clone(), m.name.clone()))
+                        {
+                            entry.insert(sig);
+                        } else {
+                            self.error(
+                                "E0226",
+                                "Duplicate method implementation",
+                                format!(
+                                    "Method `{}` is already defined for `{}` (conflicting `impl` or trait method).",
+                                    m.name, target
+                                ),
+                                m.span,
+                                Some("Rename one of the conflicting methods so dispatch on this type remains unambiguous."),
+                            );
+                        }
                     }
                     if let Some(tr_name) = trait_name {
                         let canon_tr = self.resolve_target_name_in_scope(tr_name, stmt.span);
@@ -3944,7 +3959,10 @@ impl SemanticAnalyzer {
                                 other, tr, tp
                             ),
                             span,
-                            None,
+                            Some(&format!(
+                                "Pass a record or choice type that implements `{}`, or relax bound `{}: {}`.",
+                                tr, tp, tr
+                            )),
                         );
                     }
                 }

@@ -268,11 +268,11 @@ fn eliminate_dead_pure_instrs(func: &mut IrFunction, stats: &mut OptStats) {
             | IrInstr::UnaryOp { dst, .. } => used.contains(dst),
             IrInstr::BinOp {
                 dst,
-                op: BinaryOp::Div | BinaryOp::Mod,
+                op: BinaryOp::Div | BinaryOp::Mod | BinaryOp::Pow,
                 ..
             } => {
                 let _ = dst;
-                true // Preserve potential div-by-zero checks!
+                true // Preserve potential div-by-zero / overflow / neg-exp checks!
             }
             IrInstr::BinOp { dst, .. } => used.contains(dst),
             IrInstr::Nop => false,
@@ -401,9 +401,23 @@ fn eval_const_binop(op: BinaryOp, l: &IrConst, r: &IrConst) -> Option<IrConst> {
             BinaryOp::Add => Some(IrConst::Int(a.wrapping_add(*b))),
             BinaryOp::Sub => Some(IrConst::Int(a.wrapping_sub(*b))),
             BinaryOp::Mul => Some(IrConst::Int(a.wrapping_mul(*b))),
-            BinaryOp::Div if *b != 0 => Some(IrConst::Int(a / b)),
-            BinaryOp::Mod if *b != 0 => Some(IrConst::Int(a % b)),
-            BinaryOp::Pow if *b >= 0 => u32::try_from(*b).ok().map(|e| IrConst::Int(a.wrapping_pow(e))),
+            BinaryOp::Div if *b != 0 && !(*a == i64::MIN && *b == -1) => Some(IrConst::Int(a.wrapping_div(*b))),
+            BinaryOp::Mod if *b != 0 => Some(IrConst::Int(a.wrapping_rem(*b))),
+            BinaryOp::Pow if *b >= 0 => {
+                let mut base = *a;
+                let mut exp = *b as u64;
+                let mut acc: i64 = 1;
+                while exp > 0 {
+                    if (exp & 1) != 0 {
+                        acc = acc.wrapping_mul(base);
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        base = base.wrapping_mul(base);
+                    }
+                }
+                Some(IrConst::Int(acc))
+            }
             BinaryOp::Eq => Some(IrConst::Bool(a == b)),
             BinaryOp::NotEq => Some(IrConst::Bool(a != b)),
             BinaryOp::Lt => Some(IrConst::Bool(a < b)),
