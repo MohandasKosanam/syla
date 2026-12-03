@@ -2027,7 +2027,7 @@ mod tests {
 
     fn compile_ir(src: &str) -> String {
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("t.syl", src);
+        let fid = sm.add_file("t.syla", src);
         let (toks, _) = tokenize(fid, src);
         let parsed = parse(&toks);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);

@@ -19,7 +19,7 @@ The workspace package version `1.0.0 (Edition 2026)` and published git tag `v1.0
 | Python Bridge (`std::py`: `py::eval_json`, `py::call`) | **Experimental Host Bridge** | Requires explicit `PythonHost` capability (breaking split from `Process` for security) |
 | Dynamic C-ABI FFI (`Extern "C"`) | **Experimental Host Bridge** | Requires `Ffi`; raw OS dynamic symbol binding across scalar/`Text` signatures |
 | Scoped Grammar Extensions (`Extend grammar rule`) | **Experimental** | Core collision checks (`E0152`) enforced; long-term macro/extension design may evolve |
-| `selfhost/` Modular `.syl` Compiler Frontend | **Bootstrap Frontend Prototype** | Compiles Syle syntax to Common IR with structural parity against `syle emit ir`; full end-to-end self-hosting is not yet achieved |
+| `selfhost/` Modular `.syla` Compiler Frontend | **Bootstrap Frontend Prototype** | Compiles Syle syntax to Common IR with structural parity against `syle emit ir`; full end-to-end self-hosting is not yet achieved |
 | `syle lsp` & `syle playground` | **Tooling / Local Dev** | JSON-RPC stdio LSP + hardened local HTTP dev server |
 
 ---
@@ -44,7 +44,7 @@ An earlier prototype proposed `Ask "Prompt"` fused with `Let number be an intege
 
 ### Generic Lifetime Parameters & Full Compiler Self-Hosting
 - Explicit lifetime annotations (`'a`) remain out of scope for Edition 2026 (`&T`/`&mut T` borrows remain local/NLL-checked).
-- Self-hosting currently covers the frontend (`selfhost/*.syl`), with full Stage-2 backend bootstrap reserved for a future milestone.
+- Self-hosting currently covers the frontend (`selfhost/*.syla`), with full Stage-2 backend bootstrap reserved for a future milestone.
 
 ### Behavioral corrections from the SYLA-002 hardening pass
 

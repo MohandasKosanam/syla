@@ -1,7 +1,7 @@
 Edition 2026.
 
 // Dual-form pair 2 (hybrid: English statements with conventional notation).
-// Equivalent programs: `students_english.syl` and `students_concise.syl`
+// Equivalent programs: `students_english.syla` and `students_concise.syla`
 // (same output and same canonical IR).
 
 Define record Learner with

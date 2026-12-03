@@ -114,7 +114,7 @@ fn implicit_borrow_arguments_do_not_move_and_mutably_borrow_updates_caller() {
     let dir = work_dir("implicit");
     let path = write_program(
         &dir,
-        "borrow.syl",
+        "borrow.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -146,7 +146,7 @@ fn local_reference_reborrows_into_borrow_parameters() {
     let dir = work_dir("reborrow");
     let path = write_program(
         &dir,
-        "reborrow.syl",
+        "reborrow.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -169,7 +169,7 @@ fn conflicting_shared_and_exclusive_borrows_are_rejected() {
     let dir = work_dir("alias");
     let path = write_program(
         &dir,
-        "alias.syl",
+        "alias.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -189,7 +189,7 @@ fn field_mutation_through_a_live_shared_borrow_is_rejected() {
     let dir = work_dir("field_mut");
     let path = write_program(
         &dir,
-        "field_mut.syl",
+        "field_mut.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -206,7 +206,7 @@ Yield shared.x.
 
     let compound = write_program(
         &dir,
-        "field_compound.syl",
+        "field_compound.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -227,7 +227,7 @@ fn mutation_through_a_shared_borrow_parameter_is_rejected() {
     let dir = work_dir("shared_param");
     let path = write_program(
         &dir,
-        "shared_param.syl",
+        "shared_param.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -244,7 +244,7 @@ poke(point).
 
     let mut_ok = write_program(
         &dir,
-        "mut_param.syl",
+        "mut_param.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -267,7 +267,7 @@ fn reads_and_moves_while_exclusively_borrowed_are_rejected() {
     let dir = work_dir("excl");
     let read = write_program(
         &dir,
-        "read.syl",
+        "read.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -282,7 +282,7 @@ Yield q + exclusive.x.
 
     let moved = write_program(
         &dir,
-        "move.syl",
+        "move.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -302,7 +302,7 @@ fn partial_moves_keep_siblings_usable_and_reject_the_moved_field() {
     let dir = work_dir("partial");
     let ok = write_program(
         &dir,
-        "partial.syl",
+        "partial.syla",
         r#"Edition 2026.
 
 record Pair { a: String, b: String.}
@@ -317,7 +317,7 @@ Yield pair.b.
 
     let moved_field = write_program(
         &dir,
-        "moved_field.syl",
+        "moved_field.syla",
         r#"Edition 2026.
 
 record Pair { a: String, b: String.}
@@ -337,7 +337,7 @@ fn reinitialization_after_a_move_is_allowed_and_observable() {
     let dir = work_dir("reinit");
     let path = write_program(
         &dir,
-        "reinit.syl",
+        "reinit.syla",
         r#"Edition 2026.
 
 let mutable items = [1, 2, 3].
@@ -356,7 +356,7 @@ fn loop_carried_moves_are_rejected_after_transfer() {
     let dir = work_dir("loop_move");
     let path = write_program(
         &dir,
-        "loop_move.syl",
+        "loop_move.syla",
         r#"Edition 2026.
 
 let items = [1, 2, 3].
@@ -380,7 +380,7 @@ fn methods_with_borrow_and_mutably_borrow_receivers_work_and_respect_aliasing() 
     let dir = work_dir("methods");
     let path = write_program(
         &dir,
-        "counter.syl",
+        "counter.syla",
         r#"Edition 2026.
 
 record Counter { count: Integer.}
@@ -404,7 +404,7 @@ Yield counter.value().
 
     let shared_receiver_mutation = write_program(
         &dir,
-        "shared_receiver.syl",
+        "shared_receiver.syla",
         r#"Edition 2026.
 
 let values = [1, 2].
@@ -422,7 +422,7 @@ fn closure_captures_and_generic_calls_respect_ownership() {
     let dir = work_dir("closures");
     let path = write_program(
         &dir,
-        "closures.syl",
+        "closures.syla",
         r#"Edition 2026.
 
 fn first_of<T>(items: List<T>) -> T {
@@ -446,7 +446,7 @@ Yield items.
 
     let capture = write_program(
         &dir,
-        "capture.syl",
+        "capture.syla",
         r#"Edition 2026.
 
 let base = 10.
@@ -464,7 +464,7 @@ fn borrowed_collections_are_iterable_indexable_and_length_aware() {
     let dir = work_dir("borrow_iter");
     let path = write_program(
         &dir,
-        "borrow_iter.syl",
+        "borrow_iter.syla",
         r#"Edition 2026.
 
 record Entry { label: String, amount: Integer.}
@@ -503,7 +503,7 @@ fn reference_argument_mismatch_explains_safe_alternatives() {
     let dir = work_dir("ref_diag");
     let path = write_program(
         &dir,
-        "ref_diag.syl",
+        "ref_diag.syla",
         r#"Edition 2026.
 
 fn shout(text: String) -> String {

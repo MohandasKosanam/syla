@@ -37,7 +37,7 @@ impl SplitMix64 {
 
 fn run_pipeline_no_panic(idx: usize, src: &str, lsp_state: &mut LspServerState) {
     let mut sm = SourceMap::new();
-    let fid = sm.add_file(format!("fuzz_{}.syl", idx), src);
+    let fid = sm.add_file(format!("fuzz_{}.syla", idx), src);
     let (toks, lex_diags) = tokenize(fid, src);
     let parsed = parse(&toks);
 
@@ -56,7 +56,7 @@ fn run_pipeline_no_panic(idx: usize, src: &str, lsp_state: &mut LspServerState) 
 
     // Exercise LSP analysis + hover + completion + formatting periodically across fuzz corpus
     if idx.is_multiple_of(10) {
-        let uri = format!("file:///fuzz_{}.syl", idx);
+        let uri = format!("file:///fuzz_{}.syla", idx);
         let open_msg = JsonValue::object([
             ("jsonrpc", JsonValue::String("2.0".into())),
             ("method", JsonValue::String("textDocument/didOpen".into())),

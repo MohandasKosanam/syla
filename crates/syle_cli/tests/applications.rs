@@ -130,7 +130,7 @@ fn assert_app_matches(tag: &str, source: &Path, expected: &[&str]) {
 fn invoice_application_qualifies() {
     assert_app_matches(
         "invoice",
-        &app("02_invoice_discount.syl"),
+        &app("02_invoice_discount.syla"),
         &[
             "Widget x3 = $38.97",
             "Gadget x2 = $49.00",
@@ -149,7 +149,7 @@ fn concurrent_pipeline_application_qualifies() {
     // sorted result multiset is 2,4,6,8,10,12 regardless of thread scheduling.
     assert_app_matches(
         "concurrent_pipeline",
-        &app("13_concurrent_pipeline.syl"),
+        &app("13_concurrent_pipeline.syla"),
         &["2,4,6,8,10,12", "6"],
     );
 }
@@ -159,7 +159,7 @@ fn parallel_analytics_application_qualifies() {
     // Sum of i^2 for i in 1..=1000 is 1000*1001*2001/6 = 333833500.
     assert_app_matches(
         "parallel_analytics",
-        &app("14_parallel_analytics.syl"),
+        &app("14_parallel_analytics.syla"),
         &["333833500", "true"],
     );
 }
@@ -169,7 +169,7 @@ fn event_inventory_application_qualifies() {
     // 10 + 5 = 15, -4 = 11, shipping 20 rejected, recount 9, -3 = 6.
     assert_app_matches(
         "event_inventory",
-        &app("15_event_inventory.syl"),
+        &app("15_event_inventory.syla"),
         &["4", "6", "widget"],
     );
 }
@@ -179,7 +179,7 @@ fn pricing_recompute_application_qualifies() {
     // 19.5*4 = 78 + 10% = 85.8; 19.5*10 = 195 + 10% = 214.5; difference 128.7.
     assert_app_matches(
         "pricing_recompute",
-        &app("16_pricing_recompute.syl"),
+        &app("16_pricing_recompute.syla"),
         &["85.8", "214.5", "128.7"],
     );
 }
@@ -188,7 +188,7 @@ fn pricing_recompute_application_qualifies() {
 fn student_results_application_qualifies() {
     assert_app_matches(
         "students",
-        &app("03_student_results.syl"),
+        &app("03_student_results.syla"),
         &[
             "Ada average 86 grade A pass",
             "Grace average 74 grade B pass",
@@ -203,7 +203,7 @@ fn student_results_application_qualifies() {
 fn csv_application_qualifies() {
     assert_app_matches(
         "csv",
-        &app("04_csv_processing.syl"),
+        &app("04_csv_processing.syla"),
         &[
             "columns 3",
             "data_rows 4",
@@ -220,7 +220,7 @@ fn csv_application_qualifies() {
 fn json_configuration_application_qualifies() {
     assert_app_matches(
         "json_config",
-        &app("05_json_config.syl"),
+        &app("05_json_config.syla"),
         &[
             "config syla-app port 8080 workers 4 debug",
             "missing port",
@@ -236,7 +236,7 @@ fn json_configuration_application_qualifies() {
 fn multi_module_inventory_application_qualifies() {
     assert_app_matches(
         "inventory",
-        &app("06_inventory_multimodule.syl"),
+        &app("06_inventory_multimodule.syla"),
         &[
             "order P1 x4 -> 6",
             "order P2 x3 -> 2",
@@ -254,7 +254,7 @@ fn multi_module_inventory_application_qualifies() {
 fn generic_collections_application_qualifies() {
     assert_app_matches(
         "generics",
-        &app("07_generic_collections_lib.syl"),
+        &app("07_generic_collections_lib.syla"),
         &[
             "120 g",
             "parcels_total 165",
@@ -271,7 +271,7 @@ fn generic_collections_application_qualifies() {
 #[test]
 fn filesystem_automation_application_qualifies() {
     let dir = work_dir("fs_automation");
-    let source = app("08_fs_automation.syl");
+    let source = app("08_fs_automation.syla");
     let vm = run_vm_in(&source, &dir);
     assert!(
         vm.status.success(),
@@ -316,7 +316,7 @@ fn run_with_stdin(file: &Path, input: &str) -> Output {
 
 #[test]
 fn interactive_calculator_qualifies() {
-    let source = app("01_interactive_calculator.syl");
+    let source = app("01_interactive_calculator.syla");
     let input = "add 3 4\ndiv 7 0\nmul 6 7\nbogus 1 2\nadd x 2\nadd 1\nquit\n";
     let expected = [
         "calc> = 7",
@@ -388,8 +388,8 @@ fn dual_form_pairs_are_ir_and_output_equivalent() {
         ("text_stats", &["english", "concise"]),
     ];
     for (pair, forms) in pairs {
-        let english = app(&format!("dual/{}_english.syl", pair));
-        let concise = app(&format!("dual/{}_concise.syl", pair));
+        let english = app(&format!("dual/{}_english.syla", pair));
+        let concise = app(&format!("dual/{}_concise.syla", pair));
 
         let ir_en = Command::new(syle_bin())
             .args(["emit", "ir", english.to_str().unwrap()])
@@ -400,7 +400,7 @@ fn dual_form_pairs_are_ir_and_output_equivalent() {
         assert!(vm_en.status.success());
 
         for form in forms {
-            let source = app(&format!("dual/{}_{}.syl", pair, form));
+            let source = app(&format!("dual/{}_{}.syla", pair, form));
             let ir = Command::new(syle_bin())
                 .args(["emit", "ir", source.to_str().unwrap()])
                 .output()
@@ -480,7 +480,7 @@ fn dual_form_pairs_have_expected_results() {
     ];
     let dir = work_dir("dual_expected");
     for (pair, expected) in cases {
-        let english = app(&format!("dual/{}_english.syl", pair));
+        let english = app(&format!("dual/{}_english.syla", pair));
         let out = run_vm_in(&english, &dir);
         assert!(out.status.success());
         let expected: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
@@ -495,7 +495,7 @@ fn rule_engine_application_qualifies() {
     // O-300 violates minimum total (2) and item limit (1).
     assert_app_matches(
         "rule_engine",
-        &app("09_rule_engine.syl"),
+        &app("09_rule_engine.syla"),
         &[
             "O-100 approve score 0 findings 0",
             "O-200 block score 8 findings 2",
@@ -515,7 +515,7 @@ fn data_pipeline_application_qualifies() {
     // 250 + 120 + 500 + 300 = 1170, average 292, SOFTWARE 120 + 500 = 620.
     assert_app_matches(
         "data_pipeline",
-        &app("10_data_pipeline.syl"),
+        &app("10_data_pipeline.syla"),
         &[
             "processed 4",
             "filtered 2",
@@ -535,7 +535,7 @@ fn expense_tracker_multi_module_application_qualifies() {
     // 120000 + 43500 + 6000 + 4800 = 174300; average 43575; food 48300.
     assert_app_matches(
         "expense_tracker",
-        &app("11_expense_tracker/main.syl"),
+        &app("11_expense_tracker/main.syla"),
         &[
             "rejected: non-positive amount for adjustment",
             "valid 4 rejected 1",
@@ -553,7 +553,7 @@ fn sales_report_application_qualifies() {
     // 120*25=3000, 80*40=3200, 45*30=1350; total 7550; shares 39/42/17 percent.
     assert_app_matches(
         "sales_report",
-        &app("12_sales_report.syl"),
+        &app("12_sales_report.syla"),
         &[
             "Sales report",
             "region    units  revenue  share",

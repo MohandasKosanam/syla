@@ -163,11 +163,11 @@ fn collect_bench_files(target: Option<&Path>) -> Result<Vec<PathBuf>, String> {
         let mut files: Vec<PathBuf> = fs::read_dir(&resolved)
             .map_err(|e| format!("Failed reading `{}`: {}", resolved.display(), e))?
             .filter_map(|e| e.ok().map(|d| d.path()))
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("syl"))
+            .filter(|p| syle_diagnostics::is_canonical_source_path(p))
             .collect();
         files.sort();
         if files.is_empty() {
-            return Err(format!("No `.syl` benchmarks found in `{}`.", resolved.display()));
+            return Err(format!("No `.syla` benchmarks found in `{}`.", resolved.display()));
         }
         return Ok(files);
     }

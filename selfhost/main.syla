@@ -8,10 +8,10 @@ Use module ast.
 Use module parser.
 Use module ir.
 
-// Self-hosting Syle compiler frontend CLI (`selfhost/main.syl`).
+// Self-hosting SYLA compiler frontend CLI (`selfhost/main.syla`).
 // Usage:
-//   syle run selfhost/main.syl -- <input.syl>
-//   native_selfhost.exe <input.syl>
+//   syle run selfhost/main.syla -- <input.syla>
+//   native_selfhost.exe <input.syla>
 
 fn sh_parent_dir(path: String) -> String {
     let chars = text::chars(path).
@@ -67,7 +67,9 @@ fn sh_expand_tokens(
                     }
                     let mod_tok = toks[j].
                     if not sh_is_builtin_mod(Clone mod_tok.lexeme) and j + 1 < n and (toks[j + 1].kind == "Dot" or toks[j + 1].kind == "Semi") {
-                        let dep_path = Clone base_dir + Clone mod_tok.lexeme + ".syl".
+                        let syla_dep = Clone base_dir + Clone mod_tok.lexeme + ".syla".
+                        let leg_dep = Clone base_dir + Clone mod_tok.lexeme + ".syl".
+                        let dep_path = if fs::exists(Clone syla_dep) then syla_dep else leg_dep.
                         if fs::exists(Clone dep_path) and not visited.contains(Clone dep_path) {
                             visited.push(Clone dep_path).
                             sh_expand_tokens(dep_path, Clone base_dir, visited, out_tokens, out_errors, true).
@@ -88,7 +90,7 @@ fn sh_expand_tokens(
 
 let cli = sys::args().
 if len(cli) == 0 {
-    Yield "error[E0000]: Expected input .syl file path argument.".
+    Yield "error[E0000]: Expected input .syla file path argument.".
     Assert false.
 } else {
     let target_path = cli[0].

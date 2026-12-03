@@ -2328,7 +2328,7 @@ mod tests {
 
     fn run_safety(src: &str) -> SafetyReport {
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("safety.syl", src);
+        let fid = sm.add_file("safety.syla", src);
         let (toks, _) = tokenize(fid, src);
         let parsed = parse(&toks);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);

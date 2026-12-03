@@ -61,8 +61,9 @@ fn main() {
             0
         }
         other => {
-            // Allow `syle file.syl` shorthand directly
-            if other.ends_with(".syl") && Path::new(other).exists() {
+            // Allow `syle file.syla` shorthand directly (with legacy `.syl` fallback)
+            let p = Path::new(other);
+            if syle_diagnostics::is_supported_source_path(p) && p.exists() {
                 cmd_run(&args[1..])
             } else {
                 eprintln!("Unknown command `{}`. Run `syle --help` for usage.", other);
@@ -76,6 +77,14 @@ fn main() {
     }
 }
 
+fn print_warnings(unit: &pipeline::CompilationUnit) {
+    for diag in unit.diagnostics.items() {
+        if diag.severity == syle_diagnostics::Severity::Warning {
+            eprint!("{}", diag.render_human(&unit.source_map));
+        }
+    }
+}
+
 fn print_help() {
     println!("Syle {} — Human-Oriented Deterministic Programming Language", VERSION);
     println!();
@@ -84,29 +93,29 @@ fn print_help() {
     println!();
     println!("COMMANDS:");
     println!("  init <name>");
-    println!("      Scaffold a new Syle project (syle.toml, src/main.syl, tests/basic_test.syl, .gitignore)");
-    println!("  run [<file.syl>] [--no-opt] [--deny-capability <Cap>] [-- <args...>]");
-    println!("      Compile and execute a Syle program (auto-discovers syle.toml upward)");
-    println!("  check [<file.syl>] [--diagnostic-format human|json]");
+    println!("      Scaffold a new SYLA project (syle.toml, src/main.syla, tests/basic_test.syla, .gitignore)");
+    println!("  run [<file.syla>] [--no-opt] [--deny-capability <Cap>] [-- <args...>]");
+    println!("      Compile and execute a SYLA program (auto-discovers syle.toml upward)");
+    println!("  check [<file.syla>] [--diagnostic-format human|json]");
     println!("      Lex, parse, typecheck, and verify ownership/capabilities without running");
-    println!("  build [<file.syl>] [-o <out>] [--target native|native-c|c|wasm|wat|rust|c-header] [--no-opt]");
+    println!("  build [<file.syla>] [-o <out>] [--target native|native-c|c|wasm|wat|rust|c-header] [--no-opt]");
     println!("      wasm/wat concurrency requires `--execution-profile single-threaded` (explicit deterministic profile)");
     println!("      Compile Syle IR (`native` emits Rust via rustc; `native-c` emits ISO C99 via cc/clang/gcc/cl; `wasm` emits direct binary)");
-    println!("  emit <tokens|ast|ir|ir-opt|wat|c|rust|c-header> <file.syl>");
+    println!("  emit <tokens|ast|ir|ir-opt|wat|c|rust|c-header> <file.syla>");
     println!("      Inspect intermediate compiler representations");
-    println!("  fmt <file.syl> [--write] [--style preserve|english|conventional]");
-    println!("      Format or normalize Syle source code");
+    println!("  fmt <file.syla> [--write] [--style preserve|english|conventional]");
+    println!("      Format or normalize SYLA source code");
     println!("  test [<file_or_dir>]");
-    println!("      Execute all `Test` blocks in `.syl` file(s) or manifest project");
+    println!("      Execute all `Test` blocks in `.syla` file(s) or manifest project");
     println!("  pkg <lock|audit> [<dir>]");
     println!("      Generate SHA-256 `syle.lock` or audit transitive dependency capabilities");
     println!("  playground [--port <N>] [--export-static <dir>]");
     println!("      Start the interactive browser WASM playground server or export static bundle");
     println!("  bench [<file_or_dir>] [--iterations N] [--out <file.md>]");
-    println!("      Benchmark VM vs Native (-O0/-O2) vs WebAssembly across `.syl` workloads");
+    println!("      Benchmark VM vs Native (-O0/-O2) vs WebAssembly across `.syla` workloads");
     println!("  doc [<file_or_dir>] [-o <out.md>]");
     println!("      Extract doc comments, signatures, and capabilities into Markdown docs");
-    println!("  graph [<file.syl>] [-o <out.mmd>]");
+    println!("  graph [<file.syla>] [-o <out.mmd>]");
     println!("      Emit a Mermaid diagram of module imports and required capabilities");
     println!("  lsp");
     println!("      Start the Syle Language Server Protocol (JSON-RPC 2.0 over stdio)");
@@ -127,8 +136,8 @@ fn cmd_init(args: &[String]) -> i32 {
         Ok(dir) => {
             println!("Initialized Syle project at `{}`:", dir.display());
             println!("  {}", dir.join("syle.toml").display());
-            println!("  {}", dir.join("src").join("main.syl").display());
-            println!("  {}", dir.join("tests").join("basic_test.syl").display());
+            println!("  {}", dir.join("src").join("main.syla").display());
+            println!("  {}", dir.join("tests").join("basic_test.syla").display());
             println!("  {}", dir.join(".gitignore").display());
             0
         }
@@ -216,7 +225,7 @@ fn cmd_run(args: &[String]) -> i32 {
 
     let (target_path, manifest) = match resolve_entry_and_manifest(
         file.as_deref(),
-        "Usage: syle run <file.syl> [--no-opt] [--deny-capability <Cap>] [-- <args...>]",
+        "Usage: syle run <file.syla> [--no-opt] [--deny-capability <Cap>] [-- <args...>]",
     ) {
         Ok(res) => res,
         Err(e) => {
@@ -240,6 +249,7 @@ fn cmd_run(args: &[String]) -> i32 {
         eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
         return 1;
     }
+    print_warnings(&unit);
     let Some(ir) = unit.ir else {
         return 1;
     };
@@ -276,7 +286,7 @@ fn cmd_check(args: &[String]) -> i32 {
     }
     let (target_path, manifest) = match resolve_entry_and_manifest(
         file.as_deref(),
-        "Usage: syle check <file.syl> [--diagnostic-format human|json]",
+        "Usage: syle check <file.syla> [--diagnostic-format human|json]",
     ) {
         Ok(res) => res,
         Err(e) => {
@@ -299,6 +309,7 @@ fn cmd_check(args: &[String]) -> i32 {
         eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
         1
     } else {
+        print_warnings(&unit);
         println!(
             "OK: `{}` passed lexical, syntactic, type, ownership, and capability checks.",
             target_path.display()
@@ -422,7 +433,7 @@ fn cmd_build(args: &[String]) -> i32 {
 
     let (target_path, manifest) = match resolve_entry_and_manifest(
         file.as_deref(),
-        "Usage: syle build <file.syl> -o <output> [--target native|native-c|c|wasm|wat|rust|c-header]",
+        "Usage: syle build <file.syla> -o <output> [--target native|native-c|c|wasm|wat|rust|c-header]",
     ) {
         Ok(res) => res,
         Err(e) => {
@@ -442,6 +453,7 @@ fn cmd_build(args: &[String]) -> i32 {
         eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
         return 1;
     }
+    print_warnings(&unit);
     let ir = unit.ir.expect("verified compilation produces IR");
 
     let is_wasm_target = matches!(target.as_str(), "wasm" | "wat");
@@ -537,7 +549,7 @@ fn cmd_build(args: &[String]) -> i32 {
 
 fn cmd_emit(args: &[String]) -> i32 {
     if args.len() < 2 {
-        eprintln!("Usage: syle emit <tokens|ast|ir|ir-opt|wat|rust|c-header> <file.syl>");
+        eprintln!("Usage: syle emit <tokens|ast|ir|ir-opt|wat|rust|c-header> <file.syla>");
         return 1;
     }
     let stage = args[0].as_str();
@@ -564,6 +576,7 @@ fn cmd_emit(args: &[String]) -> i32 {
         eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
         return 1;
     }
+    print_warnings(&unit);
     let ir = unit.ir.unwrap();
     match stage {
         "ir" | "ir-opt" => print!("{}", ir.pretty_print()),
@@ -649,7 +662,7 @@ fn cmd_fmt(args: &[String]) -> i32 {
     }
 
     let Some(path_str) = file else {
-        eprintln!("Usage: syle fmt <file.syl> [--write] [--strip-comments] [--style preserve|english|conventional]");
+        eprintln!("Usage: syle fmt <file.syla> [--write] [--strip-comments] [--style preserve|english|conventional]");
         return 1;
     };
     let unit = match compile_file(Path::new(&path_str), OptLevel::None) {
@@ -663,6 +676,7 @@ fn cmd_fmt(args: &[String]) -> i32 {
         eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
         return 1;
     }
+    print_warnings(&unit);
     if strip_comments {
         // The caller explicitly asked for the comments to be dropped; the
         // formatter never discards them on its own.
@@ -714,7 +728,7 @@ fn cmd_fmt(args: &[String]) -> i32 {
 
     if write_back {
         let path = std::path::Path::new(&path_str);
-        let tmp = path.with_extension("syl.fmt.tmp");
+        let tmp = std::path::PathBuf::from(format!("{}.fmt.tmp", path.display()));
         if let Err(e) = std::fs::write(&tmp, &formatted) {
             eprintln!("Failed to stage formatted output for `{}`: {}", path_str, e);
             return 1;
@@ -776,7 +790,7 @@ fn cmd_test(args: &[String]) -> i32 {
     }
 
     if files.is_empty() {
-        println!("No .syl test files found in `{}`.", display_target);
+        println!("No .syla test files found in `{}`.", display_target);
         return 0;
     }
 
@@ -805,6 +819,7 @@ fn cmd_test(args: &[String]) -> i32 {
             failed += 1;
             continue;
         }
+        print_warnings(&unit);
         let ir = unit.ir.unwrap();
         if ir.tests.is_empty() {
             continue;
@@ -842,7 +857,7 @@ fn collect_syl_files(dir: &Path, out: &mut Vec<PathBuf>) {
                 if !skip {
                     collect_syl_files(&p, out);
                 }
-            } else if p.extension().is_some_and(|e| e == "syl") {
+            } else if syle_diagnostics::is_canonical_source_path(&p) {
                 out.push(p);
             }
         }

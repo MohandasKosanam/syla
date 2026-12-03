@@ -49,9 +49,9 @@ jobs:
       - name: Build release CLI binary
         run: cargo build --release --bin syle
 
-      - name: Run Syle conformance test suite
+      - name: Run SYLA conformance test suite
         shell: bash
-        run: ./target/release/syle test conformance/spec_suite.syl
+        run: ./target/release/syle test conformance/spec_suite.syla
 
       - name: Verify playground JS syntax & static bundle export
         shell: bash

@@ -108,7 +108,7 @@ fn sequential_wasm_execution_needs_no_profile() {
     let dir = work_dir("seq");
     let path = write_program(
         &dir,
-        "seq.syl",
+        "seq.syla",
         "Edition 2026.\nYield 6 * 7.\nYield \"ok\".\n",
     );
     let wasm = dir.join("seq.wasm");
@@ -126,7 +126,7 @@ fn sequential_wasm_execution_needs_no_profile() {
 #[test]
 fn concurrent_program_is_refused_by_default() {
     let dir = work_dir("refuse");
-    let path = write_program(&dir, "tasks.syl", TASK_PROGRAM);
+    let path = write_program(&dir, "tasks.syla", TASK_PROGRAM);
     let wasm = dir.join("tasks.wasm");
     let built = build(&path, &wasm, &[]);
     assert!(
@@ -148,7 +148,7 @@ fn concurrent_program_is_refused_by_default() {
 #[test]
 fn explicit_single_threaded_profile_executes_tasks_inline() {
     let dir = work_dir("inline");
-    let path = write_program(&dir, "tasks.syl", TASK_PROGRAM);
+    let path = write_program(&dir, "tasks.syla", TASK_PROGRAM);
     let wasm = dir.join("tasks.wasm");
     let built = build(&path, &wasm, &["--execution-profile", "single-threaded"]);
     assert!(
@@ -171,7 +171,7 @@ fn explicit_single_threaded_profile_executes_tasks_inline() {
 #[test]
 fn concurrent_profile_is_refused_on_webassembly() {
     let dir = work_dir("concurrent");
-    let path = write_program(&dir, "tasks.syl", TASK_PROGRAM);
+    let path = write_program(&dir, "tasks.syla", TASK_PROGRAM);
     let built = build(
         &path,
         &dir.join("tasks.wasm"),
@@ -193,7 +193,7 @@ fn empty_channel_receive_traps_in_the_single_threaded_profile() {
     let dir = work_dir("empty_recv");
     let path = write_program(
         &dir,
-        "empty.syl",
+        "empty.syla",
         "Edition 2026.\nlet channel = Channel::new().\nYield channel.recv().\n",
     );
     let wasm = dir.join("empty.wasm");
@@ -216,7 +216,7 @@ fn execution_profile_flag_applies_only_to_wasm_targets() {
     let dir = work_dir("native_flag");
     let path = write_program(
         &dir,
-        "plain.syl",
+        "plain.syla",
         "Edition 2026.\nYield 1 + 1.\n",
     );
     let exe = dir.join(if cfg!(windows) { "plain.exe" } else { "plain" });

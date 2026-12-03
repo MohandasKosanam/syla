@@ -1,8 +1,8 @@
 //! Stage 3A Self-Hosting Bootstrap differential conformance tests.
 //!
-//! Executes the pure-Syle compiler frontend (`selfhost/main.syl`) via BOTH
+//! Executes the pure-Syle compiler frontend (`selfhost/main.syla`) via BOTH
 //! `syle run` (VM) and `syle build --target native` (`rustc`) against
-//! `examples/01_four_styles.syl` through `examples/04_ownership_and_borrowing.syl`,
+//! `examples/01_four_styles.syla` through `examples/04_ownership_and_borrowing.syla`,
 //! verifying structural IR parity against the Rust `syle_ir` compiler as well as
 //! deterministic ambiguity rejection (`E0105`).
 
@@ -133,7 +133,7 @@ fn core_opcodes(ops: &[String]) -> Vec<String> {
 #[test]
 fn selfhost_bootstrap_parity_across_vm_native_and_rust_compiler() {
     let root = repo_root();
-    let selfhost_main = root.join("selfhost").join("main.syl");
+    let selfhost_main = root.join("selfhost").join("main.syla");
 
     // 1. Build native selfhost binary once via `syle build --target native`
     let tmp_dir = std::env::temp_dir().join(format!("syle_selfhost_bootstrap_{}", std::process::id()));
@@ -154,18 +154,18 @@ fn selfhost_bootstrap_parity_across_vm_native_and_rust_compiler() {
             native_exe.to_str().unwrap(),
         ])
         .output()
-        .expect("Failed to compile selfhost/main.syl to native");
+        .expect("Failed to compile selfhost/main.syla to native");
     assert!(
         build_out.status.success(),
-        "Native build of selfhost/main.syl failed:\n{}",
+        "Native build of selfhost/main.syla failed:\n{}",
         String::from_utf8_lossy(&build_out.stderr)
     );
 
     let examples = [
-        "examples/01_four_styles.syl",
-        "examples/02_control_flow_and_functions.syl",
-        "examples/03_types_records_choices.syl",
-        "examples/04_ownership_and_borrowing.syl",
+        "examples/01_four_styles.syla",
+        "examples/02_control_flow_and_functions.syla",
+        "examples/03_types_records_choices.syla",
+        "examples/04_ownership_and_borrowing.syla",
     ];
 
     for rel in examples {
@@ -184,7 +184,7 @@ fn selfhost_bootstrap_parity_across_vm_native_and_rust_compiler() {
         );
         let rust_ir_txt = String::from_utf8_lossy(&rust_ir_out.stdout).to_string();
 
-        // Pure-Syle compiler executed on VM (`syle run selfhost/main.syl -- <file>`)
+        // Pure-Syle compiler executed on VM (`syle run selfhost/main.syla -- <file>`)
         let vm_out = Command::new(syle_bin())
             .args([
                 "run",
@@ -261,7 +261,7 @@ fn selfhost_bootstrap_parity_across_vm_native_and_rust_compiler() {
     }
 
     // 3. Verify deterministic rejection of ambiguous free-form English prose (`E0105`)
-    let ambig_file = tmp_dir.join("ambiguous.syl");
+    let ambig_file = tmp_dir.join("ambiguous.syla");
     fs::write(&ambig_file, "Make the application better.\n").unwrap();
 
     let vm_err = Command::new(syle_bin())
@@ -297,7 +297,7 @@ fn selfhost_bootstrap_parity_across_vm_native_and_rust_compiler() {
 fn selfhost_stage2_fixpoint_parity() {
     let root = repo_root();
     let selfhost_dir = root.join("selfhost");
-    let selfhost_main = selfhost_dir.join("main.syl");
+    let selfhost_main = selfhost_dir.join("main.syla");
 
     let tmp_dir = std::env::temp_dir().join(format!(
         "syle_selfhost_fixpoint_{}",
@@ -324,17 +324,17 @@ fn selfhost_stage2_fixpoint_parity() {
         .expect("compile stage1 selfhost native compiler");
     assert!(
         build_out.status.success(),
-        "Native build of selfhost/main.syl failed:\n{}",
+        "Native build of selfhost/main.syla failed:\n{}",
         String::from_utf8_lossy(&build_out.stderr)
     );
 
     let selfhost_files = [
-        "token.syl",
-        "ast.syl",
-        "lexer.syl",
-        "parser.syl",
-        "ir.syl",
-        "main.syl",
+        "token.syla",
+        "ast.syla",
+        "lexer.syla",
+        "parser.syla",
+        "ir.syla",
+        "main.syla",
     ];
 
     for fname in selfhost_files {

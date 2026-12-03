@@ -1,0 +1,15 @@
+# SYLA-004B — Execution Architecture Completion, Source Identity Migration & GitHub Synchronization
+
+- **Authorized Workspace:** `C:\Users\mohan\Downloads\syla`
+- **Project Identifier:** `SYLA`
+- **Target GitHub Repository:** `MohandasKosanam/syle-a` (`origin`)
+- **Starting Checkpoint:** `1fd6afa` (branch `syle-autonomous-correction`, 213 passing tests, 0 Clippy warnings, release built)
+- **Canonical Source Extension:** `.syla` (superseding `.syl` as canonical extension while retaining compiler executable `syle`, crate names, and repo name `syle-a`)
+
+## Primary Objectives
+1. **Phase A — Source Extension Migration**: Migrate all 51 tracked `.syl` files to `.syla`; update CLI, module resolution (no ambiguous `.syl`+`.syla` silent pick), LSP, VS Code, playground, packaging, selfhost, CI/docs; document in `docs/SOURCE_EXTENSION_MIGRATION.md`; commit dedicated Phase A checkpoint.
+2. **Phases B–F — Execution Architecture**: Bounded & closeable `Channel<T>`, synchronization & ownership transfer, structured task scopes, cooperative cancellation, runtime resource limits.
+3. **Phase G — WebAssembly & C99 Profiles**: Maintain `E0412` refusal on WASM unless `--execution-profile single-threaded`, preserve explicit C99 concurrency rejection, test live Node/MSVC.
+4. **Phases H–J — Async, Events & Reactive**: Bounded genuine implementations where coherent or honest evidence-based deferral.
+5. **Phases K–N — Human Expression, Shared Stdlib Metadata, Tooling & Apps**: Consistent semantics/ownership/docs, shared metadata across sema/LSP/CLI, function/task/channel LSP support, extended `.syla` application suite.
+6. **Phase O & §19–21 — Verification, Security & GitHub Push**: Full `--locked` gates with `SYLE_REQUIRE_CC=1`, pre-push secret/hygiene audit on `e7c8b19..HEAD`, non-destructive push of `syle-autonomous-correction` to `origin`.

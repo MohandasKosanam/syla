@@ -105,7 +105,7 @@ fn channel_delivers_in_fifo_order_per_producer() {
     let dir = work_dir("fifo");
     let path = write_program(
         &dir,
-        "fifo.syl",
+        "fifo.syla",
         r#"Edition 2026.
 
 let channel = Channel::new().
@@ -150,7 +150,7 @@ fn receive_blocks_until_a_producer_sends() {
     let dir = work_dir("handshake");
     let path = write_program(
         &dir,
-        "handshake.syl",
+        "handshake.syla",
         r#"Edition 2026.
 
 let channel = Channel::new().
@@ -173,7 +173,7 @@ fn sending_owned_values_transfers_ownership() {
     let dir = work_dir("owned");
     let path = write_program(
         &dir,
-        "owned.syl",
+        "owned.syla",
         r#"Edition 2026.
 
 let channel = Channel::new().
@@ -198,7 +198,7 @@ fn task_failure_propagates_through_await() {
     let dir = work_dir("failure");
     let path = write_program(
         &dir,
-        "failure.syl",
+        "failure.syla",
         r#"Edition 2026.
 
 fn fail() -> Integer {
@@ -228,7 +228,7 @@ fn awaiting_the_same_task_twice_is_an_explicit_error() {
     let dir = work_dir("twice");
     let path = write_program(
         &dir,
-        "twice.syl",
+        "twice.syla",
         r#"Edition 2026.
 
 let worker = spawn { return 1. }.
@@ -251,7 +251,7 @@ fn nested_tasks_join_deterministically() {
     let dir = work_dir("nested");
     let path = write_program(
         &dir,
-        "nested.syl",
+        "nested.syla",
         r#"Edition 2026.
 
 let outer = spawn {
@@ -270,7 +270,7 @@ fn parallel_ranges_are_summed_after_both_tasks_join() {
     let dir = work_dir("parallel");
     let path = write_program(
         &dir,
-        "parallel.syl",
+        "parallel.syla",
         r#"Edition 2026.
 
 fn sum_range(start: Integer, finish: Integer) -> Integer {
@@ -297,7 +297,7 @@ fn borrowing_across_a_task_boundary_is_rejected() {
     let dir = work_dir("borrow_task");
     let path = write_program(
         &dir,
-        "borrow_task.syl",
+        "borrow_task.syla",
         r#"Edition 2026.
 
 let items = [1, 2, 3].
@@ -318,7 +318,7 @@ Yield await worker.
 
     let borrowed = write_program(
         &dir,
-        "borrowed.syl",
+        "borrowed.syla",
         r#"Edition 2026.
 
 fn task_with_view(borrow items: List<Integer>) {
@@ -342,7 +342,7 @@ fn channel_accepts_multiple_consumers_without_duplication() {
     let dir = work_dir("consumers");
     let path = write_program(
         &dir,
-        "consumers.syl",
+        "consumers.syla",
         r#"Edition 2026.
 
 let channel = Channel::new().

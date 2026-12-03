@@ -25,7 +25,7 @@ written. No commit, tag, push, or release action was taken.
 | `cargo fmt --check` | **exit 1** — diff reported in nearly every crate (see F-12) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | **exit 101** — fails on uncommitted code (see F-01) |
 | `syle --version` | `Syle 1.0.0 (Edition 2026)` |
-| `syle run examples/01_four_styles.syl` | prints `2000 / 2000 / 60 / 110` |
+| `syle run examples/01_four_styles.syla` | prints `2000 / 2000 / 60 / 110` |
 | `syle check` on `Make the application better.` | rejected, `E0105`, span + caret rendering correct |
 | `syle check` on undeclared `fs::read_file` | rejected, `E0401`, correct span |
 | `which gcc cc clang cl` | **none found** — no C compiler on PATH |
@@ -171,7 +171,7 @@ it opt-in, and refuse `--host` outside loopback unless an explicit `--allow-remo
 `crates/syle_cli/src/pipeline.rs:468` does `base_dir.join(&rel_path)` with no canonicalisation or
 containment check, so `Use module ../../x` escapes the base. In the playground the base is the
 examples directory (`playground.rs:449-455`), making the compile endpoint a relative file-read
-primitive for `.syl` files.
+primitive for `.syla` files.
 *Correction:* canonicalise and verify the resolved path stays under an allowed root.
 *Tests:* `Use module ../../etc/passwd` and a symlink escape must both be rejected.
 
@@ -199,7 +199,7 @@ reviewed and specified before it is allowed near `main`.
   verified and byte-identical to `syle emit c`, and that is all that is proven today.
 - **F-07 (High) — No self-hosting fixpoint exists.** `selfhost_stage2_fixpoint_parity`
   (`crates/syle_cli/tests/selfhost_bootstrap.rs:243+`) builds stage 1 with rustc, runs it twice on the
-  six `selfhost/*.syl` files, asserts byte-identical output between the two runs, and compares
+  six `selfhost/*.syla` files, asserts byte-identical output between the two runs, and compares
   function names/params against the Rust compiler's IR. It never produces a stage-2 compiler, never
   compiles the compiler with the compiler, and never checks a fixpoint. The CHANGELOG claim of a
   "full Stage-2 self-hosting fixpoint" is **not supported by this test**.
@@ -273,7 +273,7 @@ Provisional read:
 | Stable semantic spec | Spec title says v0.1 (F-14); `Set` undocumented internally (F-05) |
 | Reliable compiler behaviour | Tests pass (109) but the tree breaks the project's own clippy gate (F-01) |
 | Documented compatibility rules | Absent (`docs/COMPATIBILITY.md` does not exist) |
-| Adequate conformance | One `.syl` suite + example-shaped parity tests; no ambiguity corpus (F-09) |
+| Adequate conformance | One `.syla` suite + example-shaped parity tests; no ambiguity corpus (F-09) |
 | Verified backend behaviour | WASM yes; native yes via rustc; **C99 execution unverified** (F-06) |
 | Reproducible builds | Not established (rustc/cc version unpinned, no `--remap-path-prefix`) |
 | Clear security boundary | Undermined by F-03/F-15/F-16 |

@@ -264,10 +264,10 @@ Test "destructuring match guards combinators and std path":
     Assert nums.zip(["a", "b"])[1].1 == "b".
     Assert nums.enumerate()[2].0 == 2.
 
-    Let p1 be path::normalize("src/sub/../lib/app.syl").
-    Assert p1 == "src/lib/app.syl".
-    Assert path::basename(p1) == "app.syl".
+    Let p1 be path::normalize("src/sub/../lib/app.syla").
+    Assert p1 == "src/lib/app.syla".
+    Assert path::basename(p1) == "app.syla".
     Assert path::dirname(p1) == "src/lib".
-    Assert path::extension(p1).unwrap_or("") == "syl".
+    Assert path::extension(p1).unwrap_or("") == "syla".
     Assert "key=val".split_once("=").unwrap_or(("", "")).1 == "val".
 End.

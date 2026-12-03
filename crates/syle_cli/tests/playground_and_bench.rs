@@ -279,7 +279,7 @@ fn playground_export_static_and_benchmark_smoke() {
 
     let bench_out = Command::new(syle_bin())
         .current_dir(&root)
-        .args(["bench", "benchmarks/fib_recursive.syl", "--iterations", "1"])
+        .args(["bench", "benchmarks/fib_recursive.syla", "--iterations", "1"])
         .output()
         .expect("run syle bench");
     assert!(

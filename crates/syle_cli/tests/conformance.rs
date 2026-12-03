@@ -19,7 +19,7 @@ use syle_vm::{execute, run_tests};
 fn compile_full(src: &str, opt: OptLevel) -> Result<(IrModule, SourceMap), (DiagnosticBag, SourceMap)> {
     let mut sm = SourceMap::new();
     let mut bag = DiagnosticBag::new();
-    let fid = sm.add_file("test.syl", src);
+    let fid = sm.add_file("test.syla", src);
     let (toks, ldiags) = tokenize(fid, src);
     bag.extend(ldiags);
     let parsed = parse(&toks);
@@ -223,17 +223,17 @@ Yield triple 14.";
 fn executes_concurrency_closures_records_choices_and_self_hosting_eval() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
     for (file, expected) in [
-        ("examples/02_control_flow_and_functions.syl", vec!["720", "55", "42", "3"]),
-        ("examples/03_types_records_choices.syl", vec!["12.56636", "20.0", "30", "-1"]),
-        ("examples/05_concurrency_channels.syl", vec!["5050", "5050"]),
-        ("examples/08_self_hosting_mini_eval.syl", vec!["60", "2000"]),
+        ("examples/02_control_flow_and_functions.syla", vec!["720", "55", "42", "3"]),
+        ("examples/03_types_records_choices.syla", vec!["12.56636", "20.0", "30", "-1"]),
+        ("examples/05_concurrency_channels.syla", vec!["5050", "5050"]),
+        ("examples/08_self_hosting_mini_eval.syla", vec!["60", "2000"]),
     ] {
         let src = fs::read_to_string(repo_root.join(file)).unwrap();
         assert_eq!(eval_yielded(&src), expected, "Mismatch in {}", file);
     }
 
     // Run Syle native `Test "..."` suite
-    let spec_src = fs::read_to_string(repo_root.join("conformance/spec_suite.syl")).unwrap();
+    let spec_src = fs::read_to_string(repo_root.join("conformance/spec_suite.syla")).unwrap();
     let (ir, _) = compile_full(&spec_src, OptLevel::Standard).unwrap();
     let outcomes = run_tests(&ir, RuntimePolicy::default());
     assert_eq!(outcomes.len(), 12);
@@ -324,7 +324,7 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
 
     // 1. Modular import via CLI
     let mod_out = Command::new(syle_bin)
-        .args(["run", repo_root.join("examples/09_modular_import.syl").to_str().unwrap()])
+        .args(["run", repo_root.join("examples/09_modular_import.syla").to_str().unwrap()])
         .output()
         .unwrap();
     assert!(mod_out.status.success());
@@ -332,7 +332,7 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
 
     // 2. Built-in `syle test` runner
     let test_out = Command::new(syle_bin)
-        .args(["test", repo_root.join("conformance/spec_suite.syl").to_str().unwrap()])
+        .args(["test", repo_root.join("conformance/spec_suite.syla").to_str().unwrap()])
         .output()
         .unwrap();
     assert!(test_out.status.success());
@@ -343,7 +343,7 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
     let fmt_out = Command::new(syle_bin)
         .args([
             "fmt",
-            repo_root.join("examples/01_four_styles.syl").to_str().unwrap(),
+            repo_root.join("examples/01_four_styles.syla").to_str().unwrap(),
             "--style",
             "english",
             "--strip-comments",
@@ -357,7 +357,7 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
 
     // 4. `syle check --diagnostic-format json` on valid file
     let chk_out = Command::new(syle_bin)
-        .args(["check", repo_root.join("examples/01_four_styles.syl").to_str().unwrap(), "--diagnostic-format", "json"])
+        .args(["check", repo_root.join("examples/01_four_styles.syla").to_str().unwrap(), "--diagnostic-format", "json"])
         .output()
         .unwrap();
     assert!(chk_out.status.success());
@@ -378,7 +378,7 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
     let build_out = Command::new(syle_bin)
         .args([
             "build",
-            repo_root.join("examples/08_self_hosting_mini_eval.syl").to_str().unwrap(),
+            repo_root.join("examples/08_self_hosting_mini_eval.syla").to_str().unwrap(),
             "--target",
             "native",
             "-o",

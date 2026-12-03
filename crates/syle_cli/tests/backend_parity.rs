@@ -167,15 +167,15 @@ fn differential_parity_examples_01_through_09() {
     fs::create_dir_all(&tmp).unwrap();
 
     let examples = [
-        "examples/01_four_styles.syl",
-        "examples/02_control_flow_and_functions.syl",
-        "examples/03_types_records_choices.syl",
-        "examples/04_ownership_and_borrowing.syl",
-        "examples/05_concurrency_channels.syl",
-        "examples/06_capabilities_and_fs_json.syl",
-        "examples/07_grammar_extensions.syl",
-        "examples/08_self_hosting_mini_eval.syl",
-        "examples/09_modular_import.syl",
+        "examples/01_four_styles.syla",
+        "examples/02_control_flow_and_functions.syla",
+        "examples/03_types_records_choices.syla",
+        "examples/04_ownership_and_borrowing.syla",
+        "examples/05_concurrency_channels.syla",
+        "examples/06_capabilities_and_fs_json.syla",
+        "examples/07_grammar_extensions.syla",
+        "examples/08_self_hosting_mini_eval.syla",
+        "examples/09_modular_import.syla",
     ];
 
     for (idx, rel) in examples.iter().enumerate() {
@@ -437,12 +437,12 @@ let sp = "key=value=extra".split_once("=").unwrap().
 let (sp_l, sp_r) = sp.
 Yield sp_l + "|" + sp_r.
 
-Yield path::join("src/app/", "main.syl").
-Yield path::basename("a/b/c.syl").
-Yield path::dirname("a/b/c.syl").
-Yield path::extension("a/b/c.syl").unwrap_or("none").
+Yield path::join("src/app/", "main.syla").
+Yield path::basename("a/b/c.syla").
+Yield path::dirname("a/b/c.syla").
+Yield path::extension("a/b/c.syla").unwrap_or("none").
 Yield path::extension(".hidden").unwrap_or("none").
-Yield path::normalize("a/./b/../c/file.syl").
+Yield path::normalize("a/./b/../c/file.syla").
 Yield path::normalize("/a/b/../../..").
 "#,
             &[
@@ -465,19 +465,19 @@ Yield path::normalize("/a/b/../../..").
                 "load: nope",
                 "42",
                 "key|value=extra",
-                "src/app/main.syl",
-                "c.syl",
+                "src/app/main.syla",
+                "c.syla",
                 "a/b",
-                "syl",
+                "syla",
                 "none",
-                "a/c/file.syl",
+                "a/c/file.syla",
                 "/",
             ],
         ),
     ];
 
     for (name, src, expected) in cases {
-        let p = tmp.join(format!("{}.syl", name));
+        let p = tmp.join(format!("{}.syla", name));
         fs::write(&p, src).unwrap();
         let actual = assert_all_three_backends_match(&p, &tmp, name);
         let exp: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
@@ -493,7 +493,7 @@ fn differential_parity_runtime_trap_fails_across_all_backends() {
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
-    let p = tmp.join("trap.syl");
+    let p = tmp.join("trap.syla");
     fs::write(&p, "Edition 2026.\nAssert 1 == 2.\n").unwrap();
 
     let vm_out = Command::new(syle_bin())
@@ -534,7 +534,7 @@ fn differential_parity_numeric_semantics_and_division_by_zero() {
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
-    let num_file = tmp.join("numeric.syl");
+    let num_file = tmp.join("numeric.syla");
     let src = r#"Edition 2026.
 Yield -7 / 2.
 Yield -7 % 2.
@@ -556,7 +556,7 @@ Yield match text::parse_int("abc") { Ok(n) => n, Err(_) => -999 }.
     );
 
     // Divide-by-zero trap must fail cleanly across VM, Native, and WASM
-    let div0_file = tmp.join("div0.syl");
+    let div0_file = tmp.join("div0.syla");
     fs::write(&div0_file, "Edition 2026.\nLet z be 0.\nYield 10 / z.\n").unwrap();
 
     let vm_div0 = Command::new(syle_bin())
@@ -600,7 +600,7 @@ fn differential_parity_explicit_console_read_line_and_parse_int() {
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
-    let prog = tmp.join("even_odd.syl");
+    let prog = tmp.join("even_odd.syla");
     let src = r#"Edition 2026.
 Require capability Console.
 Use module std::sys.

@@ -33,5 +33,5 @@ Yield top_total.
 Let items be [1, 2, 3, 4, 5].
 Let total be items.fold(0, |acc, x| acc + x).
 Yield total.
-Yield path::normalize("projects/../syla/src/main.syl").
+Yield path::normalize("projects/../syla/src/main.syla").
 Yield "host:8080".split_once(":").unwrap_or(("", "")).1.

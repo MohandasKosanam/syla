@@ -1,6 +1,6 @@
 //! Stage 3B developer ecosystem tools for Syle CLI:
 //! - `syle doc <path>`: Markdown API & capability documentation generator.
-//! - `syle graph <file.syl>`: Mermaid module-import and capability dependency graph.
+//! - `syle graph <file.syla>`: Mermaid module-import and capability dependency graph.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -74,7 +74,7 @@ pub fn cmd_graph(args: &[String]) -> i32 {
                 i += 2;
             }
             "--help" | "-h" => {
-                println!("Usage: syle graph [<file.syl>] [-o <out.mmd>]");
+                println!("Usage: syle graph [<file.syla>] [-o <out.mmd>]");
                 return 0;
             }
             other => {
@@ -113,7 +113,7 @@ fn collect_syl_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) {
                     continue;
                 }
                 collect_syl_files_sorted(&p, out);
-            } else if p.extension().and_then(|e| e.to_str()) == Some("syl") {
+            } else if syle_diagnostics::is_canonical_source_path(&p) {
                 out.push(p);
             }
         }
@@ -132,7 +132,7 @@ fn resolve_doc_targets(target: Option<&str>) -> Result<(Vec<PathBuf>, Option<Syl
                 let mut files = Vec::new();
                 collect_syl_files_sorted(p, &mut files);
                 if files.is_empty() {
-                    return Err(format!("No `.syl` files found in `{}`", p.display()));
+                    return Err(format!("No `.syla` files found in `{}`", p.display()));
                 }
                 Ok((files, manifest))
             } else {
@@ -194,7 +194,7 @@ pub fn generate_docs(target: Option<&str>) -> Result<String, String> {
         let title = path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("module.syl");
+            .unwrap_or("module.syla");
         let _ = writeln!(out, "## Module `{}`", title);
         let _ = writeln!(out);
 
@@ -528,7 +528,7 @@ pub fn generate_mermaid_graph(target: Option<&str>) -> Result<String, String> {
             if let Some(m) = SyleManifest::discover(&cwd)? {
                 m.entry_path()
             } else {
-                return Err("Usage: syle graph <file.syl> [-o <out.mmd>]".to_string());
+                return Err("Usage: syle graph <file.syla> [-o <out.mmd>]".to_string());
             }
         }
     };
@@ -604,7 +604,7 @@ fn collect_graph_recursive(
     let label = file_path
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("module.syl")
+        .unwrap_or("module.syla")
         .to_string();
 
     let key = canon.display().to_string();
@@ -657,15 +657,9 @@ fn collect_graph_recursive(
                 std_edges.push((nid.clone(), std_name));
                 continue;
             }
-            let mut rel = PathBuf::new();
-            for seg in path {
-                rel.push(seg);
-            }
-            rel.set_extension("syl");
             let mut found = None;
             for dir in &child_dirs {
-                let cand = dir.join(&rel);
-                if cand.is_file() {
+                if let Ok(Some((cand, _))) = syle_diagnostics::resolve_module_in_dir(dir, path) {
                     found = Some(cand);
                     break;
                 }
@@ -869,11 +863,11 @@ mod tests {
         fs::create_dir_all(&tmp).unwrap();
 
         fs::write(
-            tmp.join("helper.syl"),
+            tmp.join("helper.syla"),
             "Edition 2026.\n/// Adds two numbers.\nDefine function add_two(a: Integer, b: Integer) returning Integer:\n    Return a + b.\nEnd.\n",
         )
         .unwrap();
-        let main_p = tmp.join("app.syl");
+        let main_p = tmp.join("app.syla");
         fs::write(
             &main_p,
             "Edition 2026.\nRequire capability FileRead, Concurrency.\nUse module helper.\n/// Point record.\nDefine record Point with x: Float, y: Float End.\nLet p be Point { x: 1.0, y: 2.0 }.\nYield add_two(1, 2).\n",
@@ -881,7 +875,7 @@ mod tests {
         .unwrap();
 
         let md = generate_docs(Some(tmp.to_str().unwrap())).unwrap();
-        assert!(md.contains("## Module `helper.syl`"));
+        assert!(md.contains("## Module `helper.syla`"));
         assert!(md.contains("Adds two numbers."));
         assert!(md.contains("`fn add_two(a: Integer, b: Integer) -> Integer`"));
         assert!(md.contains("`record Point`"));
@@ -889,8 +883,8 @@ mod tests {
 
         let mmd = generate_mermaid_graph(Some(main_p.to_str().unwrap())).unwrap();
         assert!(mmd.starts_with("flowchart LR\n"));
-        assert!(mmd.contains("app.syl"));
-        assert!(mmd.contains("helper.syl"));
+        assert!(mmd.contains("app.syla"));
+        assert!(mmd.contains("helper.syla"));
         assert!(mmd.contains("Use helper"));
         assert!(mmd.contains("cap_FileRead"));
         assert!(mmd.contains("cap_Concurrency"));

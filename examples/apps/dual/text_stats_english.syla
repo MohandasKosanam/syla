@@ -1,7 +1,7 @@
 Edition 2026.
 
 // Dual-form pair 3 (Controlled English): word statistics over a paragraph.
-// Equivalent program: `text_stats_concise.syl` (same output and same IR).
+// Equivalent program: `text_stats_concise.syla` (same output and same IR).
 //
 // Independent expectations for the sample paragraph:
 //   words   8  (Syle, is, a, deterministic, language, with, precise, semantics)

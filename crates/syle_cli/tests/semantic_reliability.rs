@@ -97,7 +97,7 @@ fn map_keys_are_restricted_to_scalar_types_at_compile_time() {
     let dir = work_dir("keys");
     let literal = write_program(
         &dir,
-        "float_key.syl",
+        "float_key.syla",
         "Edition 2026.\nlet m = {1.5: \"half\"}.\nYield m[1.5].\n",
     );
     let out = check(&literal);
@@ -110,7 +110,7 @@ fn map_keys_are_restricted_to_scalar_types_at_compile_time() {
 
     let annotated = write_program(
         &dir,
-        "annotated.syl",
+        "annotated.syla",
         "Edition 2026.\nlet m: Map<Float, String> = {}.\nYield len(m).\n",
     );
     let out = check(&annotated);
@@ -127,7 +127,7 @@ fn scalar_map_keys_round_trip_on_vm_and_native() {
     let dir = work_dir("scalarkeys");
     let path = write_program(
         &dir,
-        "scalars.syl",
+        "scalars.syla",
         r#"Edition 2026.
 
 let numbers = {1: "one", 2: "two"}.
@@ -150,7 +150,7 @@ fn float_sets_keep_the_equality_contract_for_negative_zero() {
     let dir = work_dir("negzero");
     let path = write_program(
         &dir,
-        "negzero.syl",
+        "negzero.syla",
         r#"Edition 2026.
 
 let mutable values: Set<Float> = Set::new().
@@ -172,7 +172,7 @@ fn structural_equality_covers_nested_composites() {
     let dir = work_dir("equality");
     let path = write_program(
         &dir,
-        "equality.syl",
+        "equality.syla",
         r#"Edition 2026.
 
 record Point { x: Integer, y: Integer.}
@@ -211,7 +211,7 @@ fn nested_tuple_and_list_keys_hash_consistently_in_sets() {
     let dir = work_dir("nestedkeys");
     let path = write_program(
         &dir,
-        "nested_keys.syl",
+        "nested_keys.syla",
         r#"Edition 2026.
 
 let mutable points: Set<(Integer, Integer)> = Set::new().
@@ -237,7 +237,7 @@ fn optimizer_preserves_observable_order_and_traps() {
     let dir = work_dir("optimizer");
     let effects = write_program(
         &dir,
-        "effects.syl",
+        "effects.syla",
         r#"Edition 2026.
 
 fn left() -> Integer {
@@ -276,7 +276,7 @@ Yield (5 % 3) + (2 * 3).
 
     let trap = write_program(
         &dir,
-        "trap.syl",
+        "trap.syla",
         r#"Edition 2026.
 
 fn fail() -> Integer {
@@ -303,7 +303,7 @@ fn optimizer_preserves_the_whole_example_corpus() {
     let mut examples = Vec::new();
     for entry in fs::read_dir(root.join("examples")).expect("read examples") {
         let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|e| e.to_str()) == Some("syl") {
+        if path.extension().and_then(|e| e.to_str()) == Some("syla") {
             examples.push(path);
         }
     }
@@ -338,7 +338,7 @@ fn wasm_build_rejects_tasks_unless_the_single_threaded_profile_is_selected() {
     let dir = work_dir("wasm_warn");
     let path = write_program(
         &dir,
-        "tasks.syl",
+        "tasks.syla",
         r#"Edition 2026.
 
 let channel = Channel::new().
@@ -404,7 +404,7 @@ fn function_typed_parameters_accept_closures_on_vm_and_native() {
     let dir = work_dir("hof");
     let path = write_program(
         &dir,
-        "hof.syl",
+        "hof.syla",
         r#"Edition 2026.
 
 fn fold<T, U>(borrow items: List<T>, start: U, step: (U, T) -> U) -> U {

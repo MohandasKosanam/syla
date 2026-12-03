@@ -1,7 +1,7 @@
 Edition 2026.
 
 // Dual-form pair 2 (Controlled English): student grade bands.
-// Equivalent program: `students_concise.syl` (same output and same IR).
+// Equivalent program: `students_concise.syla` (same output and same IR).
 
 Define record Learner with
     name: String,

@@ -3,7 +3,7 @@
 ## Compilation Pipeline
 
 ```
-  Source (.syl) + optional syle.toml (upward discovery)
+  Source (.syla) + optional syle.toml (upward discovery)
        │
        ▼
   syle_lexer       ──▶ Token stream with exact byte spans
@@ -39,10 +39,10 @@
 
 Project discovery and configuration are implemented without external dependencies in `crates/syle_cli/src/manifest.rs` and wired into `crates/syle_cli/src/pipeline.rs` and `crates/syle_cli/src/main.rs`:
 
-- **Scaffolding (`syle init <name>`)**: Generates `syle.toml`, `src/main.syl`, `tests/basic_test.syl`, and `.gitignore`.
-- **Upward Manifest Discovery (`SyleManifest::discover`)**: `syle run`, `syle check`, `syle build`, and `syle test` walk upward from the target file or current working directory to locate `syle.toml`. Standalone `.syl` files outside a manifest project preserve default compiler behavior.
+- **Scaffolding (`syle init <name>`)**: Generates `syle.toml`, `src/main.syla`, `tests/basic_test.syla`, and `.gitignore`.
+- **Upward Manifest Discovery (`SyleManifest::discover`)**: `syle run`, `syle check`, `syle build`, and `syle test` walk upward from the target file or current working directory to locate `syle.toml`. Standalone `.syla` files outside a manifest project preserve default compiler behavior.
 - **Manifest Schema**:
-  - `[package]`: `name`, `version`, `edition` (currently `"2026"`, verified against `Edition <year>.` with `E0160`), and `entry` (default `"src/main.syl"`).
+  - `[package]`: `name`, `version`, `edition` (currently `"2026"`, verified against `Edition <year>.` with `E0160`), and `entry` (default `"src/main.syla"`).
   - `[paths]`: `module_paths` (also accepts `paths` / `search_paths`, default `["src"]`) searched when resolving `Use module ...` imports.
   - `[capabilities]`: Static and runtime sandbox enforcement via `allow` (optional allowlist — capabilities outside `allow` fail statically with `E0401`) and `deny` (explicit denylist overriding `allow` with `E0403`), applied onto `RuntimePolicy` during `syle run` and `syle test`.
 
@@ -62,20 +62,20 @@ Project discovery and configuration are implemented without external dependencie
 
 ## Developer Ecosystem (`syle doc`, `syle graph`, `editors/vscode/`)
 
-- `syle doc <path>`: Parses `.syl` modules and `syle.toml`, extracting leading `///`/`//` doc comments, `Record`/`Choice` definitions, typed signatures, and capability declarations/inferences into Markdown.
-- `syle graph <file.syl>`: Recursively resolves local `Use module` imports and capability usage into a Mermaid `flowchart LR` dependency diagram.
+- `syle doc <path>`: Parses `.syla` modules and `syle.toml`, extracting leading `///`/`//` doc comments, `Record`/`Choice` definitions, typed signatures, and capability declarations/inferences into Markdown.
+- `syle graph <file.syla>`: Recursively resolves local `Use module` imports and capability usage into a Mermaid `flowchart LR` dependency diagram.
 - `editors/vscode/`: Zero-dependency VS Code extension with TextMate syntax highlighting (`syntaxes/syle.tmLanguage.json`), language configuration, and stdio JSON-RPC client for `syle lsp`.
 
 ## Self-Hosting Frontend Bootstrap (`selfhost/`)
 
-Syle includes a pure-`.syl` modular **compiler frontend** under `selfhost/` using explicit `FileRead` and `SystemEnv` capabilities (compiled by the Rust toolchain as Stage 0):
+Syle includes a pure-`.syla` modular **compiler frontend** under `selfhost/` using explicit `FileRead` and `SystemEnv` capabilities (compiled by the Rust toolchain as Stage 0):
 
-- `selfhost/token.syl`: Token types and case-insensitive keyword classification.
-- `selfhost/lexer.syl`: Deterministic scanner supporting comments, strings/escapes, chars, hex (`0x`), binary (`0b`), floats, multi-char operators, and statement periods.
-- `selfhost/ast.syl`: Arena/index-backed AST definitions (`AstExpr`, `AstStmt`, `AstRecordDef`, `AstChoiceDef`, `AstProgram`).
-- `selfhost/parser.syl`: Recursive-descent and precedence-climbing parser supporting Controlled English, mathematical expressions, conventional syntax, functions, `if`/`else`, `Record`/`Choice`/`Match`, and deterministic ambiguity rejection (`E0105`).
-- `selfhost/ir.syl`: Normalized Register/CFG IR generator emitting `; capabilities: [...]`, `fn ... [regs=...]`, `bb*`, IR instructions, and scope-exit `Drop`s.
-- `selfhost/main.syl`: CLI entrypoint reading a target `.syl` file via `sys::args()` + `fs::read_file()` and emitting canonical Syle Common IR to stdout across both `syle run` (VM) and `syle build --target native`.
+- `selfhost/token.syla`: Token types and case-insensitive keyword classification.
+- `selfhost/lexer.syla`: Deterministic scanner supporting comments, strings/escapes, chars, hex (`0x`), binary (`0b`), floats, multi-char operators, and statement periods.
+- `selfhost/ast.syla`: Arena/index-backed AST definitions (`AstExpr`, `AstStmt`, `AstRecordDef`, `AstChoiceDef`, `AstProgram`).
+- `selfhost/parser.syla`: Recursive-descent and precedence-climbing parser supporting Controlled English, mathematical expressions, conventional syntax, functions, `if`/`else`, `Record`/`Choice`/`Match`, and deterministic ambiguity rejection (`E0105`).
+- `selfhost/ir.syla`: Normalized Register/CFG IR generator emitting `; capabilities: [...]`, `fn ... [regs=...]`, `bb*`, IR instructions, and scope-exit `Drop`s.
+- `selfhost/main.syla`: CLI entrypoint reading a target `.syla` file via `sys::args()` + `fs::read_file()` and emitting canonical Syle Common IR to stdout across both `syle run` (VM) and `syle build --target native`.
 
 > **Important architectural boundary**: The full compiler pipeline (`syle_sema`, `syle_safety`, `syle_opt`, `syle_codegen`) remains implemented in Rust. Syle cannot yet self-compile its full compiler end-to-end; `selfhost/` verifies deterministic frontend execution and structural IR parity against `syle emit ir`, forming a concrete bootstrap stepping stone toward implementing static checking and WASM/C99 emission in Syle.
 

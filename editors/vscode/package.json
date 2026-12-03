@@ -1,7 +1,7 @@
 {
   "name": "syle-language",
   "displayName": "Syle Language Support",
-  "description": "Syntax highlighting and deterministic LSP support (diagnostics, completion, hover, code actions, definition, rename, formatting) for Syle (.syl).",
+  "description": "Syntax highlighting and deterministic LSP support (diagnostics, completion, hover, code actions, definition, rename, formatting) for SYLA (.syla).",
   "version": "1.0.0",
   "publisher": "MohandasKosanam",
   "repository": {
@@ -30,6 +30,7 @@
           "syle"
         ],
         "extensions": [
+          ".syla",
           ".syl"
         ],
         "filenames": [

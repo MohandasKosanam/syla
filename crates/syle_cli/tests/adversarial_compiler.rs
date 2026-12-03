@@ -14,7 +14,7 @@ use syle_vm::execute;
 fn compile_src(src: &str) -> Result<IrModule, (DiagnosticBag, SourceMap)> {
     let mut sm = SourceMap::new();
     let mut bag = DiagnosticBag::new();
-    let fid = sm.add_file("adversarial.syl", src);
+    let fid = sm.add_file("adversarial.syla", src);
     let (toks, ldiags) = tokenize(fid, src);
     bag.extend(ldiags);
     let parsed = parse(&toks);

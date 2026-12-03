@@ -1,6 +1,6 @@
 # Syle Programming Language Tutorial
 
-Welcome to **Syle (`.syl`)** — a deterministic, human-oriented, ownership-safe compiled language that unifies Controlled English, mathematical expressions, conventional syntax, and hybrid combinations on a single compiler pipeline.
+Welcome to **Syle (`.syla`)** — a deterministic, human-oriented, ownership-safe compiled language that unifies Controlled English, mathematical expressions, conventional syntax, and hybrid combinations on a single compiler pipeline.
 
 ---
 
@@ -29,8 +29,8 @@ cd hello_syle
 This generates:
 
 - `syle.toml` — edition pinning (`2026`), module search paths, and `[capabilities]` security policy
-- `src/main.syl` — executable entry file
-- `tests/basic_test.syl` — built-in `Test` suite
+- `src/main.syla` — executable entry file
+- `tests/basic_test.syla` — built-in `Test` suite
 - `.gitignore`
 
 Run, check, and test your project directly from anywhere inside it:
@@ -154,7 +154,7 @@ deny = ["Network", "Process", "Ffi"]
 Or override dynamically via CLI flags:
 
 ```bash
-syle run app.syl --deny-capability FileWrite
+syle run app.syla --deny-capability FileWrite
 ```
 
 ---
@@ -163,21 +163,21 @@ syle run app.syl --deny-capability FileWrite
 
 - **Native machine code executable**:
   ```bash
-  syle build src/main.syl --target native -o app.exe
+  syle build src/main.syla --target native -o app.exe
   ```
 - **WebAssembly 1.0 (`.wasm` / `.wat`)**:
   ```bash
-  syle build src/main.syl --target wasm -o app.wasm
-  syle build src/main.syl --target wat -o app.wat
+  syle build src/main.syla --target wasm -o app.wasm
+  syle build src/main.syla --target wat -o app.wat
   ```
 - **Generate Markdown API docs & Mermaid dependency/capability graphs**:
   ```bash
   syle doc src/ -o API.md
-  syle graph src/main.syl -o deps.mmd
+  syle graph src/main.syla -o deps.mmd
   ```
 - **Normalize formatting**:
   ```bash
-  syle fmt src/main.syl --style english
+  syle fmt src/main.syla --style english
   ```
 
 ---
@@ -190,4 +190,4 @@ An installable VS Code extension is included under [`editors/vscode/`](../editor
 
 1. Ensure `syle` is on your `PATH` (or configure `"syle.server.path"` in VS Code settings).
 2. Symlink or copy `editors/vscode/` into `~/.vscode/extensions/syle-language` (or open `editors/vscode` and press `F5` in VS Code to launch an Extension Development Host).
-3. Open any `.syl` file for syntax highlighting, inline diagnostics, completions, quick-fixes, go-to-definition, rename, and format-on-save.
+3. Open any `.syla` file for syntax highlighting, inline diagnostics, completions, quick-fixes, go-to-definition, rename, and format-on-save.

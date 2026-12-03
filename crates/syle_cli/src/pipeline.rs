@@ -74,6 +74,20 @@ fn compile_with_base(
     let mut sm = SourceMap::new();
     let mut bag = DiagnosticBag::new();
     let fid = sm.add_file(name, source);
+    if syle_diagnostics::is_legacy_source_path(Path::new(name)) {
+        bag.push(
+            Diagnostic::warning(
+                "W0001",
+                "Deprecated `.syl` source file extension",
+                format!(
+                    "File `{}` uses legacy extension `.syl`; `.syla` is the canonical extension.",
+                    name
+                ),
+                syle_diagnostics::Span::new(fid, 0, 0),
+            )
+            .with_help("Rename the file extension from `.syl` to `.syla`."),
+        );
+    }
     let (toks, lex_diags, comments) = tokenize_with_comments(fid, source);
     bag.extend(lex_diags);
     let parsed = parse_with_comments(&toks, comments);
@@ -472,7 +486,7 @@ fn push_import_edges(
 ) {
     let default_qual = path
         .last()
-        .map(|s| s.trim_end_matches(".syl").to_string())
+        .map(|s| syle_diagnostics::trim_source_extension(s).to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| target_module_name.to_string());
     let primary_qual = alias.clone().unwrap_or_else(|| default_qual.clone());
@@ -531,16 +545,7 @@ fn resolve_local_modules(
     for stmt in existing {
         if let StmtKind::UseModule { ref path, ref alias } = stmt.kind
             && !path.is_empty() && path[0] != "std" && !is_builtin_std_module(&path[0]) {
-                let rel_path = if path.len() == 1 && path[0].ends_with(".syl") {
-                    PathBuf::from(&path[0])
-                } else {
-                    let mut p = PathBuf::new();
-                    for seg in path {
-                        p.push(seg);
-                    }
-                    p.set_extension("syl");
-                    p
-                };
+                let rel_path = syle_diagnostics::build_module_rel_path(path);
 
                 if syle_diagnostics::rel_path_has_escape(&rel_path) {
                     bag.push(
@@ -559,36 +564,89 @@ fn resolve_local_modules(
                     continue;
                 }
 
-                let mut candidate = base_dir.join(&rel_path);
-                if !candidate.exists() && path.len() == 1
+                let mut resolved_cand: Option<(PathBuf, bool)> = None;
+                let mut ambig_err: Option<String> = None;
+
+                match syle_diagnostics::resolve_module_in_dir(base_dir, path) {
+                    Ok(Some(res)) => resolved_cand = Some(res),
+                    Ok(None) => {}
+                    Err(e) => ambig_err = Some(e),
+                }
+                if ambig_err.is_none()
+                    && resolved_cand.is_none()
+                    && path.len() == 1
                     && let Some(entry) = dep_entries.get(&path[0])
-                        && entry.exists() {
-                            candidate = entry.clone();
-                        }
-                if !candidate.exists() && path.len() > 1
-                    && let Some(dep_root) = dep_roots.get(&path[0]) {
-                        let mut sub = PathBuf::new();
-                        for seg in &path[1..] {
-                            sub.push(seg);
-                        }
-                        sub.set_extension("syl");
-                        let in_src = dep_root.join("src").join(&sub);
-                        let in_root = dep_root.join(&sub);
-                        if in_src.exists() {
-                            candidate = in_src;
-                        } else if in_root.exists() {
-                            candidate = in_root;
-                        }
+                    && entry.exists()
+                {
+                    let is_leg = syle_diagnostics::is_legacy_source_path(entry);
+                    resolved_cand = Some((entry.clone(), is_leg));
+                }
+                if ambig_err.is_none()
+                    && resolved_cand.is_none()
+                    && path.len() > 1
+                    && let Some(dep_root) = dep_roots.get(&path[0])
+                {
+                    let src_root = dep_root.join("src");
+                    match syle_diagnostics::resolve_module_in_dir(&src_root, &path[1..]) {
+                        Ok(Some(res)) => resolved_cand = Some(res),
+                        Ok(None) => match syle_diagnostics::resolve_module_in_dir(dep_root, &path[1..]) {
+                            Ok(Some(res)) => resolved_cand = Some(res),
+                            Ok(None) => {}
+                            Err(e) => ambig_err = Some(e),
+                        },
+                        Err(e) => ambig_err = Some(e),
                     }
-                if !candidate.exists() {
+                }
+                if ambig_err.is_none() && resolved_cand.is_none() {
                     for sp in search_paths {
-                        let alt = sp.join(&rel_path);
-                        if alt.exists() {
-                            candidate = alt;
-                            break;
+                        match syle_diagnostics::resolve_module_in_dir(sp, path) {
+                            Ok(Some(res)) => {
+                                resolved_cand = Some(res);
+                                break;
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                ambig_err = Some(e);
+                                break;
+                            }
                         }
                     }
                 }
+
+                if let Some(err_msg) = ambig_err {
+                    bag.push(
+                        Diagnostic::error(
+                            "E0120",
+                            "Ambiguous module file extension",
+                            err_msg,
+                            stmt.span,
+                        )
+                        .with_help("Keep only the canonical `.syla` module file and remove or rename legacy `.syl`."),
+                    );
+                    merged.push(stmt);
+                    continue;
+                }
+
+                let candidate = if let Some((cand, is_legacy)) = resolved_cand {
+                    if is_legacy {
+                        bag.push(
+                            Diagnostic::warning(
+                                "W0001",
+                                "Deprecated `.syl` module file extension",
+                                format!(
+                                    "Module `{}` resolved to legacy `.syl` file `{}`; `.syla` is canonical.",
+                                    path.join("::"),
+                                    cand.display()
+                                ),
+                                stmt.span,
+                            )
+                            .with_help("Rename the module file extension from `.syl` to `.syla`."),
+                        );
+                    }
+                    cand
+                } else {
+                    base_dir.join(&rel_path)
+                };
 
                 if candidate.exists() {
                     // Module paths are logical names: they must resolve inside the project
@@ -1207,18 +1265,18 @@ mod tests {
 
         std::fs::write(
             base.join("syle.toml"),
-            "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syl\"\n\n[paths]\nmodule_paths = [\"src\", \"lib\"]\n\n[capabilities]\nallow = [\"Console\", \"FileRead\"]\ndeny = [\"Network\"]\n",
+            "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n\n[paths]\nmodule_paths = [\"src\", \"lib\"]\n\n[capabilities]\nallow = [\"Console\", \"FileRead\"]\ndeny = [\"Network\"]\n",
         )
         .unwrap();
 
         std::fs::write(
-            lib_dir.join("helper.syl"),
+            lib_dir.join("helper.syla"),
             "Edition 2026.\nfn triple(n: Integer) -> Integer {\n    return n * 3.\n}\n",
         )
         .unwrap();
 
         // Valid program resolving module across `[paths].module_paths` with allowed FileRead
-        let ok_main = src_dir.join("main.syl");
+        let ok_main = src_dir.join("main.syla");
         std::fs::write(
             &ok_main,
             "Edition 2026.\nRequire capability FileRead.\nUse module helper.\nYield triple(7).\n",
@@ -1228,19 +1286,19 @@ mod tests {
         assert!(!unit.diagnostics.has_errors(), "{}", unit.diagnostics.render_all_human(&unit.source_map));
 
         // Edition mismatch
-        let bad_ed = src_dir.join("bad_ed.syl");
+        let bad_ed = src_dir.join("bad_ed.syla");
         std::fs::write(&bad_ed, "Edition 2025.\nYield 1.\n").unwrap();
         let unit_ed = compile_file(&bad_ed, OptLevel::Standard).unwrap();
         assert!(unit_ed.diagnostics.items().iter().any(|d| d.code == "E0160"));
 
         // Capability not in allowlist
-        let bad_allow = src_dir.join("bad_allow.syl");
+        let bad_allow = src_dir.join("bad_allow.syla");
         std::fs::write(&bad_allow, "Edition 2026.\nRequire capability FileWrite.\nYield 1.\n").unwrap();
         let unit_allow = compile_file(&bad_allow, OptLevel::Standard).unwrap();
         assert!(unit_allow.diagnostics.items().iter().any(|d| d.code == "E0401"));
 
         // Capability in denylist
-        let bad_deny = src_dir.join("bad_deny.syl");
+        let bad_deny = src_dir.join("bad_deny.syla");
         std::fs::write(&bad_deny, "Edition 2026.\nRequire capability Network.\nYield 1.\n").unwrap();
         let unit_deny = compile_file(&bad_deny, OptLevel::Standard).unwrap();
         assert!(unit_deny.diagnostics.items().iter().any(|d| d.code == "E0403"));
@@ -1288,7 +1346,7 @@ Yield opt.unwrap().
 let r: Result<Integer, Integer> = Err(404).
 Yield r.map(|x| x + 1).map_err(|e| \"E\" + to_string(e)).unwrap_or(-1).
 ";
-        let unit = compile_source("stdlib_e2e.syl", src, OptLevel::Standard);
+        let unit = compile_source("stdlib_e2e.syla", src, OptLevel::Standard);
         assert!(
             !unit.diagnostics.has_errors(),
             "{}",

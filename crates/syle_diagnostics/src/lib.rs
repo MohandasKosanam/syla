@@ -437,6 +437,83 @@ pub fn module_path_is_confined(
         .any(|root| std::fs::canonicalize(root).is_ok_and(|cr| canon.starts_with(&cr)))
 }
 
+/// Canonical SYLA source file extension (`syla`).
+pub const CANONICAL_SOURCE_EXT: &str = "syla";
+
+/// Legacy Syle source extension retained only for explicit migration warnings (`syl`).
+pub const LEGACY_SOURCE_EXT: &str = "syl";
+
+pub fn is_canonical_source_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(CANONICAL_SOURCE_EXT))
+}
+
+pub fn is_legacy_source_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(LEGACY_SOURCE_EXT))
+}
+
+pub fn is_supported_source_path(path: &std::path::Path) -> bool {
+    is_canonical_source_path(path) || is_legacy_source_path(path)
+}
+
+pub fn trim_source_extension(name: &str) -> &str {
+    name.strip_suffix(".syla")
+        .or_else(|| name.strip_suffix(".syl"))
+        .unwrap_or(name)
+}
+
+pub fn build_module_rel_path(path: &[String]) -> std::path::PathBuf {
+    if path.len() == 1 && (path[0].ends_with(".syla") || path[0].ends_with(".syl")) {
+        std::path::PathBuf::from(&path[0])
+    } else {
+        let mut p = std::path::PathBuf::new();
+        for seg in path {
+            p.push(seg);
+        }
+        p.set_extension(CANONICAL_SOURCE_EXT);
+        p
+    }
+}
+
+/// Resolves a module path inside `dir`, preferring `.syla`, rejecting
+/// simultaneous `.syla` + `.syl` ambiguity, and flagging legacy `.syl` files.
+pub fn resolve_module_in_dir(
+    dir: &std::path::Path,
+    logical_segs: &[String],
+) -> Result<Option<(std::path::PathBuf, bool)>, String> {
+    if logical_segs.len() == 1
+        && (logical_segs[0].ends_with(".syla") || logical_segs[0].ends_with(".syl"))
+    {
+        let cand = dir.join(&logical_segs[0]);
+        if cand.is_file() {
+            let legacy = is_legacy_source_path(&cand);
+            return Ok(Some((cand, legacy)));
+        }
+        return Ok(None);
+    }
+    let mut base = dir.to_path_buf();
+    for seg in logical_segs {
+        base.push(seg);
+    }
+    let canon = base.with_extension(CANONICAL_SOURCE_EXT);
+    let legacy = base.with_extension(LEGACY_SOURCE_EXT);
+    match (canon.is_file(), legacy.is_file()) {
+        (true, true) => Err(format!(
+            "Ambiguous module files for `{}`: both `{}` and legacy `{}` exist; remove or migrate `{}`.",
+            logical_segs.join("::"),
+            canon.display(),
+            legacy.display(),
+            legacy.display()
+        )),
+        (true, false) => Ok(Some((canon, false))),
+        (false, true) => Ok(Some((legacy, true))),
+        (false, false) => Ok(None),
+    }
+}
+
 pub fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -460,7 +537,7 @@ mod tests {
     #[test]
     fn renders_undefined_variable_diagnostic() {
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("example.syl", "total = price * quantity.\n");
+        let fid = sm.add_file("example.syla", "total = price * quantity.\n");
         let start = "total = price * ".len();
         let end = start + "quantity".len();
         let diag = Diagnostic::error(

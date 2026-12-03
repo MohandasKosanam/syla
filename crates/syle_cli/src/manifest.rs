@@ -91,7 +91,7 @@ impl SyleManifest {
             name: default_name,
             version: "0.1.0".to_string(),
             edition: SUPPORTED_EDITION.to_string(),
-            entry: "src/main.syl".to_string(),
+            entry: "src/main.syla".to_string(),
         };
         let mut raw_module_paths: Option<Vec<String>> = None;
         let mut capabilities = CapabilitiesConfig::default();
@@ -308,8 +308,8 @@ impl SyleManifest {
     }
 }
 
-/// Scaffolds a new Syle project directory containing `syle.toml`, `src/main.syl`,
-/// `tests/basic_test.syl`, and `.gitignore`.
+/// Scaffolds a new SYLA project directory containing `syle.toml`, `src/main.syla`,
+/// `tests/basic_test.syla`, and `.gitignore`.
 pub fn scaffold_project(target: &str) -> Result<PathBuf, String> {
     let trimmed = target.trim();
     if trimmed.is_empty() {
@@ -345,7 +345,7 @@ pub fn scaffold_project(target: &str) -> Result<PathBuf, String> {
          name = {:?}\n\
          version = \"0.1.0\"\n\
          edition = {:?}\n\
-         entry = \"src/main.syl\"\n\
+         entry = \"src/main.syla\"\n\
          \n\
          [paths]\n\
          module_paths = [\"src\"]\n\
@@ -358,28 +358,28 @@ pub fn scaffold_project(target: &str) -> Result<PathBuf, String> {
     fs::write(&manifest_path, manifest_content)
         .map_err(|e| format!("Failed to write `{}`: {}", manifest_path.display(), e))?;
 
-    let main_syl = "Edition 2026.\n\n\
+    let main_syla = "Edition 2026.\n\n\
         Define function greet(target: String) returning String:\n\
         \x20\x20\x20\x20Return \"Hello, \" + target + \"!\".\n\
         End.\n\n\
-        Let message be greet(\"Syle\").\n\
+        Let message be greet(\"SYLA\").\n\
         Yield message.\n";
-    let main_path = src_dir.join("main.syl");
+    let main_path = src_dir.join("main.syla");
     if !main_path.exists() {
-        fs::write(&main_path, main_syl)
+        fs::write(&main_path, main_syla)
             .map_err(|e| format!("Failed to write `{}`: {}", main_path.display(), e))?;
     }
 
-    let test_syl = "Edition 2026.\n\n\
+    let test_syla = "Edition 2026.\n\n\
         Test \"basic arithmetic and assertions\":\n\
         \x20\x20\x20\x20Let a be 20.\n\
         \x20\x20\x20\x20Let b be 22.\n\
         \x20\x20\x20\x20Calculate total as a plus b.\n\
         \x20\x20\x20\x20Assert total equals 42.\n\
         End.\n";
-    let test_path = tests_dir.join("basic_test.syl");
+    let test_path = tests_dir.join("basic_test.syla");
     if !test_path.exists() {
-        fs::write(&test_path, test_syl)
+        fs::write(&test_path, test_syla)
             .map_err(|e| format!("Failed to write `{}`: {}", test_path.display(), e))?;
     }
 
@@ -714,7 +714,7 @@ mod tests {
 name = "demo_app"
 version = "0.2.0"
 edition = "2026"
-entry = "src/app.syl"
+entry = "src/app.syla"
 
 [paths]
 module_paths = [
@@ -731,7 +731,7 @@ deny = ["Network", "Process"]
         assert_eq!(manifest.package.name, "demo_app");
         assert_eq!(manifest.package.version, "0.2.0");
         assert_eq!(manifest.package.edition, "2026");
-        assert_eq!(manifest.package.entry, "src/app.syl");
+        assert_eq!(manifest.package.entry, "src/app.syla");
         assert_eq!(manifest.raw_module_paths, vec!["src", "lib/shared"]);
         assert_eq!(
             manifest.capabilities.allow,
@@ -768,16 +768,16 @@ deny = ["Network", "Process"]
         scaffold_project(proj.to_str().unwrap()).unwrap();
 
         assert!(proj.join("syle.toml").is_file());
-        assert!(proj.join("src").join("main.syl").is_file());
-        assert!(proj.join("tests").join("basic_test.syl").is_file());
+        assert!(proj.join("src").join("main.syla").is_file());
+        assert!(proj.join("tests").join("basic_test.syla").is_file());
         assert!(proj.join(".gitignore").is_file());
 
-        let discovered = SyleManifest::discover(&proj.join("src").join("main.syl"))
+        let discovered = SyleManifest::discover(&proj.join("src").join("main.syla"))
             .unwrap()
             .expect("expected upward manifest discovery");
         assert_eq!(discovered.package.name, "my_proj");
         assert_eq!(discovered.package.edition, "2026");
-        assert_eq!(discovered.package.entry, "src/main.syl");
+        assert_eq!(discovered.package.entry, "src/main.syla");
 
         let _ = fs::remove_dir_all(&base);
     }

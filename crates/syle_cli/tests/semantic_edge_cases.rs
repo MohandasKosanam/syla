@@ -162,7 +162,7 @@ fn build_and_run_c99(file: &Path, dir: &Path, stem: &str) -> Option<Output> {
 /// compares it against the independently derived expected lines.
 fn assert_parity(tag: &str, src: &str, expected: &[&str]) {
     let dir = work_dir(tag);
-    let file = dir.join(format!("{}.syl", tag));
+    let file = dir.join(format!("{}.syla", tag));
     fs::write(&file, src).expect("write program");
 
     let vm = run_vm(&file);
@@ -211,7 +211,7 @@ fn assert_parity(tag: &str, src: &str, expected: &[&str]) {
 /// and that the VM reports a non-empty diagnostic.
 fn assert_traps(tag: &str, src: &str) {
     let dir = work_dir(tag);
-    let file = dir.join(format!("{}.syl", tag));
+    let file = dir.join(format!("{}.syla", tag));
     fs::write(&file, src).expect("write program");
 
     let vm = run_vm(&file);
@@ -408,7 +408,7 @@ End.
 #[test]
 fn duplicate_method_implementation_is_rejected() {
     let dir = work_dir("dup_method");
-    let file = dir.join("dup.syl");
+    let file = dir.join("dup.syla");
     fs::write(
         &file,
         r#"Edition 2026.
@@ -427,7 +427,7 @@ impl R {
 Yield R { a: 1 }.f().
 "#,
     )
-    .expect("write dup.syl");
+    .expect("write dup.syla");
 
     let out = Command::new(syle_bin())
         .args(["check", file.to_str().unwrap()])
@@ -456,7 +456,7 @@ fn unrecognized_english_diagnostics_are_actionable() {
         ("that", "Yield x that thing.", "articles/fillers"),
     ] {
         let dir = work_dir(&format!("diag_{}", tag));
-        let file = dir.join("diag.syl");
+        let file = dir.join("diag.syla");
         fs::write(
             &file,
             format!("Edition 2026.\n{}\nYield x.\n", statement),

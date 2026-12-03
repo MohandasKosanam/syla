@@ -1,7 +1,7 @@
 Edition 2026.
 
 // Dual-form pair 3 (concise conventional syntax): word statistics.
-// Equivalent program: `text_stats_english.syl` (same output and same IR).
+// Equivalent program: `text_stats_english.syla` (same output and same IR).
 //
 // Independent expectations for the sample paragraph:
 //   words   8

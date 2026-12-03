@@ -121,7 +121,7 @@ fn unconditional_replacement_inside_a_loop_is_accepted() {
     let dir = work_dir("replace");
     let path = write_program(
         &dir,
-        "replace.syl",
+        "replace.syla",
         &format!(
             r#"Edition 2026.
 {STEP_FN}
@@ -145,7 +145,7 @@ fn while_loop_replacement_is_accepted() {
     let dir = work_dir("while");
     let path = write_program(
         &dir,
-        "while.syl",
+        "while.syla",
         &format!(
             r#"Edition 2026.
 {STEP_FN}
@@ -169,7 +169,7 @@ fn conditional_reinitialization_is_rejected_on_the_back_edge() {
     let dir = work_dir("conditional");
     let path = write_program(
         &dir,
-        "conditional.syl",
+        "conditional.syla",
         r#"Edition 2026.
 
 let mutable items = [1, 2, 3].
@@ -194,7 +194,7 @@ fn move_then_continue_without_replacement_is_rejected() {
     let dir = work_dir("continue_move");
     let path = write_program(
         &dir,
-        "continue_move.syl",
+        "continue_move.syla",
         r#"Edition 2026.
 
 let mutable items = [1, 2, 3].
@@ -214,7 +214,7 @@ fn replacement_before_continue_is_accepted() {
     let dir = work_dir("continue_replace");
     let path = write_program(
         &dir,
-        "continue_replace.syl",
+        "continue_replace.syla",
         r#"Edition 2026.
 
 let mutable items = [1, 2].
@@ -238,7 +238,7 @@ fn break_after_move_is_safe_when_the_value_is_dead_afterwards() {
     let dir = work_dir("break_move");
     let path = write_program(
         &dir,
-        "break_move.syl",
+        "break_move.syla",
         r#"Edition 2026.
 
 let mutable items = [1, 2, 3].
@@ -261,7 +261,7 @@ fn using_a_value_moved_on_a_break_path_is_rejected() {
     let dir = work_dir("break_use");
     let path = write_program(
         &dir,
-        "break_use.syl",
+        "break_use.syla",
         r#"Edition 2026.
 
 let mutable items = [1, 2, 3].
@@ -285,7 +285,7 @@ fn early_return_ends_the_loop_without_a_back_edge() {
     let dir = work_dir("return");
     let path = write_program(
         &dir,
-        "return.syl",
+        "return.syla",
         r#"Edition 2026.
 
 fn take_first(items: List<Integer>) -> List<Integer> {
@@ -308,7 +308,7 @@ fn nested_loops_discharge_their_own_back_edges() {
     let dir = work_dir("nested_ok");
     let path = write_program(
         &dir,
-        "nested_ok.syl",
+        "nested_ok.syla",
         &format!(
             r#"Edition 2026.
 {STEP_FN}
@@ -334,7 +334,7 @@ fn nested_loop_move_without_replacement_is_rejected() {
     let dir = work_dir("nested_bad");
     let path = write_program(
         &dir,
-        "nested_bad.syl",
+        "nested_bad.syla",
         r#"Edition 2026.
 
 let mutable items = [1, 2, 3].
@@ -355,7 +355,7 @@ fn partial_field_replacement_inside_a_loop_is_accepted() {
     let dir = work_dir("field_replace");
     let path = write_program(
         &dir,
-        "field_replace.syl",
+        "field_replace.syla",
         r#"Edition 2026.
 
 record Pair { a: String, b: String.}
@@ -381,7 +381,7 @@ fn partial_field_move_without_replacement_is_rejected() {
     let dir = work_dir("field_bad");
     let path = write_program(
         &dir,
-        "field_bad.syl",
+        "field_bad.syla",
         r#"Edition 2026.
 
 record Pair { a: String, b: String.}
@@ -403,7 +403,7 @@ fn replacement_through_a_generic_call_is_accepted() {
     let dir = work_dir("generic");
     let path = write_program(
         &dir,
-        "generic.syl",
+        "generic.syla",
         r#"Edition 2026.
 
 fn identity<T>(value: T) -> T {
@@ -426,7 +426,7 @@ fn error_propagation_during_replacement_is_sound() {
     let dir = work_dir("propagate");
     let path = write_program(
         &dir,
-        "propagate.syl",
+        "propagate.syla",
         r#"Edition 2026.
 
 fn sized(n: Integer) -> Result<List<Integer>, String> {
@@ -458,7 +458,7 @@ fn replacing_a_value_with_a_live_borrow_is_rejected() {
     let dir = work_dir("live_borrow");
     let path = write_program(
         &dir,
-        "live_borrow.syl",
+        "live_borrow.syla",
         r#"Edition 2026.
 
 let mutable items = [1, 2].
@@ -478,7 +478,7 @@ fn zero_iteration_entry_state_is_preserved() {
     let dir = work_dir("zero");
     let path = write_program(
         &dir,
-        "zero.syl",
+        "zero.syla",
         r#"Edition 2026.
 
 let mutable items = [1, 2, 3].

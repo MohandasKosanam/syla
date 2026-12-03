@@ -329,17 +329,17 @@ fn resolve_dep_recursive(
     res.package_entries
         .entry(spec.name.clone())
         .or_insert_with(|| {
-            let lib = src_dir.join("lib.syl");
-            if lib.is_file() {
-                lib
-            } else {
-                let main = src_dir.join("main.syl");
-                if main.is_file() {
-                    main
-                } else {
-                    canon_dir.join(format!("{}.syl", spec.name))
+            for candidate in [
+                src_dir.join("lib.syla"),
+                src_dir.join("main.syla"),
+                src_dir.join("lib.syl"),
+                src_dir.join("main.syl"),
+            ] {
+                if candidate.is_file() {
+                    return candidate;
                 }
             }
+            canon_dir.join(format!("{}.syla", spec.name))
         });
 
     let capabilities = scan_package_capabilities(&canon_dir, dep_manifest.as_ref())?;
@@ -469,7 +469,12 @@ fn collect_syl_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         }
         if path.is_dir() {
             collect_syl_files(&path, out)?;
-        } else if path.extension().and_then(|s| s.to_str()) == Some("syl") {
+        } else if syle_diagnostics::is_canonical_source_path(&path)
+            || (syle_diagnostics::is_legacy_source_path(&path)
+                && !path
+                    .with_extension(syle_diagnostics::CANONICAL_SOURCE_EXT)
+                    .is_file())
+        {
             out.push(path);
         }
     }

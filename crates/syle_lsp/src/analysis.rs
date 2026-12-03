@@ -85,7 +85,21 @@ pub fn analyze_document(
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| uri.to_string());
-    let primary_fid = sm.add_file(display_name, text);
+    let primary_fid = sm.add_file(display_name.clone(), text);
+    if syle_diagnostics::is_legacy_source_path(Path::new(&display_name)) {
+        bag.push(
+            Diagnostic::warning(
+                "W0001",
+                "Deprecated `.syl` source file extension",
+                format!(
+                    "File `{}` uses legacy extension `.syl`; `.syla` is canonical.",
+                    display_name
+                ),
+                Span::new(primary_fid, 0, 0),
+            )
+            .with_help("Rename the file extension from `.syl` to `.syla`."),
+        );
+    }
 
     let mut file_uris = HashMap::new();
     let mut file_texts = HashMap::new();
@@ -422,7 +436,7 @@ fn push_lsp_import_edges(
 ) {
     let default_qual = path
         .last()
-        .map(|s| s.trim_end_matches(".syl").to_string())
+        .map(|s| syle_diagnostics::trim_source_extension(s).to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| target_module_name.to_string());
     let primary_qual = alias.clone().unwrap_or_else(|| default_qual.clone());
@@ -501,146 +515,177 @@ fn resolve_modules_recursive(
                     merged.push(stmt);
                     continue;
                 }
-                if let Some(found_path) = find_module_file(path, base_dir, search_dirs) {
-                    if !lsp_module_path_is_permitted(&found_path, base_dir, search_dirs) {
+                match find_module_file(path, base_dir, search_dirs) {
+                    Err(ambig_msg) => {
                         bag.push(
                             Diagnostic::error(
-                                "E0122",
-                                "Module path escapes the permitted root",
-                                format!(
-                                    "Module `{}` resolves to `{}`, which is outside the permitted workspace and module paths.",
-                                    path.join("::"),
-                                    found_path.display()
-                                ),
+                                "E0120",
+                                "Ambiguous module file extension",
+                                ambig_msg,
                                 stmt.span,
                             )
-                            .with_help("Move the module inside the project root or add its directory to `[paths].module_paths` in `syle.toml`."),
+                            .with_help("Keep only the canonical `.syla` module file and remove or rename legacy `.syl`."),
                         );
                         merged.push(stmt);
                         continue;
                     }
-                    let canon = normalize_path_key(&found_path);
-                    let mod_uri = path_to_uri(&canon);
-                    if state.active_stack.contains(&canon) {
-                        let chain = format_lsp_cycle_chain(&state.active_stack, &canon);
-                        bag.push(
-                            Diagnostic::error(
-                                "E0123",
-                                "Circular module dependency",
-                                format!("Circular module import detected: {}.", chain),
-                                stmt.span,
-                            )
-                            .with_help("Break the module cycle by extracting shared types or functions into a third module."),
-                        );
-                    } else if let Some(&(target_fid, ref target_mod_name)) = state.loaded.get(&canon) {
-                        push_lsp_import_edges(
-                            &mut imported_edges,
-                            stmt.span.file_id.0,
-                            path,
-                            alias,
-                            target_fid,
-                            target_mod_name,
-                        );
-                    } else {
-                        let content_res = find_open_doc_text(&canon, open_docs)
-                            .map(Ok)
-                            .unwrap_or_else(|| std::fs::read_to_string(&canon));
-                        match content_res {
-                            Ok(mod_src) => {
-                                let fid = sm.add_file(canon.display().to_string(), &mod_src);
-                                file_uris.insert(fid, mod_uri.clone());
-                                file_texts.insert(fid, mod_src.clone());
-                                file_line_indices.insert(fid, LineIndex::new(&mod_src));
-
-                                let (toks, ldiags) = tokenize(fid, &mod_src);
-                                bag.extend(ldiags);
-                                let mut parsed = parse(&toks);
-                                bag.extend(parsed.diagnostics);
-                                let mod_ast_copy = parsed.program.clone();
-                                let mod_name = mod_ast_copy.module_name.clone().unwrap_or_else(|| {
-                                    canon
-                                        .file_stem()
-                                        .and_then(|s| s.to_str())
-                                        .unwrap_or("module")
-                                        .to_string()
-                                });
-                                imported_file_modules.insert(fid.0, mod_name.clone());
-                                state.loaded.insert(canon.clone(), (fid.0, mod_name.clone()));
-                                state.active_stack.push(canon.clone());
-
-                                let sub_dir = canon.parent().unwrap_or(base_dir);
-                                resolve_modules_recursive(
-                                    &mut parsed.program,
-                                    sub_dir,
-                                    search_dirs,
-                                    open_docs,
-                                    sm,
-                                    bag,
-                                    state,
-                                    module_units,
-                                    file_uris,
-                                    file_texts,
-                                    file_line_indices,
-                                );
-                                state.active_stack.pop();
-                                imported_file_modules.extend(parsed.program.file_modules);
-                                imported_edges.extend(parsed.program.module_imports);
-                                push_lsp_import_edges(
-                                    &mut imported_edges,
-                                    stmt.span.file_id.0,
-                                    path,
-                                    alias,
-                                    fid.0,
-                                    &mod_name,
-                                );
-                                merged.extend(parsed.program.statements);
-
-                                let mut aliases = Vec::new();
-                                if let Some(a) = alias {
-                                    aliases.push(a.clone());
-                                }
-                                if let Some(ref mname) = mod_ast_copy.module_name {
-                                    aliases.push(mname.clone());
-                                }
-                                if let Some(last) = path.last() {
-                                    aliases.push(last.trim_end_matches(".syl").to_string());
-                                }
-                                module_units.push(ModuleUnit {
-                                    fid,
-                                    uri: mod_uri,
-                                    module_name: mod_ast_copy.module_name.clone(),
-                                    aliases,
-                                    tokens: toks,
-                                    program: mod_ast_copy,
-                                });
-                            }
-                            Err(e) => {
-                                bag.push(Diagnostic::error(
-                                    "E0120",
-                                    "Module load error",
-                                    format!("Failed to load module `{}`: {}", found_path.display(), e),
+                    Ok(Some((found_path, is_legacy))) => {
+                        if is_legacy {
+                            bag.push(
+                                Diagnostic::warning(
+                                    "W0001",
+                                    "Deprecated `.syl` module file extension",
+                                    format!(
+                                        "Module `{}` resolved to legacy `.syl` file `{}`; `.syla` is canonical.",
+                                        path.join("::"),
+                                        found_path.display()
+                                    ),
                                     stmt.span,
-                                ));
+                                )
+                                .with_help("Rename the module file extension from `.syl` to `.syla`."),
+                            );
+                        }
+                        if !lsp_module_path_is_permitted(&found_path, base_dir, search_dirs) {
+                            bag.push(
+                                Diagnostic::error(
+                                    "E0122",
+                                    "Module path escapes the permitted root",
+                                    format!(
+                                        "Module `{}` resolves to `{}`, which is outside the permitted workspace and module paths.",
+                                        path.join("::"),
+                                        found_path.display()
+                                    ),
+                                    stmt.span,
+                                )
+                                .with_help("Move the module inside the project root or add its directory to `[paths].module_paths` in `syle.toml`."),
+                            );
+                            merged.push(stmt);
+                            continue;
+                        }
+                        let canon = normalize_path_key(&found_path);
+                        let mod_uri = path_to_uri(&canon);
+                        if state.active_stack.contains(&canon) {
+                            let chain = format_lsp_cycle_chain(&state.active_stack, &canon);
+                            bag.push(
+                                Diagnostic::error(
+                                    "E0123",
+                                    "Circular module dependency",
+                                    format!("Circular module import detected: {}.", chain),
+                                    stmt.span,
+                                )
+                                .with_help("Break the module cycle by extracting shared types or functions into a third module."),
+                            );
+                        } else if let Some(&(target_fid, ref target_mod_name)) = state.loaded.get(&canon) {
+                            push_lsp_import_edges(
+                                &mut imported_edges,
+                                stmt.span.file_id.0,
+                                path,
+                                alias,
+                                target_fid,
+                                target_mod_name,
+                            );
+                        } else {
+                            let content_res = find_open_doc_text(&canon, open_docs)
+                                .map(Ok)
+                                .unwrap_or_else(|| std::fs::read_to_string(&canon));
+                            match content_res {
+                                Ok(mod_src) => {
+                                    let fid = sm.add_file(canon.display().to_string(), &mod_src);
+                                    file_uris.insert(fid, mod_uri.clone());
+                                    file_texts.insert(fid, mod_src.clone());
+                                    file_line_indices.insert(fid, LineIndex::new(&mod_src));
+
+                                    let (toks, ldiags) = tokenize(fid, &mod_src);
+                                    bag.extend(ldiags);
+                                    let mut parsed = parse(&toks);
+                                    bag.extend(parsed.diagnostics);
+                                    let mod_ast_copy = parsed.program.clone();
+                                    let mod_name = mod_ast_copy.module_name.clone().unwrap_or_else(|| {
+                                        canon
+                                            .file_stem()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("module")
+                                            .to_string()
+                                    });
+                                    imported_file_modules.insert(fid.0, mod_name.clone());
+                                    state.loaded.insert(canon.clone(), (fid.0, mod_name.clone()));
+                                    state.active_stack.push(canon.clone());
+
+                                    let sub_dir = canon.parent().unwrap_or(base_dir);
+                                    resolve_modules_recursive(
+                                        &mut parsed.program,
+                                        sub_dir,
+                                        search_dirs,
+                                        open_docs,
+                                        sm,
+                                        bag,
+                                        state,
+                                        module_units,
+                                        file_uris,
+                                        file_texts,
+                                        file_line_indices,
+                                    );
+                                    state.active_stack.pop();
+                                    imported_file_modules.extend(parsed.program.file_modules);
+                                    imported_edges.extend(parsed.program.module_imports);
+                                    push_lsp_import_edges(
+                                        &mut imported_edges,
+                                        stmt.span.file_id.0,
+                                        path,
+                                        alias,
+                                        fid.0,
+                                        &mod_name,
+                                    );
+                                    merged.extend(parsed.program.statements);
+
+                                    let mut aliases = Vec::new();
+                                    if let Some(a) = alias {
+                                        aliases.push(a.clone());
+                                    }
+                                    if let Some(ref mname) = mod_ast_copy.module_name {
+                                        aliases.push(mname.clone());
+                                    }
+                                    if let Some(last) = path.last() {
+                                        aliases.push(syle_diagnostics::trim_source_extension(last).to_string());
+                                    }
+                                    module_units.push(ModuleUnit {
+                                        fid,
+                                        uri: mod_uri,
+                                        module_name: mod_ast_copy.module_name.clone(),
+                                        aliases,
+                                        tokens: toks,
+                                        program: mod_ast_copy,
+                                    });
+                                }
+                                Err(e) => {
+                                    bag.push(Diagnostic::error(
+                                        "E0120",
+                                        "Module load error",
+                                        format!("Failed to load module `{}`: {}", found_path.display(), e),
+                                        stmt.span,
+                                    ));
+                                }
                             }
                         }
+                        merged.push(stmt);
+                        continue;
                     }
-                    merged.push(stmt);
-                    continue;
-                } else {
-                    let expected = build_module_rel_path(path);
-                    bag.push(
-                        Diagnostic::error(
-                            "E0121",
-                            "Module not found",
-                            format!(
-                                "Could not find local module `{}` (`{}`).",
-                                path.join("::"),
-                                base_dir.join(&expected).display()
-                            ),
-                            stmt.span,
-                        )
-                        .with_help("Verify the module path or use built-in modules like `std::math`, `std::text`, `std::fs`, `std::json`."),
-                    );
+                    Ok(None) => {
+                        let expected = build_module_rel_path(path);
+                        bag.push(
+                            Diagnostic::error(
+                                "E0121",
+                                "Module not found",
+                                format!(
+                                    "Could not find local module `{}` (`{}`).",
+                                    path.join("::"),
+                                    base_dir.join(&expected).display()
+                                ),
+                                stmt.span,
+                            )
+                            .with_help("Verify the module path or use built-in modules like `std::math`, `std::text`, `std::fs`, `std::json`."),
+                        );
+                    }
                 }
             }
         merged.push(stmt);
@@ -651,16 +696,7 @@ fn resolve_modules_recursive(
 }
 
 fn build_module_rel_path(path: &[String]) -> PathBuf {
-    if path.len() == 1 && path[0].ends_with(".syl") {
-        PathBuf::from(&path[0])
-    } else {
-        let mut p = PathBuf::new();
-        for seg in path {
-            p.push(seg);
-        }
-        p.set_extension("syl");
-        p
-    }
+    syle_diagnostics::build_module_rel_path(path)
 }
 
 fn lsp_module_path_is_permitted(candidate: &Path, base_dir: &Path, search_dirs: &[PathBuf]) -> bool {
@@ -673,19 +709,20 @@ fn search_paths_as_slices(search_dirs: &[PathBuf]) -> impl Iterator<Item = &Path
     search_dirs.iter().map(PathBuf::as_path)
 }
 
-fn find_module_file(path: &[String], base_dir: &Path, search_dirs: &[PathBuf]) -> Option<PathBuf> {
-    let rel = build_module_rel_path(path);
-    let primary = base_dir.join(&rel);
-    if primary.is_file() {
-        return Some(primary);
+fn find_module_file(
+    path: &[String],
+    base_dir: &Path,
+    search_dirs: &[PathBuf],
+) -> Result<Option<(PathBuf, bool)>, String> {
+    if let Some(res) = syle_diagnostics::resolve_module_in_dir(base_dir, path)? {
+        return Ok(Some(res));
     }
     for dir in search_dirs {
-        let cand = dir.join(&rel);
-        if cand.is_file() {
-            return Some(cand);
+        if let Some(res) = syle_diagnostics::resolve_module_in_dir(dir, path)? {
+            return Ok(Some(res));
         }
     }
-    None
+    Ok(None)
 }
 
 fn find_open_doc_text(canon: &Path, open_docs: &HashMap<String, OpenDocument>) -> Option<String> {
@@ -1752,7 +1789,7 @@ impl<'a> ResolveCtx<'a> {
                 if let Some(tok) = self.cursor_tok
                     && tok.span.start >= stmt.span.start && tok.span.start < limit {
                         let key = path.join("::");
-                        let last = path.last().map(|s| s.trim_end_matches(".syl")).unwrap_or("");
+                        let last = path.last().map(|s| syle_diagnostics::trim_source_extension(s)).unwrap_or("");
                         let target_uri = self
                             .analysis
                             .index

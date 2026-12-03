@@ -196,9 +196,9 @@ Yield a::TAG_A + b::TAG_B.
 Yield ma_val.
 "#;
 
-    fs::write(dir.join("mod_a.syl"), mod_a).expect("write mod_a");
-    fs::write(dir.join("mod_b.syl"), mod_b).expect("write mod_b");
-    let main_path = dir.join("main.syl");
+    fs::write(dir.join("mod_a.syla"), mod_a).expect("write mod_a");
+    fs::write(dir.join("mod_b.syla"), mod_b).expect("write mod_b");
+    let main_path = dir.join("main.syla");
     fs::write(&main_path, main_src).expect("write main");
 
     let expected = vec![
@@ -235,7 +235,7 @@ Edition 2026.
 Use module mod_a as a.
 Yield a::internal_double(5).
 "#;
-    let illegal_path = dir.join("illegal.syl");
+    let illegal_path = dir.join("illegal.syla");
     fs::write(&illegal_path, illegal_src).expect("write illegal");
     let check_out = Command::new(syle_bin())
         .args(["check", illegal_path.to_str().unwrap(), "--diagnostic-format", "json"])
@@ -266,7 +266,7 @@ Edition 2026.
 Use module mod_a.
 Yield SECRET_A.
 "#;
-    let illegal_const_path = dir.join("illegal_const.syl");
+    let illegal_const_path = dir.join("illegal_const.syla");
     fs::write(&illegal_const_path, illegal_const).expect("write illegal_const");
     let check_const = Command::new(syle_bin())
         .args(["check", illegal_const_path.to_str().unwrap(), "--diagnostic-format", "json"])
@@ -287,16 +287,16 @@ fn circular_imports_report_e0123_while_diamonds_succeed() {
 
     // 1. Direct & indirect import cycle: main -> cyc_a -> cyc_b -> cyc_a
     fs::write(
-        dir.join("cyc_a.syl"),
+        dir.join("cyc_a.syla"),
         "Edition 2026.\nUse module cyc_b.\nfn fa() -> Integer { return 1. }\n",
     )
     .expect("write cyc_a");
     fs::write(
-        dir.join("cyc_b.syl"),
+        dir.join("cyc_b.syla"),
         "Edition 2026.\nUse module cyc_a.\nfn fb() -> Integer { return 2. }\n",
     )
     .expect("write cyc_b");
-    let cyc_main = dir.join("cyc_main.syl");
+    let cyc_main = dir.join("cyc_main.syla");
     let cyc_main_src = "Edition 2026.\nUse module cyc_a.\nYield fa().\n";
     fs::write(&cyc_main, cyc_main_src).expect("write cyc_main");
 
@@ -326,21 +326,21 @@ fn circular_imports_report_e0123_while_diamonds_succeed() {
 
     // 2. Diamond import DAG: main -> (left, right), both -> shared
     fs::write(
-        dir.join("shared.syl"),
+        dir.join("shared.syla"),
         "Edition 2026.\nModule shared.\npublic fn base_val() -> Integer { return 100. }\n",
     )
     .expect("write shared");
     fs::write(
-        dir.join("left.syl"),
+        dir.join("left.syla"),
         "Edition 2026.\nModule left.\nUse module shared.\npublic fn from_left() -> Integer { return base_val() + 1. }\n",
     )
     .expect("write left");
     fs::write(
-        dir.join("right.syl"),
+        dir.join("right.syla"),
         "Edition 2026.\nModule right.\nUse module shared.\npublic fn from_right() -> Integer { return shared::base_val() + 2. }\n",
     )
     .expect("write right");
-    let diamond_main = dir.join("diamond.syl");
+    let diamond_main = dir.join("diamond.syla");
     fs::write(
         &diamond_main,
         "Edition 2026.\nUse module left as l.\nUse module right as r.\nYield l::from_left() + r::from_right().\n",
@@ -360,14 +360,14 @@ fn shared_diagnostics_confinement_helpers_enforce_root_boundaries() {
     let outside_dir = dir.join("outside");
     fs::create_dir_all(&inside_dir).expect("mkdir inside");
     fs::create_dir_all(&outside_dir).expect("mkdir outside");
-    let inside_file = inside_dir.join("ok.syl");
-    let outside_file = outside_dir.join("secret.syl");
+    let inside_file = inside_dir.join("ok.syla");
+    let outside_file = outside_dir.join("secret.syla");
     fs::write(&inside_file, "Edition 2026.\nYield 1.\n").expect("write ok");
     fs::write(&outside_file, "Edition 2026.\nYield 2.\n").expect("write secret");
 
-    assert!(rel_path_has_escape(Path::new("../secret.syl")));
-    assert!(rel_path_has_escape(Path::new("/abs/path.syl")));
-    assert!(!rel_path_has_escape(Path::new("sub/mod.syl")));
+    assert!(rel_path_has_escape(Path::new("../secret.syla")));
+    assert!(rel_path_has_escape(Path::new("/abs/path.syla")));
+    assert!(!rel_path_has_escape(Path::new("sub/mod.syla")));
 
     assert!(module_path_is_confined(&inside_file, &[&inside_dir]));
     assert!(!module_path_is_confined(&outside_file, &[&inside_dir]));

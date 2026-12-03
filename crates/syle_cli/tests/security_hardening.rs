@@ -58,8 +58,8 @@ fn cli_and_lsp_reject_module_path_traversal_with_e0122() {
     let src = proj.join("src");
     fs::create_dir_all(&src).unwrap();
 
-    // Create a secret `.syl` file OUTSIDE the project root
-    let secret = base.join("secret.syl");
+    // Create a secret `.syla` file OUTSIDE the project root
+    let secret = base.join("secret.syla");
     fs::write(
         &secret,
         "Edition 2026.\nfn leaked() -> Integer { return 99. }\n",
@@ -68,12 +68,12 @@ fn cli_and_lsp_reject_module_path_traversal_with_e0122() {
 
     fs::write(
         proj.join("syle.toml"),
-        "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syl\"\n\n[paths]\nmodule_paths = [\"src\"]\n",
+        "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n\n[paths]\nmodule_paths = [\"src\"]\n",
     )
     .unwrap();
 
-    let main_syl = src.join("main.syl");
-    let traversal_src = "Edition 2026.\nUse module \"../../secret.syl\".\nYield 1.\n";
+    let main_syl = src.join("main.syla");
+    let traversal_src = "Edition 2026.\nUse module \"../../secret.syla\".\nYield 1.\n";
     fs::write(&main_syl, traversal_src).unwrap();
 
     // 1. CLI `syle check` must reject with E0122
@@ -123,7 +123,7 @@ fn runtime_capability_denials_halt_operations_before_side_effects() {
 
     // 1. FileWrite denial must halt BEFORE creating target file
     let victim = dir.join("should_not_exist.txt");
-    let fw_prog = dir.join("fw.syl");
+    let fw_prog = dir.join("fw.syla");
     fs::write(
         &fw_prog,
         format!(
@@ -155,7 +155,7 @@ fn runtime_capability_denials_halt_operations_before_side_effects() {
     // 2. FileRead denial
     let secret = dir.join("secret.txt");
     fs::write(&secret, "TOP_SECRET").unwrap();
-    let fr_prog = dir.join("fr.syl");
+    let fr_prog = dir.join("fr.syla");
     fs::write(
         &fr_prog,
         format!(
@@ -178,7 +178,7 @@ fn runtime_capability_denials_halt_operations_before_side_effects() {
     assert!(!String::from_utf8_lossy(&out_fr.stdout).contains("TOP_SECRET"));
 
     // 3. Console denial blocks sys::read_line
-    let con_prog = dir.join("con_in.syl");
+    let con_prog = dir.join("con_in.syla");
     fs::write(
         &con_prog,
         "Edition 2026.\nRequire capability Console.\nUse module std::sys.\nLet x be sys::read_line(\">\").\nYield x.\n",
@@ -197,7 +197,7 @@ fn runtime_capability_denials_halt_operations_before_side_effects() {
     assert!(String::from_utf8_lossy(&out_con.stderr).contains("E0403"));
 
     // 4. Network & Process denials
-    let net_prog = dir.join("net.syl");
+    let net_prog = dir.join("net.syla");
     fs::write(
         &net_prog,
         "Edition 2026.\nRequire capability Network.\nUse module std::net.\nLet _ = net::http_get(\"http://127.0.0.1:9/\").\n",
@@ -215,7 +215,7 @@ fn runtime_capability_denials_halt_operations_before_side_effects() {
     assert!(!out_net.status.success());
     assert!(String::from_utf8_lossy(&out_net.stderr).contains("E0403"));
 
-    let proc_prog = dir.join("proc.syl");
+    let proc_prog = dir.join("proc.syla");
     fs::write(
         &proc_prog,
         "Edition 2026.\nRequire capability Process.\nUse module std::sys.\nLet _ = sys::exec(\"echo\", [\"x\"]).\n",
@@ -327,7 +327,7 @@ fn playground_enforces_loopback_body_cap_cors_and_path_confinement() {
     // 5. Compilation in playground rejecting relative module traversal
     {
         let payload =
-            r#"{"source":"Edition 2026.\nUse module \"../selfhost/token.syl\".\nYield 1.\n"}"#;
+            r#"{"source":"Edition 2026.\nUse module \"../selfhost/token.syla\".\nYield 1.\n"}"#;
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let req = format!(
             "POST /api/compile HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

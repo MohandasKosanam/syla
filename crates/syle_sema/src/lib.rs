@@ -4277,7 +4277,7 @@ mod tests {
 
     fn check_src(src: &str) -> CheckedProgram {
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("test.syl", src);
+        let fid = sm.add_file("test.syla", src);
         let (toks, _) = tokenize(fid, src);
         let parsed = parse(&toks);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);

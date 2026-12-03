@@ -1,4 +1,4 @@
-//! Deterministic Language Server Protocol (LSP) implementation for Syle (`.syl`).
+//! Deterministic Language Server Protocol (LSP) implementation for Syle (`.syla`).
 //!
 //! Zero external crate dependencies: implements Content-Length framed JSON-RPC 2.0
 //! over stdio backed directly by `syle_diagnostics`, `syle_lexer`, `syle_parser`,
@@ -718,7 +718,7 @@ mod tests {
         assert!(state.initialized);
 
         // 2. didOpen with valid capability + type + hoverable variables
-        let doc_uri = "file:///virtual/test.syl";
+        let doc_uri = "file:///virtual/test.syla";
         let src = "Require capability FileRead.\nLet mutable count be 10.\ndata = fs::read_file(\"a.txt\").\nYield count.\n";
         let open_msg = JsonValue::object([
             ("jsonrpc", JsonValue::String("2.0".into())),
@@ -1006,9 +1006,9 @@ mod tests {
             .unwrap()
             .to_path_buf();
 
-        // Cross-file definition from examples/09_modular_import.syl -> examples/math_helpers.syl
-        let mod_main = repo_root.join("examples/09_modular_import.syl");
-        let mod_helper = repo_root.join("examples/math_helpers.syl");
+        // Cross-file definition from examples/09_modular_import.syla -> examples/math_helpers.syla
+        let mod_main = repo_root.join("examples/09_modular_import.syla");
+        let mod_helper = repo_root.join("examples/math_helpers.syla");
         let main_uri = crate::position::path_to_uri(&mod_main);
         let helper_uri = crate::position::path_to_uri(&mod_helper);
         let main_src = std::fs::read_to_string(&mod_main).unwrap();
@@ -1083,7 +1083,7 @@ mod tests {
 
                 let formatted1 = crate::formatter::format_program(&parsed.program);
                 let mut sm2 = syle_diagnostics::SourceMap::new();
-                let fid2 = sm2.add_file("fmt1.syl", &formatted1);
+                let fid2 = sm2.add_file("fmt1.syla", &formatted1);
                 let (toks2, ldiags2) = tokenize(fid2, &formatted1);
                 assert!(ldiags2.is_empty(), "Formatted lex error for {:?}:\n{}", path, formatted1);
                 let parsed2 = parse(&toks2);
@@ -1104,7 +1104,7 @@ mod tests {
     #[test]
     fn incremental_edits_utf16_json_surrogates_and_rpc_errors() {
         let mut state = LspServerState::new();
-        let doc_uri = "file:///virtual/utf16.syl";
+        let doc_uri = "file:///virtual/utf16.syla";
         // Include a supplementary-plane emoji (2 UTF-16 code units, 4 UTF-8 bytes) in string literal
         let src = "s = \"\u{1F600}\".\nYield missing_ident.\n";
         let open = JsonValue::object([
@@ -1247,7 +1247,7 @@ mod tests {
     #[test]
     fn hover_and_definition_records_methods_shadowing_and_transitive_caps() {
         let mut state = LspServerState::new();
-        let doc_uri = "file:///virtual/complex.syl";
+        let doc_uri = "file:///virtual/complex.syla";
         let src = "\
 Require capability FileRead.
 Define record Rect with
@@ -1352,7 +1352,7 @@ Yield read_cfg(\"cfg.toml\").
     fn formatter_preserves_precedence_and_floats() {
         let src = "a = 10.\nb = 20.\nc = (a + b) * 2.\nw = 4.0.\n";
         let mut sm = syle_diagnostics::SourceMap::new();
-        let fid = sm.add_file("prec.syl", src);
+        let fid = sm.add_file("prec.syla", src);
         let (toks, _) = tokenize(fid, src);
         let parsed = parse(&toks);
         assert!(parsed.diagnostics.is_empty());
@@ -1372,18 +1372,18 @@ Yield read_cfg(\"cfg.toml\").
 
         std::fs::write(
             tmp.join("syle.toml"),
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syl\"\n\n[paths]\nmodule_paths = [\"src\", \"lib\"]\n\n[capabilities]\nallow = [\"Console\", \"FileRead\"]\ndeny = [\"Network\"]\n",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n\n[paths]\nmodule_paths = [\"src\", \"lib\"]\n\n[capabilities]\nallow = [\"Console\", \"FileRead\"]\ndeny = [\"Network\"]\n",
         )
         .unwrap();
         std::fs::write(
-            lib_dir.join("extra_math.syl"),
+            lib_dir.join("extra_math.syla"),
             "Edition 2026.\nfn triple(n: Integer) -> Integer {\n    return n * 3.\n}\n",
         )
         .unwrap();
 
-        let main_path = src_dir.join("main.syl");
+        let main_path = src_dir.join("main.syla");
         let main_uri = crate::position::path_to_uri(&main_path);
-        let lib_uri = crate::position::path_to_uri(&lib_dir.join("extra_math.syl"));
+        let lib_uri = crate::position::path_to_uri(&lib_dir.join("extra_math.syla"));
 
         let bad_src = "Edition 2026.\nRequire capability Network.\nUse module extra_math.\nYield triple(7).\n";
         std::fs::write(&main_path, bad_src).unwrap();
@@ -1416,7 +1416,7 @@ Yield read_cfg(\"cfg.toml\").
             .unwrap();
         assert_eq!(diags[0].get("code").unwrap().as_str(), Some("E0403"));
 
-        // Definition on `triple` in `Yield triple(7).` (line 3, col 7) resolves into `lib/extra_math.syl`!
+        // Definition on `triple` in `Yield triple(7).` (line 3, col 7) resolves into `lib/extra_math.syla`!
         let def_msg = JsonValue::object([
             ("jsonrpc", JsonValue::String("2.0".into())),
             ("id", JsonValue::Int(2)),
@@ -1456,7 +1456,7 @@ Yield read_cfg(\"cfg.toml\").
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
         );
 
-        let uri = "file:///completion_test.syl";
+        let uri = "file:///completion_test.syla";
         let src = "Edition 2026.\nDefine record Rect with width: Float, height: Float End.\nLet r be Rect { width: 3.0, height: 4.0 }.\nLet x be r.\nLet y be math::\nRequire capability \n";
         let open = JsonValue::object([
             ("jsonrpc", JsonValue::String("2.0".into())),
@@ -1552,7 +1552,7 @@ Yield read_cfg(\"cfg.toml\").
         assert!(cap_labels.contains(&"FileRead") && cap_labels.contains(&"Concurrency"));
 
         // 4. CodeAction quick-fixes on immutability (`E0205`) & missing capability (`E0401`) & move (`E0301`)
-        let ca_uri = "file:///quickfix.syl";
+        let ca_uri = "file:///quickfix.syla";
         let ca_src = "Edition 2026.\nLet counter be 10.\nSet counter to 20.\n";
         let ca_open = JsonValue::object([
             ("jsonrpc", JsonValue::String("2.0".into())),
@@ -1638,7 +1638,7 @@ Yield read_cfg(\"cfg.toml\").
         );
         assert_eq!(caps.get("referencesProvider").unwrap().as_bool(), Some(true));
 
-        let uri = "file:///sym_ref_test.syl";
+        let uri = "file:///sym_ref_test.syla";
         let src = "\
 Edition 2026.
 public record Point { x: Integer, y: Integer }
@@ -1723,7 +1723,7 @@ Yield a.
     #[test]
     fn formatting_preserves_comments_via_lsp_protocol() {
         let mut state = LspServerState::new();
-        let uri = "file:///virtual/comments.syl";
+        let uri = "file:///virtual/comments.syla";
         let src = "Edition 2026.\n# header note\nlet price = 10.\nYield price. // total\n";
         let open_msg = JsonValue::object([
             ("jsonrpc", JsonValue::String("2.0".into())),

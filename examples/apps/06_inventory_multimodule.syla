@@ -3,7 +3,7 @@ Edition 2026.
 // Application 6: multi-module inventory management.
 //
 // The domain model (`Product`, `Order`, stock rules) lives in the sibling module
-// `inventory_model.syl`; this program applies a batch of orders and reports the
+// `inventory_model.syla`; this program applies a batch of orders and reports the
 // resulting stock state. Values are cloned explicitly where the same data is
 // needed twice, so the move checker stays satisfied without hidden copies.
 //

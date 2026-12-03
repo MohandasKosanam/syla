@@ -97,7 +97,7 @@ fn copy_tree(from: &Path, to: &Path) {
         let dst = to.join(entry.file_name());
         if src.is_dir() {
             copy_tree(&src, &dst);
-        } else if src.extension().and_then(|e| e.to_str()) == Some("syl") {
+        } else if src.extension().and_then(|e| e.to_str()) == Some("syla") {
             fs::copy(&src, &dst).expect("copy example");
         }
     }
@@ -108,7 +108,7 @@ fn syl_sources(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             syl_sources(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("syl") {
+        } else if path.extension().and_then(|e| e.to_str()) == Some("syla") {
             out.push(path);
         }
     }
@@ -199,7 +199,7 @@ fn formatter_preserves_comments_idempotently_and_keeps_semantics() {
 #[test]
 fn formatter_places_nested_and_trailing_comments_on_their_constructs() {
     let dir = work_dir("fmt_comments");
-    let path = dir.join("nested.syl");
+    let path = dir.join("nested.syla");
     let src = "\
 # file header
 Edition 2026.
@@ -251,7 +251,7 @@ Yield greet(\"Ada\"). // trailing on yield
 
     // The formatted source still runs identically.
     let original_run = run(&path);
-    let formatted_path = dir.join("nested_formatted.syl");
+    let formatted_path = dir.join("nested_formatted.syla");
     fs::write(&formatted_path, &formatted).unwrap();
     assert_eq!(original_run, run(&formatted_path));
 
@@ -269,7 +269,7 @@ Yield greet(\"Ada\"). // trailing on yield
 #[test]
 fn formatter_refuses_style_conversion_that_would_drop_comments() {
     let dir = work_dir("fmt_style");
-    let path = dir.join("commented.syl");
+    let path = dir.join("commented.syla");
     let src = "Edition 2026.\n// important rationale\nYield 1.\n";
     fs::write(&path, src).expect("write commented source");
 
@@ -302,7 +302,7 @@ fn formatter_refuses_style_conversion_that_would_drop_comments() {
 #[test]
 fn formatter_never_overwrites_malformed_source() {
     let dir = work_dir("fmt_malformed");
-    let path = dir.join("broken.syl");
+    let path = dir.join("broken.syla");
     let src = "Edition 2026.\nlet x = .\n// note\n";
     fs::write(&path, src).expect("write malformed source");
 
@@ -320,7 +320,7 @@ fn formatter_never_overwrites_malformed_source() {
 #[test]
 fn formatter_write_back_is_validated_and_publishes_comments() {
     let dir = work_dir("fmt_write");
-    let path = dir.join("app.syl");
+    let path = dir.join("app.syla");
     fs::write(
         &path,
         "Edition 2026.\n// keep me\nlet price = 10.\nlet qty = 3.\nYield price * qty. // total\n",
@@ -336,7 +336,7 @@ fn formatter_write_back_is_validated_and_publishes_comments() {
     let published = fs::read_to_string(&path).unwrap();
     assert_eq!(comments_of(&published).len(), 2);
     assert!(published.contains("keep me"));
-    assert!(!dir.join("app.syl.fmt.tmp").exists(), "staging file left behind");
+    assert!(!dir.join("app.syla.fmt.tmp").exists(), "staging file left behind");
     assert_eq!(run(&path), vec!["30"]);
 
     let _ = fs::remove_dir_all(&dir);

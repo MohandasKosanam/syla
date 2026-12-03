@@ -1,4 +1,4 @@
-//! Deterministic parser for Syle (.syl) supporting controlled English,
+//! Deterministic parser for Syle (.syla) supporting controlled English,
 //! mathematical notation, conventional syntax, hybrid forms, and scoped extensions.
 
 use std::collections::{HashMap, HashSet};
@@ -4073,7 +4073,7 @@ mod tests {
 
         for src in [english, conventional, hybrid] {
             let mut sm = SourceMap::new();
-            let fid = sm.add_file("t.syl", src);
+            let fid = sm.add_file("t.syla", src);
             let (toks, lex_diags) = tokenize(fid, src);
             assert!(lex_diags.is_empty(), "lex diags: {:?}", lex_diags);
             let parsed = parse(&toks);
@@ -4086,7 +4086,7 @@ mod tests {
     fn rejects_ambiguous_english_sentence() {
         let src = "Make the application better.\n";
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("bad.syl", src);
+        let fid = sm.add_file("bad.syla", src);
         let (toks, _) = tokenize(fid, src);
         let parsed = parse(&toks);
         assert!(!parsed.diagnostics.is_empty());
@@ -4116,7 +4116,7 @@ Repeat (2 times 3) times:
 End.
 ";
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("hard.syl", src);
+        let fid = sm.add_file("hard.syla", src);
         let (toks, lex_diags) = tokenize(fid, src);
         assert!(lex_diags.is_empty(), "lex diags: {:?}", lex_diags);
         let parsed = parse(&toks);
@@ -4134,7 +4134,7 @@ End.
             ("Let r be 1..5..10.", "E0107"),
         ] {
             let mut sm = SourceMap::new();
-            let fid = sm.add_file("ambig.syl", src);
+            let fid = sm.add_file("ambig.syla", src);
             let (toks, _) = tokenize(fid, src);
             let parsed = parse(&toks);
             assert!(

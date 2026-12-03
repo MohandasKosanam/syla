@@ -70,7 +70,7 @@ Free-form ungrammatical English sentences (e.g., `Make the application better.`)
 - Composites & generics: `List<T>`, `Map<K, V>`, `Set<T>`, `Tuple`, `Option<T>`, `Result<T, E>`, `Task<T>`, `Channel<T>`.
 - Function types: `(T) -> U`, `(A, B) -> R`, `() -> U`. They may appear in parameter
   positions, so higher-order functions are first-class:
-  ```syl
+  ```syla
   fn select<T>(borrow items: List<T>, keep: (T) -> Boolean) -> List<T> { ... }
   let evens = select([1, 2, 3, 4], |n| n % 2 == 0).
   ```
@@ -154,7 +154,7 @@ backend and the WebAssembly backend, and are covered by
 
 ## 12. Console Input
 
-```syl
+```syla
 Require capability Console.
 Use module std::sys.
 Use module std::text.
@@ -183,7 +183,7 @@ End.
   declaration, operator or cast reads input implicitly, and parsing never grants
   a capability. Host I/O failures surface as runtime errors rather than empty
   strings.
-- Redirection works unchanged: `printf '4\n6\n' | syle run program.syl`, and a
+- Redirection works unchanged: `printf '4\n6\n' | syle run program.syla`, and a
   `syle.toml` `[capabilities]` policy or `--deny-capability Console` produces
   `E0403` before any byte is read.
 
@@ -237,5 +237,5 @@ End.
 - `--strip-comments` is the only way comments are dropped, and it is explicit.
   `--style` conversion (English/conventional rewriting) refuses commented sources
   because that rewrite does not preserve comment association.
-- `--write` stages the validated result in `<file>.syl.fmt.tmp` and publishes it
+- `--write` stages the validated result in `<file>.syla.fmt.tmp` and publishes it
   only after validation; a failed format never modifies the original file.

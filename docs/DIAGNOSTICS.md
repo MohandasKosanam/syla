@@ -21,7 +21,7 @@ Every error produced by the Syle compiler and toolchain has a stable diagnostic 
 | `E0011` | Unexpected character | Unrecognized source character outside strings/comments. |
 
 **Example (`E0010`):**
-```syl
+```syla
 // Bad:
 Let bad be 12.5.0.
 
@@ -44,17 +44,18 @@ Let good be 12.5.
 | `E0107` | Ambiguous precedence / nesting exceeded | Chained comparisons (`a < b < c`), chained ranges (`1..5..10`), or nesting depth > 64. |
 | `E0108` | Unexpected token in expression | Incomplete or invalid expression syntax. |
 | `E0110` | Deferred `Ask` syntax unsupported | Experimental `Ask` statement is deferred from Edition 2026; use `Require capability Console.` + `sys::read_line(prompt)`. |
-| `E0120` | Module / dependency load error | I/O error reading imported `.syl` file or resolving package dependency. |
+| `E0120` | Module / dependency load error | I/O error reading imported `.syla` file, ambiguous `.syla`/`.syl` duplicate module files, or dependency resolution failure. |
 | `E0121` | Module not found | `Use module ...` path does not resolve locally, in `[paths].module_paths`, or in `[dependencies]`. |
 | `E0122` | Module path escapes permitted root | `Use module ...` contains `..`/rooted segments or canonicalizes outside project/search/dependency roots (enforced in CLI and LSP). |
-| `E0123` | Circular module dependency | Recursive `Use module ...` imports form a cycle across `.syl` files. |
+| `E0123` | Circular module dependency | Recursive `Use module ...` imports form a cycle across `.syla` files. |
 | `E0150` | Invalid grammar extension syntax | Malformed `Extend grammar rule "..." => ...`. |
 | `E0151` | Unknown grammar extension | Unregistered `Use extension "..."` bundle. |
 | `E0152` | Ambiguous grammar extension | Rule collides with core keyword or duplicate rule. |
-| `E0160` | Edition mismatch | `.syl` `Edition` differs from `syle.toml` `[package].edition`. |
+| `E0160` | Edition mismatch | `.syla` `Edition` differs from `syle.toml` `[package].edition`. |
+| `W0001` | Deprecated `.syl` source extension | Explicit legacy `.syl` input or fallback module resolved; migrate file extension to `.syla`. |
 
 **Examples (`E0105`, `E0107`, `E0160`):**
-```syl
+```syla
 // Bad (E0105):
 Make the total bigger cleanly.
 
@@ -100,7 +101,7 @@ Let ok be 1 < x and x < 10.
 | `E0227` | Unsupported map key type | `Map<K, V>` or a map literal uses a key type other than `String`, `Integer`, `Boolean` or `Character` (for example `Float`, a tuple, a record); map keys are canonical scalars at runtime. |
 
 **Example (`E0205`):**
-```syl
+```syla
 // Bad:
 Let count be 1.
 Set count to 2.
@@ -124,7 +125,7 @@ Set count to 2.
 | `E0306` | Dangling reference escape | Returning a local reference or capturing a reference in `spawn`. |
 
 **Example (`E0301` & `E0305`):**
-```syl
+```syla
 // Bad (E0301):
 Let items be [1, 2, 3].
 consume(items).
@@ -160,7 +161,7 @@ End.
 | `E0412` | Unsupported WebAssembly execution profile | A program using `spawn`, `await` or channels is built for `wasm`/`wat` without `--execution-profile single-threaded`, or with `--execution-profile concurrent`, which WebAssembly cannot provide. |
 
 **Example (`E0401`):**
-```syl
+```syla
 // Bad:
 Let txt be fs::read_file("data.txt").
 

@@ -1,4 +1,4 @@
-//! Deterministic lexical analyzer for Syle (.syl) source code.
+//! Deterministic lexical analyzer for Syle (.syla) source code.
 
 use syle_diagnostics::{Diagnostic, FileId, Span};
 
@@ -822,7 +822,7 @@ mod tests {
     #[test]
     fn lexes_float_followed_by_statement_dot() {
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("test.syl", "price = 99.50.\n");
+        let fid = sm.add_file("test.syla", "price = 99.50.\n");
         let (toks, diags) = tokenize(fid, "price = 99.50.\n");
         assert!(diags.is_empty());
         assert_eq!(toks[0].kind, TokenKind::Ident("price".into()));
@@ -834,7 +834,7 @@ mod tests {
     #[test]
     fn keeps_a_and_result_as_identifiers() {
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("test.syl", "a = 10. result = a + 5.");
+        let fid = sm.add_file("test.syla", "a = 10. result = a + 5.");
         let (toks, diags) = tokenize(fid, "a = 10. result = a + 5.");
         assert!(diags.is_empty());
         assert_eq!(toks[0].kind, TokenKind::Ident("a".into()));
@@ -845,7 +845,7 @@ mod tests {
     fn lexes_chained_member_dots_and_negative_float_english_phrase() {
         let src = "Let temp be -12.5.\nYield user.profile.name.\nYield tuple.0.1.\n";
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("chained.syl", src);
+        let fid = sm.add_file("chained.syla", src);
         let (toks, diags) = tokenize(fid, src);
         assert!(diags.is_empty(), "{:?}", diags);
         // Let temp be - 12.5 .
@@ -872,7 +872,7 @@ mod tests {
     #[test]
     fn rejects_malformed_multi_dot_float() {
         let mut sm = SourceMap::new();
-        let fid = sm.add_file("bad_float.syl", "x = 12.5.0.");
+        let fid = sm.add_file("bad_float.syla", "x = 12.5.0.");
         let (_toks, diags) = tokenize(fid, "x = 12.5.0.");
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, "E0010");

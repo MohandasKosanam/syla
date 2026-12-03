@@ -115,8 +115,8 @@ Yield c_banner().
         lib = lib_escaped
     );
 
-    let syl_path = dir.join("ffi_main.syl");
-    fs::write(&syl_path, &prog_src).expect("write ffi_main.syl");
+    let syl_path = dir.join("ffi_main.syla");
+    fs::write(&syl_path, &prog_src).expect("write ffi_main.syla");
 
     // 1. Run via Syle VM
     let vm_out = run_syle(&["run", &syl_path.to_string_lossy()], Some(&dir));
@@ -170,8 +170,8 @@ Yield add_i64(1, 2).
 "#,
         lib = lib_escaped
     );
-    let denied_path = dir.join("ffi_denied.syl");
-    fs::write(&denied_path, denied_src).expect("write ffi_denied.syl");
+    let denied_path = dir.join("ffi_denied.syla");
+    fs::write(&denied_path, denied_src).expect("write ffi_denied.syla");
     let chk = run_syle(&["check", &denied_path.to_string_lossy()], Some(&dir));
     assert!(!chk.status.success(), "Expected compile failure without Ffi capability");
     let combined = format!(
@@ -192,7 +192,7 @@ fn python_bridge_enforces_python_host_capability_and_executes_when_available() {
 
     // 1. Compile-time check MUST reject py::call / py::eval_json when `PythonHost` is omitted,
     // EVEN if `Process` is granted (`Process` does not imply arbitrary Python host execution).
-    let no_cap_path = dir.join("py_no_cap.syl");
+    let no_cap_path = dir.join("py_no_cap.syla");
     fs::write(
         &no_cap_path,
         r#"Edition 2026.
@@ -201,7 +201,7 @@ Let res be py::call("math", "sqrt", "[16]").
 Yield res.
 "#,
     )
-    .expect("write py_no_cap.syl");
+    .expect("write py_no_cap.syla");
     let chk = run_syle(&["check", &no_cap_path.to_string_lossy()], Some(&dir));
     assert!(!chk.status.success(), "Expected E0401 without PythonHost capability");
     let err_txt = format!(
@@ -215,7 +215,7 @@ Yield res.
         err_txt
     );
 
-    let proc_only_path = dir.join("py_proc_only.syl");
+    let proc_only_path = dir.join("py_proc_only.syla");
     fs::write(
         &proc_only_path,
         r#"Edition 2026.
@@ -225,7 +225,7 @@ Let res be py::eval_json("1 + 1", "").
 Yield res.
 "#,
     )
-    .expect("write py_proc_only.syl");
+    .expect("write py_proc_only.syla");
     let chk_proc = run_syle(&["check", &proc_only_path.to_string_lossy()], Some(&dir));
     assert!(!chk_proc.status.success(), "Process alone must NOT authorize py::eval_json");
     let proc_err = format!(
@@ -240,7 +240,7 @@ Yield res.
     );
 
     // Conversely, `PythonHost` alone must NOT authorize `sys::exec` (`Process`).
-    let py_only_exec = dir.join("exec_needs_proc.syl");
+    let py_only_exec = dir.join("exec_needs_proc.syla");
     fs::write(
         &py_only_exec,
         r#"Edition 2026.
@@ -250,7 +250,7 @@ Let res be sys::exec("echo", ["hi"]).
 Yield res.
 "#,
     )
-    .expect("write exec_needs_proc.syl");
+    .expect("write exec_needs_proc.syla");
     let chk_exec = run_syle(&["check", &py_only_exec.to_string_lossy()], Some(&dir));
     assert!(!chk_exec.status.success(), "PythonHost alone must NOT authorize sys::exec");
     let exec_err = format!(
@@ -282,8 +282,8 @@ Match b:
     case Err(e) => Yield "ERR:" + e.
 End.
 "#;
-    let ok_path = dir.join("py_ok.syl");
-    fs::write(&ok_path, py_ok_src).expect("write py_ok.syl");
+    let ok_path = dir.join("py_ok.syla");
+    fs::write(&ok_path, py_ok_src).expect("write py_ok.syla");
 
     let denied_run = run_syle(
         &["run", &ok_path.to_string_lossy(), "--deny-capability", "PythonHost"],
@@ -372,7 +372,7 @@ fn local_dependencies_lockfile_and_transitive_capability_audit() {
 name = "net_helper"
 version = "0.2.0"
 edition = "2026"
-entry = "src/lib.syl"
+entry = "src/lib.syla"
 
 [capabilities]
 allow = ["Network"]
@@ -380,7 +380,7 @@ allow = ["Network"]
     )
     .unwrap();
     fs::write(
-        dep_dir.join("src").join("lib.syl"),
+        dep_dir.join("src").join("lib.syla"),
         r#"Require capability Network.
 Use module std::net.
 
@@ -403,7 +403,7 @@ End.
 name = "root_app"
 version = "0.1.0"
 edition = "2026"
-entry = "src/main.syl"
+entry = "src/main.syla"
 
 [capabilities]
 allow = ["Network"]
@@ -414,7 +414,7 @@ net_helper = { path = "../net_helper", version = "^0.2.0" }
     )
     .unwrap();
     fs::write(
-        app_dir.join("src").join("main.syl"),
+        app_dir.join("src").join("main.syla"),
         r#"Edition 2026.
 Require capability Network.
 Use module net_helper.
@@ -465,7 +465,7 @@ Yield dep_double(21).
 name = "root_app"
 version = "0.1.0"
 edition = "2026"
-entry = "src/main.syl"
+entry = "src/main.syla"
 
 [capabilities]
 allow = ["FileRead"]
@@ -476,7 +476,7 @@ net_helper = { path = "../net_helper", version = "^0.2.0" }
     )
     .unwrap();
     fs::write(
-        app_dir.join("src").join("main.syl"),
+        app_dir.join("src").join("main.syla"),
         r#"Edition 2026.
 Use module net_helper.
 

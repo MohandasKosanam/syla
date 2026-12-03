@@ -1,4 +1,4 @@
-# SYLE (`.syl`) — v1.0.0 (Edition 2026)
+# SYLE (`.syla`) — v1.0.0 (Edition 2026)
 
 **Human expression. Computational precision.**
 
@@ -32,23 +32,23 @@ cargo build --release --bin syle
 ### Run, Check, Test & Compile
 
 ```bash
-# Scaffold a project (`syle.toml`, `src/main.syl`, `tests/basic_test.syl`)
+# Scaffold a project (`syle.toml`, `src/main.syla`, `tests/basic_test.syla`)
 syle init my_app
 
 # Execute on the deterministic Syle VM
-syle run examples/01_four_styles.syl
+syle run examples/01_four_styles.syla
 
 # Static check with human or JSON diagnostics
-syle check examples/03_types_records_choices.syl --diagnostic-format json
+syle check examples/03_types_records_choices.syla --diagnostic-format json
 
 # Compile to WebAssembly (.wasm directly), portable ISO C99 (.c), or native binary (via host C compiler / rustc)
-syle build examples/01_four_styles.syl --target wasm -o app.wasm
-syle build examples/01_four_styles.syl --target c -o app.c
-syle build examples/01_four_styles.syl --target native-c -o app_c.exe   # requires cc/clang/gcc/cl
-syle build examples/01_four_styles.syl --target native -o app.exe       # lowers to Rust via rustc
+syle build examples/01_four_styles.syla --target wasm -o app.wasm
+syle build examples/01_four_styles.syla --target c -o app.c
+syle build examples/01_four_styles.syla --target native-c -o app_c.exe   # requires cc/clang/gcc/cl
+syle build examples/01_four_styles.syla --target native -o app.exe       # lowers to Rust via rustc
 
-# Run .syl language tests, launch interactive multiline REPL or browser WASM playground, or benchmark
-syle test conformance/spec_suite.syl
+# Run .syla language tests, launch interactive multiline REPL or browser WASM playground, or benchmark
+syle test conformance/spec_suite.syla
 syle repl
 syle playground --port 7878
 syle bench benchmarks --iterations 5
@@ -72,7 +72,7 @@ Free-form ungrammatical English prose is deterministically rejected (`E0105`, `E
 
 External operations require both static declarations (`Require capability ...`) and runtime sandbox permission (`syle.toml` `[capabilities]`):
 
-```syl
+```syla
 Edition 2026.
 Require capability FileRead.
 
@@ -113,7 +113,7 @@ Measured via `syle bench benchmarks --iterations 5` (process-per-run wall time f
 - [Benchmarks](docs/BENCHMARKS.md)
 - [Live Browser WASM Playground (GitHub Pages)](https://mohandaskosanam.github.io/syle-a/) / [Source](playground/index.html)
 - [VS Code Extension](editors/vscode/)
-- [Conformance Suite](conformance/spec_suite.syl)
+- [Conformance Suite](conformance/spec_suite.syla)
 - [Application Qualification Suite](examples/apps/) — 8 applications + 3 dual English/concise pairs
 - [Backend Support Matrix](docs/BACKENDS.md)
 

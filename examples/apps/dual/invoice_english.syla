@@ -1,7 +1,7 @@
 Edition 2026.
 
 // Dual-form pair 1 (Controlled English): invoice totals.
-// Equivalent program: `invoice_concise.syl` (same output and same IR).
+// Equivalent program: `invoice_concise.syla` (same output and same IR).
 
 Define record Item with
     label: String,

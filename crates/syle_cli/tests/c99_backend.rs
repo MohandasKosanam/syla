@@ -25,7 +25,7 @@ fn unique_temp_dir(prefix: &str) -> PathBuf {
 #[test]
 fn c99_backend_emits_valid_c99_for_core_features_and_matches_vm_when_cc_present() {
     let dir = unique_temp_dir("syle_c99_test");
-    let prog = dir.join("c99_showcase.syl");
+    let prog = dir.join("c99_showcase.syla");
     let src = r#"Edition 2026.
 
 Define record Point with
@@ -87,7 +87,7 @@ Match compute_ratio(20, 0):
     case Err(e) => Yield e.
 End.
 "#;
-    fs::write(&prog, src).expect("write c99_showcase.syl");
+    fs::write(&prog, src).expect("write c99_showcase.syla");
 
     // 1. VM reference run
     let vm_out = Command::new(syle_bin())
@@ -188,7 +188,7 @@ End.
 #[test]
 fn c99_backend_executes_traits_combinators_tuples_and_paths_matching_vm() {
     let dir = unique_temp_dir("syle_c99_adv");
-    let prog = dir.join("c99_adv.syl");
+    let prog = dir.join("c99_adv.syla");
     let src = r#"Edition 2026.
 
 trait Summary {
@@ -236,7 +236,7 @@ Yield match text::split_once("key=value", "=") {
     None => "none",
 }.
 
-Yield path::join("workspace/sub", "file.syl").
+Yield path::join("workspace/sub", "file.syla").
 "#;
     fs::write(&prog, src).expect("write adv program");
 
@@ -255,7 +255,7 @@ Yield path::join("workspace/sub", "file.syl").
         .to_string();
     assert_eq!(
         vm_stdout,
-        "beta\n90\n3\nb\n12\nkey:value\nworkspace/sub/file.syl"
+        "beta\n90\n3\nb\n12\nkey:value\nworkspace/sub/file.syla"
     );
 
     if let Some(_cc) = c99::find_c_compiler() {
@@ -310,7 +310,7 @@ fn c99_backend_executes_application_programs_with_vm_parity() {
         .join("..")
         .join("..");
     let dir = unique_temp_dir("syle_c99_apps");
-    for app in ["09_rule_engine.syl", "10_data_pipeline.syl"] {
+    for app in ["09_rule_engine.syla", "10_data_pipeline.syla"] {
         let program = root.join("examples").join("apps").join(app);
         let vm = Command::new(syle_bin())
             .args(["run", &program.to_string_lossy()])
@@ -318,7 +318,7 @@ fn c99_backend_executes_application_programs_with_vm_parity() {
             .expect("run vm");
         assert!(vm.status.success(), "VM run failed for {}: {}", app, String::from_utf8_lossy(&vm.stderr));
 
-        let exe = dir.join(format!("{}.exe", app.trim_end_matches(".syl")));
+        let exe = dir.join(format!("{}.exe", app.trim_end_matches(".syla")));
         let build = Command::new(syle_bin())
             .args([
                 "build",

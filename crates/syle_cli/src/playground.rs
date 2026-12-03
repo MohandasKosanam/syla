@@ -208,7 +208,7 @@ fn print_playground_help() {
     println!("  --host <IP>             Bind address (default: 127.0.0.1; non-loopback requires --allow-remote)");
     println!("  --allow-remote          Explicitly allow binding to a non-loopback address");
     println!("  --export-static <dir>   Pre-compile examples to `.wasm` + `static_bundle.json` for static hosting");
-    println!("  --examples-dir <dir>    Override directory containing `.syl` playground examples");
+    println!("  --examples-dir <dir>    Override directory containing `.syla` playground examples");
 }
 
 fn find_playground_dir() -> Option<PathBuf> {
@@ -263,7 +263,7 @@ fn load_examples(examples_dir: Option<&Path>) -> Vec<ExampleEntry> {
         && let Ok(rd) = fs::read_dir(dir) {
             let mut paths: Vec<PathBuf> = rd
                 .filter_map(|e| e.ok().map(|d| d.path()))
-                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("syl"))
+                .filter(|p| syle_diagnostics::is_canonical_source_path(p))
                 .collect();
             paths.sort();
             for p in paths {
@@ -271,7 +271,7 @@ fn load_examples(examples_dir: Option<&Path>) -> Vec<ExampleEntry> {
                     let filename = p
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("example.syl")
+                        .unwrap_or("example.syla")
                         .to_string();
                     let stem = p
                         .file_stem()
@@ -291,7 +291,7 @@ fn load_examples(examples_dir: Option<&Path>) -> Vec<ExampleEntry> {
         list.push(ExampleEntry {
             id: "hello_syle".into(),
             name: "hello syle".into(),
-            filename: "hello_syle.syl".into(),
+            filename: "hello_syle.syla".into(),
             source: "Edition 2026.\nLet x be 20.\nCalculate y as x + 22.\nYield y.\n".into(),
         });
     }
@@ -581,7 +581,7 @@ fn handle_connection(
                     let (tx, rx) = mpsc::sync_channel(1);
                     std::thread::spawn(move || {
                         let res = compile_payload(
-                            "playground.syl",
+                            "playground.syla",
                             &source,
                             ex_dir.as_deref(),
                             style,

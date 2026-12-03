@@ -93,7 +93,7 @@ fn run_with_stdin(cmd: &mut Command, input: &str) -> Output {
 #[test]
 fn eof_loop_parity_across_backends() {
     let dir = work_dir("console_io");
-    let prog = dir.join("console_io.syl");
+    let prog = dir.join("console_io.syla");
     fs::write(&prog, PROGRAM).expect("write program");
 
     // VM
@@ -251,7 +251,7 @@ WebAssembly.instantiate(bin, {
 #[test]
 fn denied_console_capability_fails_explicitly() {
     let dir = work_dir("console_denied");
-    let prog = dir.join("denied.syl");
+    let prog = dir.join("denied.syla");
     fs::write(&prog, PROGRAM).expect("write program");
 
     let out = run_with_stdin(
@@ -288,7 +288,7 @@ fn console_is_default_allowed_but_privileged_capabilities_are_not() {
     // program cannot gain filesystem access merely by calling a function.
     let dir = work_dir("console_static");
 
-    let console_prog = dir.join("console_default.syl");
+    let console_prog = dir.join("console_default.syla");
     fs::write(
         &console_prog,
         "Edition 2026.\nUse module std::sys.\nlet line = sys::read_line_opt(\"\").\nYield line.is_some().\n",
@@ -304,7 +304,7 @@ fn console_is_default_allowed_but_privileged_capabilities_are_not() {
         String::from_utf8_lossy(&ok.stderr)
     );
 
-    let fs_prog = dir.join("missing_fs_cap.syl");
+    let fs_prog = dir.join("missing_fs_cap.syla");
     fs::write(
         &fs_prog,
         "Edition 2026.\nUse module std::fs.\nlet body = fs::read_file(\"x.txt\").\nYield 1.\n",
@@ -336,7 +336,7 @@ fn console_is_default_allowed_but_privileged_capabilities_are_not() {
 fn read_line_keeps_empty_string_at_eof() {
     // Documented compatibility behavior: `sys::read_line` maps EOF to "".
     let dir = work_dir("console_read_line_eof");
-    let prog = dir.join("rl.syl");
+    let prog = dir.join("rl.syla");
     fs::write(
         &prog,
         "Edition 2026.\nRequire capability Console.\nUse module std::sys.\nlet line = sys::read_line(\"\").\nYield len(line).\n",

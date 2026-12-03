@@ -18,10 +18,10 @@ Legend: **E** = executed and compared against an independently expected result,
 | Structural equality (list/tuple/set/map/record/choice) | E | E | E | E | `deep_equality_collections_and_ordering_parity` |
 | `Character` ordering, Unicode text storage | E | E | E | E | same test; `examples/apps/dual/text_stats_*` |
 | Sets: `insert`/`contains`/`remove`/`len`/`to_list` | E | E | E | E | `deep_equality_collections_and_ordering_parity` |
-| Maps: sorted `keys`/`values`/`entries`, `contains_key`, `get`, `insert`, `remove` | E | E | E | E | same test, `conformance/spec_suite.syl`, app 10 on all four backends |
+| Maps: sorted `keys`/`values`/`entries`, `contains_key`, `get`, `insert`, `remove` | E | E | E | E | same test, `conformance/spec_suite.syla`, app 10 on all four backends |
 | Function types `(T) -> U`, closures, higher-order calls | E | E | E | E | `semantic_reliability::function_typed_parameters_accept_closures_on_vm_and_native`, `c99_backend_executes_application_programs_with_vm_parity`, app 10 |
 | `collections::sort`, `List.sort`, `List.reverse` | E | E | E | E | `spec_suite`, app 10 C99/VM parity |
-| Match guards, block arms, destructuring | E | E | E | E | `match_guard_scoping_and_punctuation_free_match_parity`, `conformance/spec_suite.syl` |
+| Match guards, block arms, destructuring | E | E | E | E | `match_guard_scoping_and_punctuation_free_match_parity`, `conformance/spec_suite.syla` |
 | `match ... with` (punctuation-free) | E | E | E | E | `match_guard_scoping_and_punctuation_free_match_parity` |
 | Traits, default methods, bounded generics | E | E | E | E | `spec_suite`, `c99_backend_executes_traits_combinators_tuples_and_paths_matching_vm`, application 7 |
 | Lists/tuples: `map`/`filter`/`fold`/`find`/`any`/`all`/`zip`/`enumerate`/`slice` | E | E | E | E | `spec_suite`, `c99_backend_executes_...`, applications 3/7 |

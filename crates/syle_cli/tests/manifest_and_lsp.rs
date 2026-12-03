@@ -41,8 +41,8 @@ fn cli_syle_init_scaffolds_project_and_runs_check_run_test() {
         String::from_utf8_lossy(&init_out.stderr)
     );
     assert!(proj.join("syle.toml").is_file());
-    assert!(proj.join("src").join("main.syl").is_file());
-    assert!(proj.join("tests").join("basic_test.syl").is_file());
+    assert!(proj.join("src").join("main.syla").is_file());
+    assert!(proj.join("tests").join("basic_test.syla").is_file());
     assert!(proj.join(".gitignore").is_file());
 
     // Re-running `syle init` on an existing project must fail cleanly.
@@ -101,15 +101,15 @@ fn manifest_upward_discovery_custom_module_paths_and_standalone_compat() {
 
     fs::write(
         proj.join("syle.toml"),
-        "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/nested/deep/app.syl\"\n\n[paths]\nmodule_paths = [\"lib/shared\"]\n",
+        "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/nested/deep/app.syla\"\n\n[paths]\nmodule_paths = [\"lib/shared\"]\n",
     )
     .unwrap();
     fs::write(
-        proj.join("lib").join("shared").join("math_lib.syl"),
+        proj.join("lib").join("shared").join("math_lib.syla"),
         "Edition 2026.\nModule MathLib.\nDefine function triple(x: Integer) returning Integer:\n    Return x * 3.\nEnd.\n",
     )
     .unwrap();
-    let deep_app = proj.join("src").join("nested").join("deep").join("app.syl");
+    let deep_app = proj.join("src").join("nested").join("deep").join("app.syla");
     fs::write(
         &deep_app,
         "Edition 2026.\nUse module math_lib.\nYield triple(14).\n",
@@ -130,7 +130,7 @@ fn manifest_upward_discovery_custom_module_paths_and_standalone_compat() {
     // Standalone file outside any syle.toml keeps default compiler behavior.
     let standalone_dir = base.join("standalone");
     fs::create_dir_all(&standalone_dir).unwrap();
-    let standalone = standalone_dir.join("free.syl");
+    let standalone = standalone_dir.join("free.syla");
     fs::write(
         &standalone,
         "Require capability FileRead.\nYield fs::exists(\"definitely_absent_syle_probe.txt\").\n",
@@ -156,10 +156,10 @@ fn manifest_edition_mismatch_reports_e0160() {
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
         base.join("syle.toml"),
-        "[package]\nname = \"ed_test\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syl\"\n",
+        "[package]\nname = \"ed_test\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n",
     )
     .unwrap();
-    fs::write(base.join("src").join("main.syl"), "Edition 2024.\nYield 1.\n").unwrap();
+    fs::write(base.join("src").join("main.syla"), "Edition 2024.\nYield 1.\n").unwrap();
 
     let chk = Command::new(syle_bin())
         .current_dir(&base)
@@ -182,10 +182,10 @@ fn manifest_capability_allow_and_deny_and_cli_runtime_deny_enforcement() {
     fs::create_dir_all(allow_proj.join("src")).unwrap();
     fs::write(
         allow_proj.join("syle.toml"),
-        "[package]\nname = \"allow_proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syl\"\n\n[capabilities]\nallow = [\"Console\", \"FileRead\"]\ndeny = []\n",
+        "[package]\nname = \"allow_proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n\n[capabilities]\nallow = [\"Console\", \"FileRead\"]\ndeny = []\n",
     )
     .unwrap();
-    let ok_file = allow_proj.join("src").join("ok.syl");
+    let ok_file = allow_proj.join("src").join("ok.syla");
     fs::write(
         &ok_file,
         "Require capability FileRead.\nYield fs::exists(\"syle.toml\").\n",
@@ -212,7 +212,7 @@ fn manifest_capability_allow_and_deny_and_cli_runtime_deny_enforcement() {
         String::from_utf8_lossy(&cli_deny.stderr)
     );
 
-    let disallowed_file = allow_proj.join("src").join("main.syl");
+    let disallowed_file = allow_proj.join("src").join("main.syla");
     fs::write(
         &disallowed_file,
         "Require capability FileWrite.\nYield 1.\n",
@@ -232,11 +232,11 @@ fn manifest_capability_allow_and_deny_and_cli_runtime_deny_enforcement() {
     fs::create_dir_all(deny_proj.join("src")).unwrap();
     fs::write(
         deny_proj.join("syle.toml"),
-        "[package]\nname = \"deny_proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syl\"\n\n[capabilities]\nallow = [\"Console\", \"FileWrite\"]\ndeny = [\"FileWrite\"]\n",
+        "[package]\nname = \"deny_proj\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n\n[capabilities]\nallow = [\"Console\", \"FileWrite\"]\ndeny = [\"FileWrite\"]\n",
     )
     .unwrap();
     fs::write(
-        deny_proj.join("src").join("main.syl"),
+        deny_proj.join("src").join("main.syla"),
         "Require capability FileWrite.\nYield 1.\n",
     )
     .unwrap();
@@ -254,10 +254,10 @@ fn manifest_capability_allow_and_deny_and_cli_runtime_deny_enforcement() {
     fs::create_dir_all(deny_console.join("src")).unwrap();
     fs::write(
         deny_console.join("syle.toml"),
-        "[package]\nname = \"deny_console\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syl\"\n\n[capabilities]\ndeny = [\"Console\"]\n",
+        "[package]\nname = \"deny_console\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n\n[capabilities]\ndeny = [\"Console\"]\n",
     )
     .unwrap();
-    fs::write(deny_console.join("src").join("main.syl"), "Yield 42.\n").unwrap();
+    fs::write(deny_console.join("src").join("main.syla"), "Yield 42.\n").unwrap();
     let chk_con = Command::new(syle_bin())
         .current_dir(&deny_console)
         .args(["check", "--diagnostic-format", "json"])
@@ -275,16 +275,16 @@ fn real_syle_lsp_stdio_full_json_rpc_transcript() {
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
         base.join("syle.toml"),
-        "[package]\nname = \"lsp_demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syl\"\n\n[paths]\nmodule_paths = [\"src\"]\n\n[capabilities]\nallow = [\"Console\", \"FileRead\"]\ndeny = [\"FileWrite\"]\n",
+        "[package]\nname = \"lsp_demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n\n[paths]\nmodule_paths = [\"src\"]\n\n[capabilities]\nallow = [\"Console\", \"FileRead\"]\ndeny = [\"FileWrite\"]\n",
     )
     .unwrap();
-    let helpers_path = base.join("src").join("helpers.syl");
+    let helpers_path = base.join("src").join("helpers.syla");
     fs::write(
         &helpers_path,
         "Edition 2026.\nDefine function add_one(n: Integer) returning Integer:\n    Return n + 1.\nEnd.\n",
     )
     .unwrap();
-    let main_path = base.join("src").join("main.syl");
+    let main_path = base.join("src").join("main.syla");
     let main_src = "\
 Edition 2026.
 Use module helpers.
@@ -425,7 +425,7 @@ Yield probe_file(\"syle.toml\").
     assert!(hover_md.contains("Boolean"), "Hover missing type: {}", hover_md);
     assert!(hover_md.contains("FileRead"), "Hover missing capability: {}", hover_md);
 
-    // 5. textDocument/definition on `add_one` (line 6, col 22) -> jumps to helpers.syl
+    // 5. textDocument/definition on `add_one` (line 6, col 22) -> jumps to helpers.syla
     send(
         &mut stdin,
         JsonValue::object([
@@ -612,7 +612,7 @@ fn real_syle_lsp_stdio_completion_code_action_and_rename() {
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
 
-    let file_path = base.join("v03.syl");
+    let file_path = base.join("v03.syla");
     let src = "Edition 2026.\nLet value be 10.\nSet value to 20.\nYield value.\n";
     fs::write(&file_path, src).unwrap();
     let uri = path_to_uri(&file_path);

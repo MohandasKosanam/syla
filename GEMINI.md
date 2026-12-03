@@ -1,6 +1,6 @@
 # GEMINI.md — Syle Language & Toolchain Guide
 
-This file provides guidance for working in the **Syle** (`.syl`) workspace.
+This file provides guidance for working in the **Syle** (`.syla`) workspace.
 
 ## Project Overview
 
@@ -27,7 +27,7 @@ Core design invariants:
 | `syle_ir` | `crates/syle_ir` | Normalized register/CFG IR (`IrModule`, `IrFunction`, `BasicBlock`, `IrInstr`, `Terminator`) with explicit `Drop` instructions |
 | `syle_opt` | `crates/syle_opt` | Semantics-preserving passes (`OptLevel::None` / `Standard`): constant folding, algebraic identities, branch simplification, DCE, unreachable block pruning |
 | `syle_stdlib` | `crates/syle_stdlib` | Runtime `Value`, `RuntimePolicy` sandbox, builtin modules (`math`, `text`, `collections`, `fs`, `json`, `time`, `sys`, `net`, `concurrency`) |
-| `syle_vm` | `crates/syle_vm` | Deterministic multi-threaded register IR virtual machine (`execute`) and `.syl` `Test` runner (`run_tests`) |
+| `syle_vm` | `crates/syle_vm` | Deterministic multi-threaded register IR virtual machine (`execute`) and `.syla` `Test` runner (`run_tests`) |
 | `syle_codegen` | `crates/syle_codegen` | Rust-source native emitter (`native` + `rustc`), portable ISO C99 emitter (`c`/`native-c`), direct WebAssembly `.wasm`/`.wat` emitter (`wasm`), and C ABI header generator (`emit_c_header`) |
 | `syle_ai_bridge` | `crates/syle_ai_bridge` | Isolated optional prompt-to-source interface (`OfflineRuleTranslator`, `suggest_and_verify`) gated by the deterministic compiler |
 | `syle_lsp` | `crates/syle_lsp` | Zero-dependency JSON-RPC 2.0 LSP server (`run_stdio`, `handle_message`) with `publishDiagnostics`, `hover`, `definition`, `formatting`, and `syle.toml` awareness |
@@ -39,7 +39,7 @@ Core design invariants:
 - `E0101`–`E0110`: Syntax/parser errors (`E0101` missing `.`/`;` terminator, `E0105` unrecognized/ambiguous English statement, `E0107` ambiguous chained comparisons/ranges or nesting depth > 64, `E0110` deferred `Ask` syntax rejected)
 - `E0120`–`E0122`: Local module loading/resolution errors and path-confinement escape rejection (`E0122`)
 - `E0150`–`E0152`: Scoped grammar extension syntax, unknown extension, and keyword/duplicate collision errors
-- `E0160`: Manifest edition mismatch between `.syl` `Edition` declaration and `syle.toml` `[package].edition`
+- `E0160`: Manifest edition mismatch between `.syla` `Edition` declaration and `syle.toml` `[package].edition`
 - `E0201`–`E0221`: Semantic & type errors (undefined variables, type mismatches, immutability, unknown fields/methods, pattern/arity errors)
 - `E0301`–`E0306`: Ownership, borrow, and lifetime safety (`E0301` use-after-move, `E0302` borrow conflict, `E0303` mutability required, `E0304` move while borrowed, `E0305` move inside loop, `E0306` dangling local reference return)
 - `E0401`–`E0403`: Capability security (`E0401` missing required capability declaration, `E0402` invalid capability name, `E0403` runtime sandbox denial)
@@ -59,15 +59,15 @@ cargo test --workspace
 cargo build --release --bin syle
 
 # Run examples or conformance tests via the CLI
-cargo run --bin syle -- run examples/01_four_styles.syl
-cargo run --bin syle -- test conformance/spec_suite.syl
-cargo run --bin syle -- check examples/03_types_records_choices.syl --diagnostic-format json
-cargo run --bin syle -- build examples/01_four_styles.syl --target native -o app.exe
-cargo run --bin syle -- build examples/01_four_styles.syl --target wasm -o app.wasm
+cargo run --bin syle -- run examples/01_four_styles.syla
+cargo run --bin syle -- test conformance/spec_suite.syla
+cargo run --bin syle -- check examples/03_types_records_choices.syla --diagnostic-format json
+cargo run --bin syle -- build examples/01_four_styles.syla --target native -o app.exe
+cargo run --bin syle -- build examples/01_four_styles.syla --target wasm -o app.wasm
 ```
 
 ## Testing Architecture
 
-- `conformance/spec_suite.syl`: Native `.syl` language conformance suite executed by `syle test` and `syle_vm::run_tests`.
+- `conformance/spec_suite.syla`: Native `.syla` language conformance suite executed by `syle test` and `syle_vm::run_tests`.
 - `crates/syle_cli/tests/`: End-to-end integration tests, differential backend parity checks (`syle_vm` vs native binary vs `.wasm` in Node.js), adversarial compile-fail/compile-pass tests, project manifest/CLI tests, and LSP JSON-RPC stdio transcript tests.
 - Differential WASM verification uses Node.js (`node`) providing the four `env` host imports: `syle_yield_i64`, `syle_yield_f64`, `syle_yield_bool`, and `syle_yield_str`.

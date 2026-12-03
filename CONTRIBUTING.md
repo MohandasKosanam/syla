@@ -18,8 +18,8 @@ cargo test --workspace
 # Build optimized CLI release binary
 cargo build --release --bin syle
 
-# Run .syl language conformance suite
-./target/release/syle test conformance/spec_suite.syl
+# Run .syla language conformance suite
+./target/release/syle test conformance/spec_suite.syla
 ```
 
 ## Updating Diagnostics or Grammar
