@@ -21,6 +21,11 @@ External and host-interacting operations in Syle require both:
 | `PythonHost` | `py::eval_json`, `py::call` | Opt-in via `Require capability PythonHost.` | Arbitrary host Python `eval`/`exec`/`import` (NOT sandboxed) |
 | `Time` | `time::now_millis`, `time::sleep_ms` | Opt-in via `Require capability Time.` | Wall-clock time & sleep |
 | `Concurrency` | `spawn`, `Run concurrently`, `Channel::new` | Opt-in via `Require capability Concurrency.` | Multi-threaded task spawning |
+
+Capabilities propagate to child tasks, closures, event handlers and generic calls
+through the same `RuntimePolicy`: a task can never obtain a capability its parent
+runtime policy did not authorize, and static declarations never grant runtime
+permission. See [`EXECUTION_MODEL.md`](EXECUTION_MODEL.md) §5.
 | `Ffi` | `Extern "C"`, `Use foreign C function` | Opt-in via `Require capability Ffi.` | Raw OS shared-library FFI (`unsafe`) |
 
 ---

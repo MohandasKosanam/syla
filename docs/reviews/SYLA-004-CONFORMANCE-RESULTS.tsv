@@ -1,0 +1,22 @@
+area	objective	classification	evidence	limitation
+phase1	Loop ownership dataflow	IMPLEMENTED_AND_VERIFIED	loop_ownership.rs (16 tests: unconditional/while/conditional/continue/break/nested/field/generic/?/borrow/zero-iteration)	conditional reinitialization merges to MaybeMoved and is rejected (conservative)
+phase1	E0305 semantics	IMPLEMENTED_AND_VERIFIED	back-edge check + post-loop merge; conformance.rs and ownership_intelligence.rs unchanged	documented in LANGUAGE_SPEC/SEMANTICS/DIAGNOSTICS/EXECUTION_MODEL
+phase1	Move-then-reinitialize	x = step(x) accepted in For/While loops; VM+native outputs verified	no implicit cloning; no fixed-point iteration analysis
+phase2	Canonical execution model	IMPLEMENTED_AND_VERIFIED	docs/EXECUTION_MODEL.md defines sequential/concurrent/parallel/cooperative/async/event/reactive	no separate IR scheduler abstraction
+phase3	Structured concurrency	IMPLEMENTED_PARTIALLY_VERIFIED	task lifecycle, ownership transfer, join, failure propagation, double-join error tested	no task groups/cancellation; detached tasks documented
+phase4	Channels and message passing	IMPLEMENTED_PARTIALLY_VERIFIED	FIFO per producer, blocking recv, ownership transfer, multi-consumer tests on VM+native	unbounded only; no close/try_send/try_recv/backpressure
+phase5	Asynchronous programming	DEFERRED	await is join; no fake async API introduced	real executor design recorded in report section 8
+phase6	WASM execution profile correctness	IMPLEMENTED_AND_VERIFIED	E0412 refusal, explicit single-threaded profile, Node execution, empty-recv trap (6 tests)	profile is deterministic and single-threaded, not concurrent
+phase7	C99 execution model	IMPLEMENTED_AND_VERIFIED	sequential C99 suite green under SYLE_REQUIRE_CC=1; concurrency still rejected explicitly	no portable C99 threads
+phase8	Event-driven programming	IMPLEMENTED_PARTIALLY_VERIFIED	typed choice events + explicit handler + ordered queue in application 15	tests	no runtime event loop/registration/removal/bounded queue
+phase9	Reactive computation	DEFERRED	pure recompute pattern in application 16; design recorded	ordinary let stays non-reactive
+phase10	Runtime resource management	IMPLEMENTED_PARTIALLY_VERIFIED	documented VM stack 512, step limit, unbounded channel and OS thread limits	no task-count or queue-capacity limits
+phase11	Capability propagation	IMPLEMENTED_PARTIALLY_VERIFIED	existing RuntimePolicy inherited by tasks/closures/handlers; execution_model tests exercise concurrency capability path	no new async/observer boundary to propagate
+phase12	Controlled English for execution	DEFERRED	existing English forms unchanged; no new prose-inferred constructs	no new execution vocabulary added
+phase13	Standard-library execution APIs	IMPLEMENTED_PARTIALLY_VERIFIED	Channel/Task APIs documented (send/recv/Channel::new/await/join semantics)	no bounded channel or cancellation API
+phase14	Professional applications	IMPLEMENTED_AND_VERIFIED	applications 13-16 added; applications.rs 18 tests pass on VM+native	no new cross-style execution pair
+phase15	Diagnostics and tooling	IMPLEMENTED_PARTIALLY_VERIFIED	E0305 back-edge diagnostic with move span and E0412 profile diagnostic	LSP function-type hover/completion still deferred
+phase16	IR reliability	IMPLEMENTED_PARTIALLY_VERIFIED	Spawn/Await/Call used unchanged; no new IR instruction required	no explicit task-group/event IR
+phase17	Adversarial testing	IMPLEMENTED_AND_VERIFIED	loop_ownership.rs + execution_model.rs + wasm_execution_profile.rs; controlled handshakes, no sleeps	outcomes limited to documented nondeterminism
+phase18	Architectural simplification	IMPLEMENTED_AND_VERIFIED	one execution model; no duplicate runtime or new dependency	experimental surfaces labelled
+verification	Full gate	VERIFIED	check/clippy/tests/release logs in docs/reviews/logs/syla004-*.log	C99 requires host compiler; Node required for WASM execution

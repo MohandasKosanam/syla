@@ -334,7 +334,7 @@ fn optimizer_preserves_the_whole_example_corpus() {
 }
 
 #[test]
-fn wasm_build_warns_that_tasks_run_synchronously() {
+fn wasm_build_rejects_tasks_unless_the_single_threaded_profile_is_selected() {
     let dir = work_dir("wasm_warn");
     let path = write_program(
         &dir,
@@ -361,12 +361,40 @@ Yield await worker.
         ])
         .output()
         .expect("wasm build");
-    assert!(out.status.success());
-    let warning = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
-        warning.contains("no threads") && warning.contains("inline"),
-        "expected an explicit synchronous-profile warning, got: {}",
-        warning
+        !out.status.success(),
+        "concurrent programs must not silently lower to sequential execution"
+    );
+    let refused = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        refused.contains("E0412") && refused.contains("--execution-profile"),
+        "expected an explicit profile refusal, got: {}",
+        refused
+    );
+
+    let explicit = Command::new(syle_bin())
+        .args([
+            "build",
+            path.to_str().unwrap(),
+            "--target",
+            "wasm",
+            "--execution-profile",
+            "single-threaded",
+            "-o",
+            dir.join("tasks.wasm").to_str().unwrap(),
+        ])
+        .output()
+        .expect("wasm build with profile");
+    assert!(
+        explicit.status.success(),
+        "explicit profile build failed: {}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+    let note = String::from_utf8_lossy(&explicit.stderr).to_string();
+    assert!(
+        note.contains("single-threaded") && note.contains("inline"),
+        "expected an explicit profile note, got: {}",
+        note
     );
     let _ = fs::remove_dir_all(&dir);
 }

@@ -59,12 +59,21 @@ struct SafetyAnalyzer<'a> {
     scopes: Vec<HashMap<String, Slot>>,
     diagnostics: Vec<Diagnostic>,
     loop_vars_stack: Vec<HashSet<String>>,
+    /// Active loops, innermost last, collecting `break`/`continue` exit states.
+    loop_ctxs: Vec<LoopCtx>,
+    /// Set when the current statement list has diverged (return/break/continue).
+    diverged: bool,
     /// Future statement slices up the enclosing AST stack; `Some(loop_depth)` means the slice
     /// represents an enclosing loop back-edge and only keeps borrows from scope `< loop_depth` live.
     future_stmts: Vec<(Option<usize>, &'a [Stmt])>,
     future_exprs: Vec<&'a Expr>,
     in_function: bool,
     checked_scopes: usize,
+}
+
+struct LoopCtx {
+    breaks: Vec<Vec<HashMap<String, Slot>>>,
+    continues: Vec<Vec<HashMap<String, Slot>>>,
 }
 
 impl<'a> SafetyAnalyzer<'a> {
@@ -74,6 +83,8 @@ impl<'a> SafetyAnalyzer<'a> {
             scopes: vec![HashMap::new()],
             diagnostics: Vec::new(),
             loop_vars_stack: Vec::new(),
+            loop_ctxs: Vec::new(),
+            diverged: false,
             future_stmts: Vec::new(),
             future_exprs: Vec::new(),
             in_function: false,
@@ -197,11 +208,15 @@ impl<'a> SafetyAnalyzer<'a> {
 
     fn run(&mut self) {
         let stmts = &self.checked.program.statements;
+        self.diverged = false;
         self.check_stmt_list(stmts);
     }
 
     fn check_stmt_list(&mut self, stmts: &'a [Stmt]) {
         for (i, stmt) in stmts.iter().enumerate() {
+            if self.diverged {
+                break;
+            }
             // Release any outer/local borrows that are dead before this statement begins
             self.release_dead_borrows(&stmts[i..]);
             let is_loop = matches!(
@@ -223,6 +238,13 @@ impl<'a> SafetyAnalyzer<'a> {
             // Release borrows whose last use was inside `stmt`
             self.release_dead_borrows(&stmts[i + 1..]);
         }
+    }
+
+    /// Analyze a nested block, reporting whether every path through it diverges.
+    fn check_body(&mut self, stmts: &'a [Stmt]) -> bool {
+        self.diverged = false;
+        self.check_stmt_list(stmts);
+        self.diverged
     }
 
     fn check_stmt(&mut self, stmt: &'a Stmt) {
@@ -450,8 +472,10 @@ impl<'a> SafetyAnalyzer<'a> {
                         );
                     }
                 }
-                self.check_stmt_list(&f.body);
+                let prev_diverged = self.diverged;
+                self.check_body(&f.body);
                 self.pop_scope();
+                self.diverged = prev_diverged;
                 self.in_function = prev_in_fn;
             }
 
@@ -493,8 +517,10 @@ impl<'a> SafetyAnalyzer<'a> {
                             );
                         }
                     }
-                    self.check_stmt_list(&m.body);
+                    let prev_diverged = self.diverged;
+                    self.check_body(&m.body);
                     self.pop_scope();
+                    self.diverged = prev_diverged;
                     self.in_function = prev;
                 }
             }
@@ -502,6 +528,20 @@ impl<'a> SafetyAnalyzer<'a> {
             StmtKind::Yield(expr) => {
                 // `Yield` borrows its value rather than consuming ownership
                 self.check_expr_borrow(expr);
+            }
+
+            StmtKind::Break => {
+                if let Some(ctx) = self.loop_ctxs.last_mut() {
+                    ctx.breaks.push(self.scopes.clone());
+                }
+                self.diverged = true;
+            }
+
+            StmtKind::Continue => {
+                if let Some(ctx) = self.loop_ctxs.last_mut() {
+                    ctx.continues.push(self.scopes.clone());
+                }
+                self.diverged = true;
             }
 
             StmtKind::Return(Some(expr)) => {
@@ -527,8 +567,11 @@ impl<'a> SafetyAnalyzer<'a> {
                     }
                 }
                 self.check_expr_move(expr);
+                self.diverged = true;
             }
-            StmtKind::Return(None) => {}
+            StmtKind::Return(None) => {
+                self.diverged = true;
+            }
 
             StmtKind::If {
                 cond,
@@ -538,34 +581,50 @@ impl<'a> SafetyAnalyzer<'a> {
                 self.check_expr_borrow(cond);
                 let saved = self.scopes.clone();
 
+                self.scopes = saved.clone();
+                self.diverged = false;
                 self.push_scope();
                 self.check_stmt_list(then_branch);
                 self.pop_scope();
                 let then_state = self.scopes.clone();
+                let then_diverged = self.diverged;
 
-                let else_state = if let Some(eb) = else_branch {
-                    self.scopes = saved;
+                self.scopes = saved.clone();
+                self.diverged = false;
+                let (else_state, else_diverged) = if let Some(eb) = else_branch {
                     self.push_scope();
                     self.check_stmt_list(eb);
                     self.pop_scope();
-                    self.scopes.clone()
+                    (self.scopes.clone(), self.diverged)
                 } else {
-                    self.scopes = saved.clone();
                     self.release_dead_borrows(&[]);
-                    self.scopes.clone()
+                    (self.scopes.clone(), false)
                 };
 
-                self.merge_all_branch_states(&[then_state, else_state]);
+                self.scopes = saved;
+                let mut reachable = Vec::new();
+                if !then_diverged {
+                    reachable.push(then_state);
+                }
+                if !else_diverged {
+                    reachable.push(else_state);
+                }
+                if reachable.is_empty() {
+                    self.diverged = true;
+                } else {
+                    self.merge_all_branch_states(&reachable);
+                    self.diverged = false;
+                }
             }
 
             StmtKind::While { cond, body } => {
                 self.check_expr_borrow(cond);
-                self.check_loop_body(body);
+                self.check_loop(body, stmt.span, |_| {});
             }
 
             StmtKind::Repeat { count, body } => {
                 self.check_expr_borrow(count);
-                self.check_loop_body(body);
+                self.check_loop(body, stmt.span, |_| {});
             }
 
             StmtKind::ForEach {
@@ -580,20 +639,12 @@ impl<'a> SafetyAnalyzer<'a> {
                     Type::String => Type::Character,
                     _ => Type::Any,
                 };
-                let mut outer_vars = HashSet::new();
-                for scope in &self.scopes {
-                    for k in scope.keys() {
-                        outer_vars.insert(k.clone());
+                let bound_var = var.clone();
+                self.check_loop(body, stmt.span, move |a| {
+                    if let Some(top) = a.scopes.last_mut() {
+                        top.insert(bound_var.clone(), Slot::new(elem_ty, false));
                     }
-                }
-                self.push_scope();
-                if let Some(top) = self.scopes.last_mut() {
-                    top.insert(var.clone(), Slot::new(elem_ty, false));
-                }
-                self.loop_vars_stack.push(outer_vars);
-                self.check_stmt_list(body);
-                self.loop_vars_stack.pop();
-                self.pop_scope();
+                });
             }
 
             StmtKind::ForEachPattern {
@@ -608,18 +659,9 @@ impl<'a> SafetyAnalyzer<'a> {
                     Type::String => Type::Character,
                     _ => Type::Any,
                 };
-                let mut outer_vars = HashSet::new();
-                for scope in &self.scopes {
-                    for k in scope.keys() {
-                        outer_vars.insert(k.clone());
-                    }
-                }
-                self.push_scope();
-                self.bind_pattern_slots(pattern, &elem_ty);
-                self.loop_vars_stack.push(outer_vars);
-                self.check_stmt_list(body);
-                self.loop_vars_stack.pop();
-                self.pop_scope();
+                self.check_loop(body, stmt.span, move |a| {
+                    a.bind_pattern_slots(pattern, &elem_ty);
+                });
             }
 
             StmtKind::ForRange {
@@ -631,26 +673,20 @@ impl<'a> SafetyAnalyzer<'a> {
             } => {
                 self.check_expr_borrow(start);
                 self.check_expr_borrow(end);
-                let mut outer_vars = HashSet::new();
-                for scope in &self.scopes {
-                    for k in scope.keys() {
-                        outer_vars.insert(k.clone());
+                let bound_var = var.clone();
+                self.check_loop(body, stmt.span, move |a| {
+                    if let Some(top) = a.scopes.last_mut() {
+                        top.insert(bound_var.clone(), Slot::new(Type::Integer, false));
                     }
-                }
-                self.push_scope();
-                if let Some(top) = self.scopes.last_mut() {
-                    top.insert(var.clone(), Slot::new(Type::Integer, false));
-                }
-                self.loop_vars_stack.push(outer_vars);
-                self.check_stmt_list(body);
-                self.loop_vars_stack.pop();
-                self.pop_scope();
+                });
             }
 
             StmtKind::TestBlock { body, .. } => {
+                let prev_diverged = self.diverged;
                 self.push_scope();
-                self.check_stmt_list(body);
+                self.check_body(body);
                 self.pop_scope();
+                self.diverged = prev_diverged;
             }
 
             StmtKind::Assert { cond, .. } => {
@@ -665,18 +701,171 @@ impl<'a> SafetyAnalyzer<'a> {
         }
     }
 
-    fn check_loop_body(&mut self, body: &'a [Stmt]) {
+    /// Control-flow-sensitive loop analysis.
+    ///
+    /// The body is analyzed once with moves committed normally. Every back edge
+    /// (normal body completion and `continue`) must leave outer bindings owned;
+    /// otherwise `E0305` is reported at the move. `break` states and the
+    /// zero-iteration state are merged into the state that follows the loop, so a
+    /// value moved on a break path is still seen as moved afterwards.
+    fn check_loop(
+        &mut self,
+        body: &'a [Stmt],
+        loop_span: Span,
+        bind: impl FnOnce(&mut Self),
+    ) {
+        let entry_depth = self.scopes.len();
+        let entry = self.scopes.clone();
         let mut outer_vars = HashSet::new();
         for scope in &self.scopes {
             for k in scope.keys() {
                 outer_vars.insert(k.clone());
             }
         }
+
         self.loop_vars_stack.push(outer_vars);
+        self.loop_ctxs.push(LoopCtx {
+            breaks: Vec::new(),
+            continues: Vec::new(),
+        });
+        self.diverged = false;
         self.push_scope();
+        bind(self);
         self.check_stmt_list(body);
+        let body_diverged = self.diverged;
         self.pop_scope();
         self.loop_vars_stack.pop();
+        let ctx = self
+            .loop_ctxs
+            .pop()
+            .expect("loop context pushed above is present");
+
+        // Body-end state after body-local bindings and their borrows are gone.
+        let body_state = self.scopes.clone();
+
+        let mut reported: HashSet<(String, Vec<String>)> = HashSet::new();
+        if !body_diverged {
+            self.report_loop_back_edge(
+                &entry,
+                &body_state,
+                entry_depth,
+                loop_span,
+                &mut reported,
+            );
+        }
+        for state in &ctx.continues {
+            self.report_loop_back_edge(&entry, state, entry_depth, loop_span, &mut reported);
+        }
+
+        let mut sources: Vec<Vec<HashMap<String, Slot>>> = Vec::new();
+        sources.push(entry[..entry_depth].to_vec());
+        if !body_diverged {
+            sources.push(body_state[..entry_depth].to_vec());
+        }
+        for state in &ctx.continues {
+            sources.push(state[..entry_depth].to_vec());
+        }
+        for state in &ctx.breaks {
+            sources.push(state[..entry_depth].to_vec());
+        }
+
+        self.scopes = entry[..entry_depth].to_vec();
+        self.merge_all_branch_states(&sources);
+        self.prune_outer_borrows(entry_depth);
+        self.diverged = false;
+    }
+
+    fn report_loop_back_edge(
+        &mut self,
+        entry: &[HashMap<String, Slot>],
+        state: &[HashMap<String, Slot>],
+        entry_depth: usize,
+        loop_span: Span,
+        reported: &mut HashSet<(String, Vec<String>)>,
+    ) {
+        for (idx, scope) in state.iter().take(entry_depth).enumerate() {
+            for (name, slot) in scope {
+                let entry_slot = entry.get(idx).and_then(|s| s.get(name));
+                let entry_moved = entry_slot.is_some_and(|s| {
+                    matches!(s.state, OwnState::Moved(_) | OwnState::MaybeMoved(_))
+                });
+                match &slot.state {
+                    // Already moved before the loop: not a loop-carried move.
+                    _ if entry_moved => {}
+                    OwnState::Moved(sp) | OwnState::MaybeMoved(sp) => {
+                        if reported.insert((name.clone(), Vec::new())) {
+                            self.error(
+                                "E0305",
+                                "Loop move is not restored",
+                                format!(
+                                    "`{}` is moved inside the loop but not reinitialized before the next iteration.",
+                                    name
+                                ),
+                                *sp,
+                                Some(&format!(
+                                    "Reassign `{}` on every continuing path before the loop repeats, or use `Clone {}`.",
+                                    name, name
+                                )),
+                            );
+                        }
+                    }
+                    OwnState::Owned => {}
+                }
+                if entry_moved {
+                    continue;
+                }
+                for (path, fstate) in &slot.field_states {
+                    let sp = match fstate {
+                        OwnState::Moved(sp) | OwnState::MaybeMoved(sp) => *sp,
+                        OwnState::Owned => continue,
+                    };
+                    let entry_field_moved = entry_slot
+                        .and_then(|s| s.field_states.get(path))
+                        .is_some_and(|fs| {
+                            matches!(fs, OwnState::Moved(_) | OwnState::MaybeMoved(_))
+                        });
+                    if entry_field_moved {
+                        continue;
+                    }
+                    if reported.insert((name.clone(), path.clone())) {
+                        self.error(
+                            "E0305",
+                            "Loop field move is not restored",
+                            format!(
+                                "`{}.{}` is moved inside the loop but not reinitialized before the next iteration.",
+                                name,
+                                path.join(".")
+                            ),
+                            sp,
+                            Some("Reassign the field on every continuing path, or clone it."),
+                        );
+                    }
+                }
+            }
+        }
+        let _ = loop_span;
+    }
+
+    fn prune_outer_borrows(&mut self, entry_depth: usize) {
+        let mut visible: HashSet<String> = HashSet::new();
+        for scope in self.scopes.iter().take(entry_depth) {
+            for name in scope.keys() {
+                visible.insert(name.clone());
+            }
+        }
+        for scope in self.scopes.iter_mut().take(entry_depth) {
+            for slot in scope.values_mut() {
+                slot.shared_borrows.retain(|b| visible.contains(b));
+                if slot
+                    .mut_borrow
+                    .as_ref()
+                    .is_some_and(|b| !visible.contains(b))
+                {
+                    slot.mut_borrow = None;
+                }
+                slot.borrowed_targets.retain(|(target, _)| visible.contains(target));
+            }
+        }
     }
 
     fn merge_own_state(s1: Option<&OwnState>, s2: Option<&OwnState>) -> OwnState {
@@ -895,6 +1084,7 @@ impl<'a> SafetyAnalyzer<'a> {
 
         for arm in arms {
             self.scopes = saved.clone();
+            self.diverged = false;
             // NLL across match arms: outer borrows not used in this arm or after the match expire
             self.future_exprs.push(&arm.body);
             if let Some(g) = &arm.guard {
@@ -913,13 +1103,17 @@ impl<'a> SafetyAnalyzer<'a> {
             }
             self.check_expr_with_mode(&arm.body, is_move);
             self.pop_scope();
-            arm_states.push(self.scopes.clone());
+            if !self.diverged {
+                arm_states.push(self.scopes.clone());
+            }
         }
 
+        self.scopes = saved;
         if arm_states.is_empty() {
-            self.scopes = saved;
+            self.diverged = true;
         } else {
             self.merge_all_branch_states(&arm_states);
+            self.diverged = false;
         }
     }
 
@@ -1199,12 +1393,15 @@ impl<'a> SafetyAnalyzer<'a> {
                 if let Some(t) = tail.as_deref() {
                     self.future_exprs.push(t);
                 }
-                self.check_stmt_list(stmts);
+                let block_diverged = self.check_body(stmts);
                 if let Some(t) = tail.as_deref() {
                     self.future_exprs.pop();
-                    self.check_expr_move(t);
+                    if !block_diverged {
+                        self.check_expr_move(t);
+                    }
                 }
                 self.pop_scope();
+                self.diverged = block_diverged;
             }
             ExprKind::Borrow { expr: inner, mutable } => {
                 if let ExprKind::Ident(name) = &inner.kind {
@@ -1250,9 +1447,11 @@ impl<'a> SafetyAnalyzer<'a> {
         // Validate internal safety of statements inside spawn first on a scope snapshot
         // so outer-state errors inside spawn are reported accurately, while non-Copy, non-Channel
         // captures are moved into the spawned task.
+        let prev_diverged = self.diverged;
         self.push_scope();
-        self.check_stmt_list(stmts);
+        self.check_body(stmts);
         self.pop_scope();
+        self.diverged = prev_diverged;
 
         let mut seen_moved = HashSet::new();
         for (cap_name, cap_span) in captures {
@@ -1426,20 +1625,6 @@ impl<'a> SafetyAnalyzer<'a> {
                 );
                 return;
             }
-            if let Some(outer_vars) = self.loop_vars_stack.last()
-                && outer_vars.contains(name) {
-                    self.error(
-                        "E0305",
-                        "Move of outer variable inside loop",
-                        format!(
-                            "Cannot move `{}` inside a loop because it would be invalid on the next iteration.",
-                            name
-                        ),
-                        span,
-                        Some(&format!("Use `Borrow {}` or `Clone {}` inside the loop.", name, name)),
-                    );
-                    return;
-                }
             if let Some((_, slot)) = self.find_slot_mut(name) {
                 slot.state = OwnState::Moved(span);
             }
@@ -1580,21 +1765,6 @@ impl<'a> SafetyAnalyzer<'a> {
                 );
                 return;
             }
-            if let Some(outer_vars) = self.loop_vars_stack.last()
-                && outer_vars.contains(root) {
-                    self.error(
-                        "E0305",
-                        "Move of outer record field inside loop",
-                        format!(
-                            "Cannot move `{}.{}` inside a loop because it would be invalid on the next iteration.",
-                            root,
-                            path.join(".")
-                        ),
-                        span,
-                        Some("Use `Borrow` or `Clone` inside the loop."),
-                    );
-                    return;
-                }
             if let Some((_, slot)) = self.find_slot_mut(root) {
                 slot.field_states.insert(path.to_vec(), OwnState::Moved(span));
             }

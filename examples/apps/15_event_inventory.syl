@@ -1,0 +1,55 @@
+Edition 2026.
+
+// SYLA-004 application 15: event-driven inventory.
+//
+// Events are a typed choice. `apply` is the single explicit handler and returns
+// whether the event was accepted. Handlers run in queue order on one thread; no
+// event is inferred from prose and no handler is registered implicitly.
+
+record Stock { name: String, quantity: Integer.}
+
+choice Event {
+    Received(String, Integer),
+    Shipped(Integer),
+    Recounted(Integer),
+}
+
+fn apply(event: Event, mutably borrow stock: Stock) -> Boolean {
+    match event {
+        Event::Received(_, amount) => {
+            stock.quantity = stock.quantity + amount.
+            return true.
+        },
+        Event::Shipped(amount) => {
+            If amount > stock.quantity then:
+                return false.
+            End.
+            stock.quantity = stock.quantity - amount.
+            return true.
+        },
+        Event::Recounted(quantity) => {
+            stock.quantity = quantity.
+            return true.
+        },
+    }
+}
+
+let mut stock = Stock { name: "widget", quantity: 10 }.
+let events = [
+    Event::Received("widget", 5),
+    Event::Shipped(4),
+    Event::Shipped(20),
+    Event::Recounted(9),
+    Event::Shipped(3),
+].
+
+let mut accepted = 0.
+for each event in events do:
+    If apply(Clone event, stock) then:
+        accepted += 1.
+    End.
+End.
+
+Yield accepted.
+Yield stock.quantity.
+Yield stock.name.

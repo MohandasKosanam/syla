@@ -1,4 +1,4 @@
-# Syle Diagnostic Reference (`E0001`–`E0403`)
+# Syle Diagnostic Reference (`E0001`–`E0412`)
 
 Every error produced by the Syle compiler and toolchain has a stable diagnostic code, structured byte/line/column span, human-readable message, and machine-readable JSON representation (`--diagnostic-format json`).
 
@@ -120,7 +120,7 @@ Set count to 2.
 | `E0302` | Conflicting borrow | Mutable borrow/mutation while shared or exclusive borrow is active. |
 | `E0303` | Mutability required | Attempt to `Mutably borrow` or mutate an immutable binding. |
 | `E0304` | Move while borrowed | Attempt to move/consume or reassign a currently borrowed value. |
-| `E0305` | Move inside loop | Moving an outer non-Copy variable or field across loop iterations. |
+| `E0305` | Loop move is not restored | A non-Copy variable or field is moved inside a loop and not reinitialized on every continuing path (`continue` or normal body completion) before the next iteration. A move already in effect at loop entry is not reported. |
 | `E0306` | Dangling reference escape | Returning a local reference or capturing a reference in `spawn`. |
 
 **Example (`E0301` & `E0305`):**
@@ -134,6 +134,18 @@ Yield items.
 Let items be [1, 2, 3].
 consume(Clone items).
 Yield items.
+
+// Bad (E0305): `items` is moved and never restored before the loop repeats.
+For i from 1 to 3 inclusive do:
+    let batch = items.
+    Yield len(batch).
+End.
+
+// Good (E0305 discharged): ownership is restored on the continuing path.
+Let mutable items be [1, 2, 3].
+For i from 1 to 3 inclusive do:
+    items = step(items).
+End.
 ```
 
 ---
@@ -145,6 +157,7 @@ Yield items.
 | `E0401` | Missing required capability | Calling `fs::*`, `net::*`, `sys::*`, `py::*`, `time::*`, `Channel::new`, or `Extern "C"` without required `Require capability ...` (`FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `PythonHost`, `Time`, `Concurrency`, `Ffi`, or `Console`) or outside `syle.toml` `[capabilities].allow`. |
 | `E0402` | Unknown security capability | Unrecognized capability name in `Require capability ...` or `syle.toml`. |
 | `E0403` | Capability denied by sandbox / audit | Capability blocked by `syle.toml` `[capabilities].deny`, `--deny-capability`, or a transitive `[dependencies]` capability policy violation. |
+| `E0412` | Unsupported WebAssembly execution profile | A program using `spawn`, `await` or channels is built for `wasm`/`wat` without `--execution-profile single-threaded`, or with `--execution-profile concurrent`, which WebAssembly cannot provide. |
 
 **Example (`E0401`):**
 ```syl

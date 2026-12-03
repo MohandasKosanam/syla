@@ -90,6 +90,7 @@ fn print_help() {
     println!("  check [<file.syl>] [--diagnostic-format human|json]");
     println!("      Lex, parse, typecheck, and verify ownership/capabilities without running");
     println!("  build [<file.syl>] [-o <out>] [--target native|native-c|c|wasm|wat|rust|c-header] [--no-opt]");
+    println!("      wasm/wat concurrency requires `--execution-profile single-threaded` (explicit deterministic profile)");
     println!("      Compile Syle IR (`native` emits Rust via rustc; `native-c` emits ISO C99 via cc/clang/gcc/cl; `wasm` emits direct binary)");
     println!("  emit <tokens|ast|ir|ir-opt|wat|c|rust|c-header> <file.syl>");
     println!("      Inspect intermediate compiler representations");
@@ -306,25 +307,68 @@ fn cmd_check(args: &[String]) -> i32 {
     }
 }
 
-/// WebAssembly has no thread support in this runtime. `spawn` bodies are executed
-/// inline before the task value is created, which keeps results deterministic but
-/// provides no parallelism. Say so explicitly instead of letting a program believe
-/// it is running concurrently.
-fn warn_synchronous_wasm_tasks(ir: &syle_ir::IrModule) {
-    let uses_tasks = ir.functions.iter().flat_map(|f| f.blocks.iter()).any(|block| {
-        block.instrs.iter().any(|instr| {
-            matches!(
-                instr,
-                syle_ir::IrInstr::Spawn { .. } | syle_ir::IrInstr::Await { .. }
-            )
+/// Does the module rely on task or channel execution?
+///
+/// WebAssembly in this runtime has no threads, so these programs cannot obtain
+/// concurrent progress. They are rejected unless the deterministic
+/// single-threaded profile is selected explicitly.
+fn wasm_uses_concurrency(ir: &syle_ir::IrModule) -> bool {
+    ir.functions.iter().flat_map(|f| f.blocks.iter()).any(|block| {
+        block.instrs.iter().any(|instr| match instr {
+            syle_ir::IrInstr::Spawn { .. } | syle_ir::IrInstr::Await { .. } => true,
+            syle_ir::IrInstr::Call {
+                callee: syle_ir::CallTarget::Named(name),
+                ..
+            } => matches!(name.as_str(), "channel" | "Channel::new" | "Channel::bounded"),
+            _ => false,
         })
-    });
-    if uses_tasks {
-        eprintln!(
-            "warning: the WebAssembly target has no threads: `spawn` bodies run inline in a \
-             deterministic single-threaded profile. Use the VM or native target when a program \
-             depends on concurrent progress."
-        );
+    })
+}
+
+fn wasm_profile_help() -> &'static str {
+    "Pass `--execution-profile single-threaded` to build the explicit deterministic \
+     WebAssembly profile: `spawn` bodies execute inline before the task value exists, \
+     `await` returns the already-computed result, channels are in-memory queues, and \
+     `recv` on an empty channel traps instead of blocking. Use the VM or native target \
+     when the program depends on concurrent progress."
+}
+
+/// Validate the requested WebAssembly execution profile against the program.
+/// Returns `Err(message)` when the build must be refused.
+fn check_wasm_execution_profile(
+    ir: &syle_ir::IrModule,
+    profile: Option<&str>,
+) -> Result<(), String> {
+    let uses_concurrency = wasm_uses_concurrency(ir);
+    match profile {
+        None if uses_concurrency => Err(format!(
+            "error[E0412]: WebAssembly cannot execute concurrent tasks\n  \
+             This program uses `spawn`, `await` or a channel, but the WebAssembly target has no \
+             threads and cannot make concurrent progress.\n  = help: {}",
+            wasm_profile_help()
+        )),
+        Some("concurrent") if uses_concurrency => Err(
+            "error[E0412]: the `concurrent` execution profile is not supported on WebAssembly\n  \
+             Build for `--target native` (or run on the VM) for verified thread concurrency.\n  \
+             = help: use `--execution-profile single-threaded` only when the program does not \
+             depend on concurrent progress."
+                .to_string(),
+        ),
+        Some("single-threaded") => {
+            if uses_concurrency {
+                eprintln!(
+                    "note: building the explicit single-threaded WebAssembly execution profile; \
+                     spawned bodies run inline and empty-channel receive traps. This is not \
+                     concurrent execution."
+                );
+            }
+            Ok(())
+        }
+        Some(other) => Err(format!(
+            "Unknown execution profile `{}` (expected `single-threaded` or `concurrent`).",
+            other
+        )),
+        None => Ok(()),
     }
 }
 
@@ -333,6 +377,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut out_path: Option<String> = None;
     let mut target = "native".to_string();
     let mut opt = OptLevel::Standard;
+    let mut execution_profile: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -352,6 +397,15 @@ fn cmd_build(args: &[String]) -> i32 {
                     i += 2;
                 } else {
                     eprintln!("Missing target after `--target`");
+                    return 1;
+                }
+            }
+            "--execution-profile" => {
+                if i + 1 < args.len() {
+                    execution_profile = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    eprintln!("Missing profile after `--execution-profile`");
                     return 1;
                 }
             }
@@ -389,6 +443,21 @@ fn cmd_build(args: &[String]) -> i32 {
         return 1;
     }
     let ir = unit.ir.expect("verified compilation produces IR");
+
+    let is_wasm_target = matches!(target.as_str(), "wasm" | "wat");
+    if execution_profile.is_some() && !is_wasm_target {
+        eprintln!(
+            "`--execution-profile` applies only to the `wasm` and `wat` targets; the VM and native \
+             targets use the default concurrent execution model."
+        );
+        return 1;
+    }
+    if is_wasm_target
+        && let Err(message) = check_wasm_execution_profile(&ir, execution_profile.as_deref())
+    {
+        eprintln!("{}", message);
+        return 1;
+    }
 
     let default_out = match target.as_str() {
         "wasm" => target_path.with_extension("wasm"),
@@ -436,7 +505,6 @@ fn cmd_build(args: &[String]) -> i32 {
             }
         }
         "wasm" => {
-            warn_synchronous_wasm_tasks(&ir);
             let bytes = wasm::emit_wasm_binary(&ir);
             if let Err(e) = std::fs::write(&final_out, bytes) {
                 eprintln!("Write failed: {}", e);
@@ -444,7 +512,6 @@ fn cmd_build(args: &[String]) -> i32 {
             }
         }
         "wat" => {
-            warn_synchronous_wasm_tasks(&ir);
             let text = wasm::emit_wat(&ir);
             if let Err(e) = std::fs::write(&final_out, text) {
                 eprintln!("Write failed: {}", e);

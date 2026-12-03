@@ -94,7 +94,8 @@ Free-form ungrammatical English sentences (e.g., `Make the application better.`)
 
 ## 7. Ownership & Borrowing
 - Primitives and shared references implement `Copy`; heap/composite values (`String`, `List`, `Map`, `Record`, `Choice`, `Channel`, `Task`, `&mut T`) use move semantics.
-- Enforces: no use-after-move (`E0301`), exclusive mutable borrowing (`E0302`), mutability requirements and **no writes through a shared borrow** (`E0303`), no moves or field mutation while borrowed (`E0304`), no outer moves inside loops (`E0305`), and no dangling local reference returns (`E0306`).
+- Enforces: no use-after-move (`E0301`), exclusive mutable borrowing (`E0302`), mutability requirements and **no writes through a shared borrow** (`E0303`), no moves or field mutation while borrowed (`E0304`), loop-carried moves that are not reinitialized before the next iteration (`E0305`), and no dangling local reference returns (`E0306`).
+- **Loop reinitialization.** `E0305` is control-flow-sensitive: a non-Copy value may be moved inside a loop when every continuing path (normal body completion and `continue`) reassigns it before the next iteration. `break` and `return` paths are not back edges, but their moved state merges into the state after the loop, so using a value moved on a `break` path is `E0301`. A move that is already in effect at loop entry is not a loop-carried move.
 - **Implicit borrow at call sites.** Passing an owned value to a `borrow`/`mutably borrow`
   parameter borrows it for the call; the caller keeps ownership. Passing an existing
   `&T` to a `borrow` parameter reborrows it. There is no implicit clone and no
@@ -105,6 +106,7 @@ Free-form ungrammatical English sentences (e.g., `Make the application better.`)
   parameters without forcing callers to `Clone`.
 - **Writes through references** require `mutably borrow`; `fn poke(borrow p: Point) { p.x = 5. }` is rejected (`E0303`), while `mutably borrow` writes propagate to the caller.
 - Borrows end at their last use (NLL), so `let view = Borrow items.` followed by no use of `view` does not block later mutation.
+- **Execution model.** See [`EXECUTION_MODEL.md`](EXECUTION_MODEL.md). `spawn` creates a thread-backed `Task<T>`; `await` joins it; channels are unbounded FIFO queues. WebAssembly refuses concurrent programs unless the deterministic single-threaded profile is selected (`E0412`); C99 rejects concurrency at runtime.
 
 ## 8. Capability Security
 External and host-interacting operations are governed statically and at runtime:

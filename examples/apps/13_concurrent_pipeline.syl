@@ -1,0 +1,48 @@
+Edition 2026.
+
+// SYLA-004 application 13: concurrent order pipeline.
+//
+// Two workers consume disjoint job channels and publish priced totals to one
+// shared result channel. Each job is processed exactly once. Work distribution
+// is fixed by channel assignment, so the multiset of results is deterministic;
+// only the order in which the two workers publish is not. The receiver sorts
+// before reporting, which is the documented ordering contract for this pipeline.
+
+fn process(borrow jobs: Channel<Integer>, borrow results: Channel<Integer>, factor: Integer) {
+    Repeat 3 times:
+        let job = jobs.recv().
+        results.send(job * factor).
+    End.
+}
+
+let jobs_a = Channel::new().
+let jobs_b = Channel::new().
+let results = Channel::new().
+
+let first = spawn {
+    process(jobs_a, results, 2).
+    return 0.
+}.
+let second = spawn {
+    process(jobs_b, results, 2).
+    return 0.
+}.
+
+For i from 1 to 3 inclusive do:
+    jobs_a.send(i).
+End.
+For i from 4 to 6 inclusive do:
+    jobs_b.send(i).
+End.
+
+await first.
+await second.
+
+let mut priced = [].
+Repeat 6 times:
+    priced.push(results.recv()).
+End.
+
+let sorted = priced.sort().
+Yield sorted.join(",").
+Yield len(sorted).

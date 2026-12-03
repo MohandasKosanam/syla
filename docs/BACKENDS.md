@@ -34,7 +34,7 @@ Legend: **E** = executed and compared against an independently expected result,
 | Filesystem `fs::*` with capabilities | E | E | S | S | application 8 (VM + native); WASM/C99 intentionally have no host filesystem imports |
 | Console output (`Yield`) | E | E | E | E | every parity test |
 | Console input (`sys::read_line`, `sys::read_line_opt`) | E | E | E | E | `console_io::eof_loop_parity_across_backends` with EOF on all four |
-| `spawn` / `await` / `Channel` | E (threads) | E (threads) | E (inline) | — | VM/native use real `std::thread`; WASM runs the spawned body inline before creating the task value (deterministic, single-threaded); C99 fails at runtime with "Unsupported builtin in C99 backend" |
+| `spawn` / `await` / `Channel` | E (threads) | E (threads) | E (explicit single-threaded profile only) | — | VM/native use real `std::thread` (`execution_model` tests). WASM refuses these programs with `E0412` unless `--execution-profile single-threaded` is passed, in which case bodies run inline and empty receives trap (`wasm_execution_profile`). C99 fails at runtime with "Unsupported builtin in C99 backend" |
 | `py::eval_json` / `py::call` | E | S | — | — | `ffi_and_packages` executes CPython 3.14.10; native emits the same bridge source |
 | C-ABI `Extern "C"` FFI | E | E | — | — | `ffi_and_packages::c_abi_dynamic_ffi_works_across_vm_and_native_and_enforces_capability` |
 | Runtime trap / assert failure exits non-zero | E | E | E | E | `backend_parity::differential_parity_runtime_trap_fails_across_all_backends` |
@@ -44,10 +44,12 @@ Legend: **E** = executed and compared against an independently expected result,
 - **WASM** has no filesystem, process, network or Python host imports. Programs
   that call those host operations fail explicitly rather than silently no-op.
   Console input is the single optional import and is capability-gated.
-  **WASM has no threads:** `spawn` executes its body inline and yields an
-  already-completed task, so results are deterministic but not parallel. Code that
-  depends on true overlap (blocking receives ordered against a producer) must run
-  on the VM or native backend.
+  **WASM has no threads:** concurrent programs are refused with `E0412` unless
+  the programmer explicitly selects `--execution-profile single-threaded`. Under
+  that profile `spawn` executes its body inline and yields an already-completed
+  task, channels are in-memory queues, and an empty `recv` traps. Results are
+  deterministic but not parallel; code that depends on true overlap must run on
+  the VM or native backend.
 - **C99** has no task or channel runtime; such programs exit non-zero with an
   explicit "Unsupported builtin" error instead of emulating concurrency.
 - **C99** compiles a self-contained program: no FFI, tasks or channels.

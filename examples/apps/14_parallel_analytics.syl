@@ -1,0 +1,24 @@
+Edition 2026.
+
+// SYLA-004 application 14: parallel numerical aggregation.
+//
+// The sum of squares from 1 to 1000 is split into four independent ranges. Each
+// task computes its own partial sum and the parent combines the joined results.
+// Partial sums are disjoint, so the total is independent of scheduling order.
+
+fn sum_squares(start: Integer, finish: Integer) -> Integer {
+    let mut total = 0.
+    For i from start to finish inclusive do:
+        total += i * i.
+    End.
+    return total.
+}
+
+let first = spawn { return sum_squares(1, 250). }.
+let second = spawn { return sum_squares(251, 500). }.
+let third = spawn { return sum_squares(501, 750). }.
+let fourth = spawn { return sum_squares(751, 1000). }.
+
+let total = (await first) + (await second) + (await third) + (await fourth).
+Yield total.
+Yield sum_squares(1, 1000) == total.

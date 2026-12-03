@@ -1,0 +1,7 @@
+   Compiling syle_safety v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_safety)
+   Compiling syle_codegen v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_codegen)
+   Compiling syle_lsp v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_lsp)
+   Compiling syle_ai_bridge v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_ai_bridge)
+   Compiling syle_cli v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_cli)
+    Finished `release` profile [optimized] target(s) in 20.82s
+release exit=0

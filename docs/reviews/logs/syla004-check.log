@@ -1,0 +1,11 @@
+    Checking syle_lexer v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_lexer)
+    Checking syle_ir v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_ir)
+    Checking syle_safety v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_safety)
+    Checking syle_parser v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_parser)
+    Checking syle_codegen v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_codegen)
+    Checking syle_opt v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_opt)
+    Checking syle_vm v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_vm)
+    Checking syle_lsp v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_lsp)
+    Checking syle_ai_bridge v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_ai_bridge)
+    Checking syle_cli v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.45s

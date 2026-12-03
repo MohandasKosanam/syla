@@ -31,7 +31,7 @@ This document summarizes the static type rules, evaluation semantics, ownership 
   - `E0302`: Conflicting active shared (`&`) and exclusive (`&mut`) borrows, with Non-Lexical Lifetime (NLL) release at last borrow use.
   - `E0303`: Mutable borrow or mutation on an immutable binding.
   - `E0304`: Move or reassignment while a value is actively borrowed.
-  - `E0305`: Moving an outer non-Copy binding or field across loop iterations.
+  - `E0305`: Moving an outer non-Copy binding or field inside a loop without restoring ownership on every continuing path (normal completion and `continue`). `break`/`return` states merge into the post-loop state; a move already in effect at entry is not a loop-carried move.
   - `E0306`: Returning a local reference or capturing a borrowed reference inside `spawn`.
 - **Scope Boundary**: No generic lifetime parameters (`'a`) exist; references are verified per-variable/per-scope without cross-function lifetime polymorphism.
 

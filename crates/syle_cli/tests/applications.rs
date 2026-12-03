@@ -144,6 +144,47 @@ fn invoice_application_qualifies() {
 }
 
 #[test]
+fn concurrent_pipeline_application_qualifies() {
+    // Jobs 1..3 and 4..6 are each doubled once by their assigned worker, so the
+    // sorted result multiset is 2,4,6,8,10,12 regardless of thread scheduling.
+    assert_app_matches(
+        "concurrent_pipeline",
+        &app("13_concurrent_pipeline.syl"),
+        &["2,4,6,8,10,12", "6"],
+    );
+}
+
+#[test]
+fn parallel_analytics_application_qualifies() {
+    // Sum of i^2 for i in 1..=1000 is 1000*1001*2001/6 = 333833500.
+    assert_app_matches(
+        "parallel_analytics",
+        &app("14_parallel_analytics.syl"),
+        &["333833500", "true"],
+    );
+}
+
+#[test]
+fn event_inventory_application_qualifies() {
+    // 10 + 5 = 15, -4 = 11, shipping 20 rejected, recount 9, -3 = 6.
+    assert_app_matches(
+        "event_inventory",
+        &app("15_event_inventory.syl"),
+        &["4", "6", "widget"],
+    );
+}
+
+#[test]
+fn pricing_recompute_application_qualifies() {
+    // 19.5*4 = 78 + 10% = 85.8; 19.5*10 = 195 + 10% = 214.5; difference 128.7.
+    assert_app_matches(
+        "pricing_recompute",
+        &app("16_pricing_recompute.syl"),
+        &["85.8", "214.5", "128.7"],
+    );
+}
+
+#[test]
 fn student_results_application_qualifies() {
     assert_app_matches(
         "students",

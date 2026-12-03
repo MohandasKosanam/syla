@@ -9479,6 +9479,15 @@ fn build_call_method(
         load_pa(&mut b, 0);
         b.emit(WInstr::I32WrapI64);
         b.emit(WInstr::LocalSet(cbuf));
+        // The single-threaded profile cannot block waiting for a producer. An
+        // empty receive traps explicitly instead of returning stale memory.
+        b.emit(WInstr::LocalGet(aux));
+        load_pb(&mut b, 0);
+        b.emit(WInstr::I32WrapI64);
+        b.emit(WInstr::I32GeU);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::Unreachable);
+        b.emit(WInstr::End);
         store_aux(&mut b, 0);
         b.emit(WInstr::LocalGet(aux));
         b.emit(WInstr::I32Const(1));

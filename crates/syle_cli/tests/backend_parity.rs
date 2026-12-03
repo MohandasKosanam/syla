@@ -79,15 +79,23 @@ fn run_native_cli(file: &Path, work_dir: &Path, stem: &str) -> Vec<String> {
 
 fn run_wasm_cli(file: &Path, work_dir: &Path, stem: &str) -> Vec<String> {
     let wasm_path = work_dir.join(format!("{}.wasm", stem));
+    let source = fs::read_to_string(file).unwrap_or_default();
+    let mut args = vec![
+        "build".to_string(),
+        file.to_str().unwrap().to_string(),
+        "--target".to_string(),
+        "wasm".to_string(),
+        "-o".to_string(),
+        wasm_path.to_str().unwrap().to_string(),
+    ];
+    // Concurrent programs require the explicit deterministic profile on WASM;
+    // the sequential corpus is built without it.
+    if source.contains("spawn") || source.contains("Channel::new") {
+        args.push("--execution-profile".to_string());
+        args.push("single-threaded".to_string());
+    }
     let build = Command::new(syle_bin())
-        .args([
-            "build",
-            file.to_str().unwrap(),
-            "--target",
-            "wasm",
-            "-o",
-            wasm_path.to_str().unwrap(),
-        ])
+        .args(&args)
         .output()
         .expect("Failed to spawn wasm build");
     assert!(

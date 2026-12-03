@@ -1,0 +1,27 @@
+Edition 2026.
+
+// SYLA-004 application 16: explicit pricing recomputation.
+//
+// This is deliberately *not* a reactive binding: `total` is only recomputed when
+// `recompute` is called. The program makes the dependency from source values to
+// derived quote explicit in one pure function, which is the prerequisite for a
+// future reactive layer. Ordinary `let` stays non-reactive.
+
+record Pricing { price: Float, quantity: Integer, tax_rate: Float.}
+
+record Quote { subtotal: Float, tax: Float, total: Float.}
+
+fn recompute(borrow pricing: Pricing) -> Quote {
+    let subtotal = pricing.price * to_float(pricing.quantity).
+    let tax = subtotal * pricing.tax_rate.
+    return Quote { subtotal: subtotal, tax: tax, total: subtotal + tax }.
+}
+
+let mutable pricing = Pricing { price: 19.5, quantity: 4, tax_rate: 0.1 }.
+let first = recompute(pricing).
+Yield first.total.
+
+pricing.quantity = 10.
+let second = recompute(pricing).
+Yield second.total.
+Yield second.total - first.total.
