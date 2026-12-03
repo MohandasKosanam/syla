@@ -19,6 +19,23 @@ pub struct ModuleImportEdge {
     pub target_module_name: String,
 }
 
+/// A source comment retained verbatim for lossless tooling.
+///
+/// Comments carry no semantics: the parser and every backend ignore them. The
+/// formatter and the language server use them to avoid destroying documentation
+/// or rationale that a programmer wrote by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceComment {
+    /// Exact source text, including the leading `#`, `//`, `///` or `/* ... */`.
+    pub text: String,
+    pub span: Span,
+    /// True when only whitespace precedes the comment on its line.
+    pub own_line: bool,
+    /// End offset of the last token before this comment, when the comment is a
+    /// trailing comment on that token's line. Used to anchor it precisely.
+    pub prev_code_end: Option<usize>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Program {
     pub edition: Option<String>,
@@ -26,6 +43,9 @@ pub struct Program {
     pub statements: Vec<Stmt>,
     pub file_modules: BTreeMap<u32, String>,
     pub module_imports: Vec<ModuleImportEdge>,
+    /// Comments from the root source file, in source order (empty when the
+    /// frontend was asked to discard them).
+    pub comments: Vec<SourceComment>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

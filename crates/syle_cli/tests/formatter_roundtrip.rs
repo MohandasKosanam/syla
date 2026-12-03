@@ -1,9 +1,8 @@
-//! SYLA-002 Phase 11: formatter idempotence and semantic round trips.
+//! SYLA-003 Phase 7: lossless source formatting.
 //!
-//! `syle fmt` formats through the AST, which carries no comment trivia. Rather
-//! than silently deleting comments, the CLI refuses to format commented sources
-//! unless `--strip-comments` is passed. For comment-free sources the formatter
-//! must be idempotent and must preserve both canonical IR and program output.
+//! `syle fmt` preserves every comment verbatim, is idempotent, keeps canonical
+//! IR and program output identical, refuses style conversion when that would drop
+//! comments, and never overwrites the original file when validation fails.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,15 +33,25 @@ fn work_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn fmt(path: &Path, strip_comments: bool) -> std::process::Output {
+fn fmt_with(path: &Path, extra: &[&str]) -> std::process::Output {
     let mut args = vec!["fmt".to_string(), path.to_str().unwrap().to_string()];
-    if strip_comments {
-        args.push("--strip-comments".to_string());
-    }
+    args.extend(extra.iter().map(|s| s.to_string()));
     Command::new(syle_bin())
         .args(&args)
         .output()
         .expect("spawn fmt")
+}
+
+fn fmt(path: &Path) -> std::process::Output {
+    fmt_with(path, &[])
+}
+
+/// Comment texts captured by the real lexer, so the assertion cannot drift from
+/// the language definition.
+fn comments_of(source: &str) -> Vec<String> {
+    let (_, _, comments) =
+        syle_lexer::tokenize_with_comments(syle_diagnostics::FileId(0), source);
+    comments.into_iter().map(|c| c.text).collect()
 }
 
 fn emit_ir(path: &Path) -> Vec<String> {
@@ -106,7 +115,7 @@ fn syl_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn formatter_is_idempotent_and_preserves_semantics() {
+fn formatter_preserves_comments_idempotently_and_keeps_semantics() {
     let dir = work_dir("fmt_roundtrip");
     // Format a working copy so sibling module imports still resolve.
     let copy = dir.join("examples");
@@ -118,6 +127,7 @@ fn formatter_is_idempotent_and_preserves_semantics() {
     assert!(sources.len() >= 20, "expected the example corpus to be copied");
 
     let mut checked = 0;
+    let mut commented = 0;
     for formatted_path in sources {
         let relative = formatted_path.strip_prefix(&copy).unwrap().to_path_buf();
         let original = repo_root().join("examples").join(&relative);
@@ -125,8 +135,9 @@ fn formatter_is_idempotent_and_preserves_semantics() {
 
         let ir_before = emit_ir(&original);
         let output_before = run(&original);
+        let original_comments = comments_of(&fs::read_to_string(&original).unwrap());
 
-        let first = fmt(&formatted_path, true);
+        let first = fmt(&formatted_path);
         assert!(
             first.status.success(),
             "fmt failed for `{}`: {}",
@@ -135,8 +146,19 @@ fn formatter_is_idempotent_and_preserves_semantics() {
         );
         let formatted = fs::read_to_string(&formatted_path).unwrap();
 
+        // Every comment survives, verbatim and in order.
+        assert_eq!(
+            comments_of(&formatted),
+            original_comments,
+            "comments changed or were lost for `{}`",
+            name
+        );
+        if !original_comments.is_empty() {
+            commented += 1;
+        }
+
         // Idempotence: formatting the formatted output is a fixed point.
-        let second = fmt(&formatted_path, true);
+        let second = fmt(&formatted_path);
         assert!(
             second.status.success(),
             "second fmt failed for `{}`: {}",
@@ -166,41 +188,156 @@ fn formatter_is_idempotent_and_preserves_semantics() {
         checked += 1;
     }
     assert!(checked >= 20, "expected to check the whole example corpus");
+    assert!(
+        commented >= 10,
+        "expected the corpus to exercise comments (found {})",
+        commented
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn formatter_refuses_to_silently_drop_comments() {
+fn formatter_places_nested_and_trailing_comments_on_their_constructs() {
     let dir = work_dir("fmt_comments");
-    let path = dir.join("commented.syl");
-    fs::write(
-        &path,
-        "Edition 2026.\n// important rationale\nYield 1.\n",
-    )
-    .expect("write commented source");
+    let path = dir.join("nested.syl");
+    let src = "\
+# file header
+Edition 2026.
 
-    let refused = fmt(&path, false);
+// docs for greet
+fn greet(name: String) -> String {
+    // inside the body
+    return \"hi \" + name. // trailing on return
+}
+/* block note */
+Yield greet(\"Ada\"). // trailing on yield
+";
+    fs::write(&path, src).expect("write commented source");
+
+    let out = fmt(&path);
+    assert!(
+        out.status.success(),
+        "fmt must accept commented sources: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let formatted = String::from_utf8_lossy(&out.stdout).to_string();
+
+    for comment in comments_of(src) {
+        assert!(
+            formatted.contains(&comment),
+            "comment `{}` was lost:\n{}",
+            comment,
+            formatted
+        );
+    }
+    // Nested body comment keeps its block indentation, and trailing comments stay
+    // on the line of the construct they annotate.
+    let body_line = formatted
+        .lines()
+        .find(|l| l.trim_start().starts_with("// inside the body"))
+        .expect("body comment present");
+    assert!(
+        body_line.starts_with("    //"),
+        "body comment lost its indentation: {:?}",
+        body_line
+    );
+    assert!(
+        formatted
+            .lines()
+            .any(|l| l.trim_end().ends_with("Return \"hi \" + name. // trailing on return")),
+        "trailing comment moved off its statement:\n{}",
+        formatted
+    );
+
+    // The formatted source still runs identically.
+    let original_run = run(&path);
+    let formatted_path = dir.join("nested_formatted.syl");
+    fs::write(&formatted_path, &formatted).unwrap();
+    assert_eq!(original_run, run(&formatted_path));
+
+    // A second format is a fixed point.
+    let again = fmt(&formatted_path);
+    assert!(again.status.success());
+    assert_eq!(
+        formatted,
+        String::from_utf8_lossy(&again.stdout).to_string()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn formatter_refuses_style_conversion_that_would_drop_comments() {
+    let dir = work_dir("fmt_style");
+    let path = dir.join("commented.syl");
+    let src = "Edition 2026.\n// important rationale\nYield 1.\n";
+    fs::write(&path, src).expect("write commented source");
+
+    let refused = fmt_with(&path, &["--style", "conventional"]);
     assert!(
         !refused.status.success(),
-        "commented sources must not be silently rewritten"
+        "style conversion must not silently drop comments"
     );
     let rendered = String::from_utf8_lossy(&refused.stderr).to_string();
     assert!(
-        rendered.contains("cannot yet preserve comments"),
+        rendered.contains("does not preserve comments"),
         "expected an explicit explanation, got: {}",
         rendered
     );
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        "Edition 2026.\n// important rationale\nYield 1.\n",
+        src,
         "a refused format must leave the file untouched"
     );
 
-    let stripped = fmt(&path, true);
+    let stripped = fmt_with(&path, &["--strip-comments"]);
     assert!(stripped.status.success());
     let text = String::from_utf8_lossy(&stripped.stdout);
     assert!(!text.contains("important rationale"));
     assert!(text.contains("Yield 1."));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn formatter_never_overwrites_malformed_source() {
+    let dir = work_dir("fmt_malformed");
+    let path = dir.join("broken.syl");
+    let src = "Edition 2026.\nlet x = .\n// note\n";
+    fs::write(&path, src).expect("write malformed source");
+
+    let out = fmt_with(&path, &["--write"]);
+    assert!(!out.status.success(), "malformed source must not format");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        src,
+        "failed formatting must not modify the source file"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn formatter_write_back_is_validated_and_publishes_comments() {
+    let dir = work_dir("fmt_write");
+    let path = dir.join("app.syl");
+    fs::write(
+        &path,
+        "Edition 2026.\n// keep me\nlet price = 10.\nlet qty = 3.\nYield price * qty. // total\n",
+    )
+    .expect("write source");
+
+    let out = fmt_with(&path, &["--write"]);
+    assert!(
+        out.status.success(),
+        "fmt --write failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let published = fs::read_to_string(&path).unwrap();
+    assert_eq!(comments_of(&published).len(), 2);
+    assert!(published.contains("keep me"));
+    assert!(!dir.join("app.syl.fmt.tmp").exists(), "staging file left behind");
+    assert_eq!(run(&path), vec!["30"]);
 
     let _ = fs::remove_dir_all(&dir);
 }

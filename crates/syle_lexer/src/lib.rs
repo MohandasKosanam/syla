@@ -113,8 +113,29 @@ pub struct Token {
     pub span: Span,
 }
 
+/// A source comment captured verbatim by the lexer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    /// Exact source text, including the leading `#`, `//`, `///` or `/* ... */`.
+    pub text: String,
+    pub span: Span,
+    /// True when only whitespace precedes the comment on its line.
+    pub own_line: bool,
+    /// End offset of the last token before this comment.
+    pub prev_code_end: Option<usize>,
+}
+
 /// Tokenizes Syle source code into a deterministic stream of tokens.
 pub fn tokenize(file_id: FileId, source: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    let (tokens, diagnostics, _) = tokenize_with_comments(file_id, source);
+    (tokens, diagnostics)
+}
+
+/// Tokenizes source, additionally returning every comment in source order.
+pub fn tokenize_with_comments(
+    file_id: FileId,
+    source: &str,
+) -> (Vec<Token>, Vec<Diagnostic>, Vec<Comment>) {
     let mut lexer = Lexer {
         file_id,
         src: source,
@@ -122,9 +143,10 @@ pub fn tokenize(file_id: FileId, source: &str) -> (Vec<Token>, Vec<Diagnostic>) 
         pos: 0,
         tokens: Vec::new(),
         diagnostics: Vec::new(),
+        comments: Vec::new(),
     };
     lexer.run();
-    (lexer.tokens, lexer.diagnostics)
+    (lexer.tokens, lexer.diagnostics, lexer.comments)
 }
 
 struct Lexer<'a> {
@@ -134,6 +156,7 @@ struct Lexer<'a> {
     pos: usize,
     tokens: Vec<Token>,
     diagnostics: Vec<Diagnostic>,
+    comments: Vec<Comment>,
 }
 
 impl<'a> Lexer<'a> {
@@ -180,15 +203,9 @@ impl<'a> Lexer<'a> {
                     self.pos += 1;
                     self.push_token(TokenKind::Newline, start, self.pos);
                 }
-                b'#' => {
-                    self.skip_line_comment();
-                }
-                b'/' if self.peek_at(1) == Some(b'/') => {
-                    self.skip_line_comment();
-                }
-                b'/' if self.peek_at(1) == Some(b'*') => {
-                    self.skip_block_comment();
-                }
+                b'#' => self.lex_line_comment(),
+                b'/' if self.peek_at(1) == Some(b'/') => self.lex_line_comment(),
+                b'/' if self.peek_at(1) == Some(b'*') => self.lex_block_comment(),
                 b'"' => self.lex_string(),
                 b'\'' => self.lex_char(),
                 b'0'..=b'9' => self.lex_number(),
@@ -199,16 +216,33 @@ impl<'a> Lexer<'a> {
         self.push_token(TokenKind::Eof, self.pos, self.pos);
     }
 
-    fn skip_line_comment(&mut self) {
+    /// Records a comment starting at the current position.
+    fn push_comment(&mut self, start: usize) {
+        let text = self.src[start..self.pos].to_string();
+        let own_line = self.src[..start]
+            .rsplit_once('\n')
+            .map(|(_, tail)| tail.trim().is_empty())
+            .unwrap_or_else(|| self.src[..start].trim().is_empty());
+        self.comments.push(Comment {
+            text,
+            span: self.span(start, self.pos),
+            own_line,
+            prev_code_end: self.tokens.last().map(|t| t.span.end),
+        });
+    }
+
+    fn lex_line_comment(&mut self) {
+        let start = self.pos;
         while let Some(b) = self.peek() {
             if b == b'\n' {
                 break;
             }
             self.pos += 1;
         }
+        self.push_comment(start);
     }
 
-    fn skip_block_comment(&mut self) {
+    fn lex_block_comment(&mut self) {
         let start = self.pos;
         self.pos += 2;
         let mut depth = 1usize;
@@ -233,6 +267,9 @@ impl<'a> Lexer<'a> {
                 )
                 .with_help("Add a matching `*/` to close the block comment."),
             );
+        }
+        if depth == 0 {
+            self.push_comment(start);
         }
     }
 

@@ -14,8 +14,6 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
-use syle_lexer::tokenize;
-use syle_parser::parse;
 
 use crate::analysis::{
     DocumentAnalysis, OpenDocument, analyze_document, compute_definition, compute_hover,
@@ -24,7 +22,6 @@ use crate::features::{
     compute_code_actions, compute_completion, compute_document_symbols, compute_references,
     compute_rename,
 };
-use crate::formatter::format_program_with_indent;
 use crate::json::{JsonValue, parse_json};
 use crate::position::{LspPosition, LspRange, apply_content_changes, uri_to_path};
 
@@ -442,11 +439,12 @@ fn handle_formatting(state: &mut LspServerState, params: &JsonValue) -> JsonValu
     };
 
     // Only format if lexing and parsing of the current file succeeded without syntax errors
-    let (toks, ldiags) = tokenize(analysis.primary_fid, &analysis.text);
+    let (toks, ldiags, comments) =
+        syle_lexer::tokenize_with_comments(analysis.primary_fid, &analysis.text);
     if ldiags.iter().any(|d| d.severity == syle_diagnostics::Severity::Error) {
         return JsonValue::Array(Vec::new());
     }
-    let parsed = parse(&toks);
+    let parsed = syle_parser::parse_with_comments(&toks, comments);
     if parsed
         .diagnostics
         .iter()
@@ -475,7 +473,10 @@ fn handle_formatting(state: &mut LspServerState, params: &JsonValue) -> JsonValu
         None => "    ".to_string(),
     };
 
-    let formatted = format_program_with_indent(&parsed.program, &indent_unit);
+    let formatted = crate::formatter::format_program_with_indent_preserving_comments(
+        &parsed.program,
+        &indent_unit,
+    );
     let end_pos = analysis
         .line_index
         .offset_to_position(&analysis.text, analysis.text.len());
@@ -666,6 +667,9 @@ fn publish_diagnostics_notification(
 
 #[cfg(test)]
 mod tests {
+    use syle_lexer::tokenize;
+    use syle_parser::parse;
+
     use super::*;
     use std::io::Cursor;
 
@@ -1714,5 +1718,58 @@ Yield a.
         let without_decl = query_refs(&mut state, 4, false);
         assert_eq!(with_decl.len(), 3, "Expected 3 locations (decl + 2 calls)");
         assert_eq!(without_decl.len(), 2, "Expected 2 call-site references without decl");
+    }
+
+    #[test]
+    fn formatting_preserves_comments_via_lsp_protocol() {
+        let mut state = LspServerState::new();
+        let uri = "file:///virtual/comments.syl";
+        let src = "Edition 2026.\n# header note\nlet price = 10.\nYield price. // total\n";
+        let open_msg = JsonValue::object([
+            ("jsonrpc", JsonValue::String("2.0".into())),
+            ("method", JsonValue::String("textDocument/didOpen".into())),
+            (
+                "params",
+                JsonValue::object([(
+                    "textDocument",
+                    JsonValue::object([
+                        ("uri", JsonValue::String(uri.into())),
+                        ("languageId", JsonValue::String("syle".into())),
+                        ("version", JsonValue::Int(1)),
+                        ("text", JsonValue::String(src.into())),
+                    ]),
+                )]),
+            ),
+        ])
+        .to_json_string();
+        let _ = handle_message(&mut state, &open_msg);
+
+        let fmt_msg = JsonValue::object([
+            ("jsonrpc", JsonValue::String("2.0".into())),
+            ("id", JsonValue::Int(9)),
+            ("method", JsonValue::String("textDocument/formatting".into())),
+            (
+                "params",
+                JsonValue::object([(
+                    "textDocument",
+                    JsonValue::object([("uri", JsonValue::String(uri.into()))]),
+                )]),
+            ),
+        ])
+        .to_json_string();
+        let resp = parse_json(&handle_message(&mut state, &fmt_msg)[0]).unwrap();
+        let edits = resp.get("result").unwrap().as_array().unwrap();
+        assert_eq!(edits.len(), 1);
+        let new_text = edits[0].get("newText").unwrap().as_str().unwrap();
+        assert!(
+            new_text.contains("# header note"),
+            "LSP formatting dropped a comment: {}",
+            new_text
+        );
+        assert!(
+            new_text.contains("// total"),
+            "LSP formatting dropped a trailing comment: {}",
+            new_text
+        );
     }
 }

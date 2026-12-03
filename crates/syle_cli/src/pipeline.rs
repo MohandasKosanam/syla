@@ -7,9 +7,9 @@ use crate::pkg;
 use syle_ast::*;
 use syle_diagnostics::{Diagnostic, DiagnosticBag, SourceMap};
 use syle_ir::{IrModule, lower};
-use syle_lexer::{Token, tokenize};
+use syle_lexer::{Token, tokenize, tokenize_with_comments};
 use syle_opt::{OptLevel, optimize};
-use syle_parser::parse;
+use syle_parser::{parse, parse_with_comments};
 use syle_safety::verify;
 use syle_sema::analyze;
 use syle_types::Capability;
@@ -74,9 +74,9 @@ fn compile_with_base(
     let mut sm = SourceMap::new();
     let mut bag = DiagnosticBag::new();
     let fid = sm.add_file(name, source);
-    let (toks, lex_diags) = tokenize(fid, source);
+    let (toks, lex_diags, comments) = tokenize_with_comments(fid, source);
     bag.extend(lex_diags);
-    let parsed = parse(&toks);
+    let parsed = parse_with_comments(&toks, comments);
     bag.extend(parsed.diagnostics);
 
     let mut program = parsed.program;
@@ -734,7 +734,7 @@ pub fn format_program(program: &Program, style: FormatStyle) -> String {
     // with the language server. The conversion styles below are a separate,
     // deliberately simpler rewrite of the same AST.
     if style == FormatStyle::Preserve {
-        return syle_lsp::formatter::format_program(program);
+        return syle_lsp::formatter::format_program_preserving_comments(program);
     }
     let mut out = String::new();
     for stmt in &program.statements {

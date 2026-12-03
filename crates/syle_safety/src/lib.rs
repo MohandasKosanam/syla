@@ -357,7 +357,16 @@ impl<'a> SafetyAnalyzer<'a> {
                         }
                     }
                     AssignTarget::Field { object, field, span } => {
-                        if let Some((root, mut path)) = extract_field_path(object) {
+                        // `p.x = v` carries the *root* object (`p`) here, so a bare
+                        // identifier is a complete assignment path with an empty
+                        // prefix. Without this, field assignment bypassed every
+                        // borrowed-root check while `p.x = v` silently mutated a
+                        // value observed through a live shared borrow.
+                        let field_root = match &object.kind {
+                            ExprKind::Ident(root) => Some((root.clone(), Vec::new())),
+                            _ => extract_field_path(object),
+                        };
+                        if let Some((root, mut path)) = field_root {
                             path.push(field.clone());
                             if op.is_some() {
                                 self.use_or_move_field(&root, &path, &Type::Any, false, *span);
@@ -370,6 +379,20 @@ impl<'a> SafetyAnalyzer<'a> {
                                         format!("Record `{}` cannot be mutated while borrowed.", root),
                                         *span,
                                         Some("Ensure active borrows end before modifying fields."),
+                                    );
+                                } else if matches!(
+                                    &slot.ty,
+                                    Type::Reference { mutable: false, .. }
+                                ) {
+                                    self.error(
+                                        "E0303",
+                                        "Cannot mutate through a shared borrow",
+                                        format!(
+                                            "`{}` is a shared borrow (`borrow`), so its fields cannot be mutated.",
+                                            root
+                                        ),
+                                        *span,
+                                        Some("Declare the parameter as `mutably borrow`, or take an owned value."),
                                     );
                                 } else if op.is_none() && slot.state == OwnState::Owned {
                                     slot.field_states.remove(&path);

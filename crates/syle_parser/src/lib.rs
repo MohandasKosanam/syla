@@ -22,6 +22,25 @@ pub fn parse(tokens: &[Token]) -> ParseOutput {
     }
 }
 
+/// Parses a token stream while retaining the source comments that the lexer
+/// captured, for lossless tooling (formatter, language server).
+pub fn parse_with_comments(
+    tokens: &[Token],
+    comments: Vec<syle_lexer::Comment>,
+) -> ParseOutput {
+    let mut output = parse(tokens);
+    output.program.comments = comments
+        .into_iter()
+        .map(|c| SourceComment {
+            text: c.text,
+            span: c.span,
+            own_line: c.own_line,
+            prev_code_end: c.prev_code_end,
+        })
+        .collect();
+    output
+}
+
 #[derive(Debug, Clone)]
 struct CustomRule {
     words: Vec<String>,
@@ -313,6 +332,7 @@ impl<'a> Parser<'a> {
             statements,
             file_modules: Default::default(),
             module_imports: Vec::new(),
+            comments: Vec::new(),
         }
     }
 

@@ -95,9 +95,10 @@ pub fn analyze_document(
     file_texts.insert(primary_fid, text.to_string());
     file_line_indices.insert(primary_fid, primary_line_index.clone());
 
-    let (primary_tokens, lex_diags) = tokenize(primary_fid, text);
+    let (primary_tokens, lex_diags, primary_comments) =
+        syle_lexer::tokenize_with_comments(primary_fid, text);
     bag.extend(lex_diags);
-    let parsed = parse(&primary_tokens);
+    let parsed = syle_parser::parse_with_comments(&primary_tokens, primary_comments);
     bag.extend(parsed.diagnostics);
     let primary_ast = parsed.program;
 

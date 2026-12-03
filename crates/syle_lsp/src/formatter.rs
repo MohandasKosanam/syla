@@ -7,6 +7,313 @@ pub fn format_program(program: &Program) -> String {
     format_program_with_indent(program, "    ")
 }
 
+/// Formats a parsed program while preserving every source comment verbatim.
+///
+/// The canonical layout is produced from the AST, then comments are re-inserted
+/// by anchoring each one to the innermost statement whose source span contains
+/// it (or to the following statement when it sits between statements). A comment
+/// on its own source line becomes its own formatted line at that statement's
+/// indentation; a trailing comment is appended to the line where its statement
+/// ends. Comments inside a single expression are therefore placed adjacent to the
+/// enclosing statement rather than exactly between operands: their text, order and
+/// meaning are preserved, while layout is canonicalized.
+///
+/// If the formatted layout cannot be re-parsed (which would indicate an internal
+/// formatter defect), the comments are appended at the end instead of being lost.
+pub fn format_program_preserving_comments(program: &Program) -> String {
+    format_program_with_indent_preserving_comments(program, "    ")
+}
+
+/// Comment-preserving formatting with a caller-specified indentation unit.
+pub fn format_program_with_indent_preserving_comments(
+    program: &Program,
+    indent_unit: &str,
+) -> String {
+    let base = format_program_with_indent(program, indent_unit);
+    if program.comments.is_empty() {
+        return base;
+    }
+
+    let file_id = program.comments[0].span.file_id;
+    let (tokens, lex_diags, _) = syle_lexer::tokenize_with_comments(file_id, &base);
+    let reparsed = syle_parser::parse(&tokens);
+
+    let mut lines: Vec<String> = base.split('\n').map(str::to_string).collect();
+    let mut inserts: Vec<(usize, Vec<String>)> = Vec::new();
+
+    let mut src_spans = Vec::new();
+    flatten_stmt_spans(&program.statements, &mut src_spans);
+    let mut fmt_spans = Vec::new();
+    flatten_stmt_spans(&reparsed.program.statements, &mut fmt_spans);
+
+    let line_of = |offset: usize| -> usize {
+        base[..offset.min(base.len())]
+            .bytes()
+            .filter(|b| *b == b'\n')
+            .count()
+    };
+
+    let usable = lex_diags.is_empty()
+        && reparsed.diagnostics.is_empty()
+        && src_spans.len() == fmt_spans.len();
+
+    for comment in &program.comments {
+        if !usable {
+            // Fail safe: keep the comment rather than dropping it.
+            inserts.push((lines.len().saturating_sub(1), vec![comment.text.clone()]));
+            continue;
+        }
+
+        // Innermost statement: the containing span with the greatest start offset.
+        let containing = src_spans
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.start <= comment.span.start && comment.span.end <= s.end)
+            .max_by_key(|(_, s)| s.start)
+            .map(|(i, _)| i);
+
+        // First statement starting at or after this comment.
+        let next = src_spans
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.start >= comment.span.end)
+            .min_by_key(|(_, s)| s.start)
+            .map(|(i, _)| i);
+
+        if comment.own_line {
+            // Own-line comments belong to the construct that follows them; when
+            // nothing follows, they stay with the enclosing statement or at EOF.
+            match next {
+                Some(i) => {
+                    let line = line_of(fmt_spans[i].start);
+                    let indent = leading_indent(&lines, line);
+                    let text = format!("{}{}", indent, comment.text);
+                    match inserts.iter_mut().find(|(l, _)| *l == line) {
+                        Some((_, texts)) => texts.push(text),
+                        None => inserts.push((line, vec![text])),
+                    }
+                }
+                None => {
+                    if let Some(i) = containing {
+                        let line = line_of(fmt_spans[i].end);
+                        inserts.push((line + 1, vec![comment.text.clone()]));
+                    } else {
+                        inserts.push((lines.len().saturating_sub(1), vec![comment.text.clone()]));
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Trailing comments attach to the statement that ends closest before them,
+        // so `Return x. // note` keeps its own line.
+        let trailing = comment.prev_code_end.and_then(|prev| {
+            src_spans
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.end <= prev)
+                .max_by_key(|(_, s)| (s.end, s.start))
+                .map(|(i, _)| i)
+        });
+        match trailing.or(containing) {
+            Some(i) => {
+                let line = line_of(fmt_spans[i].end);
+                if let Some(target) = lines.get_mut(line) {
+                    if !target.trim().is_empty() {
+                        target.push(' ');
+                    }
+                    target.push_str(&comment.text);
+                }
+            }
+            None => {
+                let line = lines.len().saturating_sub(1);
+                if let Some(target) = lines.get_mut(line) {
+                    if !target.trim().is_empty() {
+                        target.push(' ');
+                    }
+                    target.push_str(&comment.text);
+                }
+            }
+        }
+    }
+
+    inserts.sort_by_key(|(line, _)| *line);
+    let mut out = String::new();
+    for (idx, line) in lines.iter().enumerate() {
+        for (_, texts) in inserts.iter().filter(|(l, _)| *l == idx) {
+            for text in texts {
+                out.push_str(text);
+                out.push('\n');
+            }
+        }
+        out.push_str(line);
+        if idx + 1 < lines.len() {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn leading_indent(lines: &[String], line: usize) -> String {
+    lines
+        .get(line)
+        .map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').collect())
+        .unwrap_or_default()
+}
+
+/// Collects statement spans in source order, descending into every statement list
+/// the formatter emits (bodies, branches, loops, test blocks and block expressions).
+fn flatten_stmt_spans(stmts: &[Stmt], out: &mut Vec<syle_diagnostics::Span>) {
+    for stmt in stmts {
+        out.push(stmt.span);
+        match &stmt.kind {
+            StmtKind::FnDecl(f) => flatten_stmt_spans(&f.body, out),
+            StmtKind::ImplBlock { methods, .. } => {
+                for m in methods {
+                    out.push(m.span);
+                    flatten_stmt_spans(&m.body, out);
+                }
+            }
+            StmtKind::TraitDecl { methods, .. } => {
+                for m in methods {
+                    if let Some(body) = &m.default_body {
+                        flatten_stmt_spans(body, out);
+                    }
+                }
+            }
+            StmtKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                flatten_expr_spans(cond, out);
+                flatten_stmt_spans(then_branch, out);
+                if let Some(e) = else_branch {
+                    flatten_stmt_spans(e, out);
+                }
+            }
+            StmtKind::While { cond, body } => {
+                flatten_expr_spans(cond, out);
+                flatten_stmt_spans(body, out);
+            }
+            StmtKind::Repeat { count, body } => {
+                flatten_expr_spans(count, out);
+                flatten_stmt_spans(body, out);
+            }
+            StmtKind::ForEach {
+                iterable, body, ..
+            }
+            | StmtKind::ForEachPattern {
+                iterable, body, ..
+            } => {
+                flatten_expr_spans(iterable, out);
+                flatten_stmt_spans(body, out);
+            }
+            StmtKind::ForRange {
+                start, end, body, ..
+            } => {
+                flatten_expr_spans(start, out);
+                flatten_expr_spans(end, out);
+                flatten_stmt_spans(body, out);
+            }
+            StmtKind::TestBlock { body, .. } => flatten_stmt_spans(body, out),
+            StmtKind::ConstDecl { value, .. } => flatten_expr_spans(value, out),
+            StmtKind::VarDecl { value, .. } => flatten_expr_spans(value, out),
+            StmtKind::LetPattern { value, .. } => flatten_expr_spans(value, out),
+            StmtKind::Assign { value, .. } => flatten_expr_spans(value, out),
+            StmtKind::Yield(e) | StmtKind::Return(Some(e)) => flatten_expr_spans(e, out),
+            StmtKind::Assert { cond, expected, .. } => {
+                flatten_expr_spans(cond, out);
+                if let Some(e) = expected {
+                    flatten_expr_spans(e, out);
+                }
+            }
+            StmtKind::Expr(e) => flatten_expr_spans(e, out),
+            StmtKind::GrammarRule { target_expr, .. } => flatten_expr_spans(target_expr, out),
+            _ => {}
+        }
+    }
+}
+
+fn flatten_expr_spans(expr: &Expr, out: &mut Vec<syle_diagnostics::Span>) {
+    match &expr.kind {
+        ExprKind::Binary { left, right, .. } => {
+            flatten_expr_spans(left, out);
+            flatten_expr_spans(right, out);
+        }
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Borrow { expr, .. }
+        | ExprKind::Move(expr)
+        | ExprKind::Clone(expr)
+        | ExprKind::Try(expr)
+        | ExprKind::Await(expr)
+        | ExprKind::Cast { expr, .. } => flatten_expr_spans(expr, out),
+        ExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            flatten_expr_spans(cond, out);
+            flatten_expr_spans(then_expr, out);
+            flatten_expr_spans(else_expr, out);
+        }
+        ExprKind::Call { callee, args } => {
+            flatten_expr_spans(callee, out);
+            for a in args {
+                flatten_expr_spans(a, out);
+            }
+        }
+        ExprKind::MethodCall {
+            receiver, args, ..
+        } => {
+            flatten_expr_spans(receiver, out);
+            for a in args {
+                flatten_expr_spans(a, out);
+            }
+        }
+        ExprKind::FieldAccess { object, .. } => flatten_expr_spans(object, out),
+        ExprKind::Index { object, index } => {
+            flatten_expr_spans(object, out);
+            flatten_expr_spans(index, out);
+        }
+        ExprKind::List(items) | ExprKind::Tuple(items) => {
+            for item in items {
+                flatten_expr_spans(item, out);
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                flatten_expr_spans(k, out);
+                flatten_expr_spans(v, out);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                flatten_expr_spans(v, out);
+            }
+        }
+        ExprKind::Range { start, end, .. } => {
+            flatten_expr_spans(start, out);
+            flatten_expr_spans(end, out);
+        }
+        ExprKind::Lambda { body, .. } => flatten_expr_spans(body, out),
+        ExprKind::Match { scrutinee, arms } => {
+            flatten_expr_spans(scrutinee, out);
+            for arm in arms {
+                flatten_expr_spans(&arm.body, out);
+            }
+        }
+        ExprKind::Block { stmts, tail } => {
+            flatten_stmt_spans(stmts, out);
+            if let Some(t) = tail {
+                flatten_expr_spans(t, out);
+            }
+        }
+        ExprKind::Spawn(stmts) => flatten_stmt_spans(stmts, out),
+        ExprKind::Literal(_) | ExprKind::Ident(_) | ExprKind::Path(_) => {}
+    }
+}
+
 /// Formats a parsed Syle program with a caller-specified indentation unit (e.g. `"    "` or `"\t"`).
 pub fn format_program_with_indent(program: &Program, indent_unit: &str) -> String {
     let mut out = String::new();

@@ -572,20 +572,71 @@ fn cmd_fmt(args: &[String]) -> i32 {
         eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
         return 1;
     }
-    if !strip_comments {
+    if strip_comments {
+        // The caller explicitly asked for the comments to be dropped; the
+        // formatter never discards them on its own.
+    } else if style != FormatStyle::Preserve && !unit.program.comments.is_empty() {
+        eprintln!(
+            "error: `--style` conversion does not preserve comments yet ({} comment(s) found).\n  Re-run with `--style preserve` to keep them, or `--strip-comments` to drop them deliberately.",
+            unit.program.comments.len()
+        );
+        return 1;
+    } else {
         let source = std::fs::read_to_string(&path_str).unwrap_or_default();
-        if source_contains_comments(&source) {
+        if source_contains_comments(&source) && unit.program.comments.is_empty() {
             eprintln!(
-                "error: `syle fmt` cannot yet preserve comments: the AST carries no comment trivia.\n  Re-run with `--strip-comments` to format and drop comments deliberately, or format by hand."
+                "error: comments were found in the source but not captured by the frontend; refusing to format so they cannot be lost."
             );
             return 1;
         }
     }
-    let formatted = format_program(&unit.program, style);
+
+    let mut format_program_ast = unit.program.clone();
+    if strip_comments {
+        format_program_ast.comments.clear();
+    }
+    let formatted = format_program(&format_program_ast, style);
+
+    // Validate the result before publishing it: it must re-parse cleanly and
+    // retain every comment that the source contained.
+    let fid = syle_diagnostics::FileId(0);
+    let (toks, lex_diags, out_comments) = syle_lexer::tokenize_with_comments(fid, &formatted);
+    let reparsed = syle_parser::parse_with_comments(&toks, out_comments.clone());
+    let invalid = lex_diags
+        .iter()
+        .chain(reparsed.diagnostics.iter())
+        .any(|d| d.severity == syle_diagnostics::Severity::Error);
+    if invalid {
+        eprintln!(
+            "error: formatted output failed to re-parse; the original file was left unchanged."
+        );
+        return 1;
+    }
+    if !strip_comments && out_comments.len() != unit.program.comments.len() {
+        eprintln!(
+            "error: formatted output retained {} of {} comments; the original file was left unchanged.",
+            out_comments.len(),
+            unit.program.comments.len()
+        );
+        return 1;
+    }
+
     if write_back {
-        if let Err(e) = std::fs::write(&path_str, formatted) {
-            eprintln!("Failed to write `{}`: {}", path_str, e);
+        let path = std::path::Path::new(&path_str);
+        let tmp = path.with_extension("syl.fmt.tmp");
+        if let Err(e) = std::fs::write(&tmp, &formatted) {
+            eprintln!("Failed to stage formatted output for `{}`: {}", path_str, e);
             return 1;
+        }
+        if std::fs::rename(&tmp, path).is_err() {
+            // Windows cannot rename over an existing file; publish with a copy
+            // of the already-validated content and clean up the staging file.
+            let published = std::fs::write(path, &formatted);
+            let _ = std::fs::remove_file(&tmp);
+            if let Err(e) = published {
+                eprintln!("Failed to write `{}`: {}", path_str, e);
+                return 1;
+            }
         }
         println!("Formatted `{}`", path_str);
     } else {
