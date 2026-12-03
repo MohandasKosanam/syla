@@ -115,4 +115,5 @@ None.
 | --- | --- |
 | `0a81041` | SYLA-002 close (base) |
 | `0dd6cd7` | Lossless comments + ownership soundness (162 tests) |
-| next | Function types, reference reads, map keys, 4 apps, 3-form pairs (177 tests) |
+| `74651ea` | Function types, reference reads, map keys, 4 apps, 3-form pairs (177 tests) |
+| `af650ba` | C99 application parity, D7-D10, conformance rows, final report (178 tests) |
