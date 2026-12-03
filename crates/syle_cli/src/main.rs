@@ -662,57 +662,263 @@ fn collect_syl_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn cmd_repl() -> i32 {
-    println!("Syle {} Interactive REPL — type `:quit` to exit, `:clear` to reset state.", VERSION);
     let stdin = io::stdin();
+    let stdout = io::stdout();
+    let stderr = io::stderr();
+    let mut reader = io::BufReader::new(stdin.lock());
+    let mut out = stdout.lock();
+    let mut err = stderr.lock();
+    run_repl_with_io(&mut reader, &mut out, &mut err)
+}
+
+fn repl_needs_more_input(buf: &str) -> bool {
+    let trimmed = buf.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let (toks, _) = syle_lexer::tokenize(syle_diagnostics::FileId(0), buf);
+    let mut braces = 0i32;
+    let mut parens = 0i32;
+    let mut brackets = 0i32;
+    let mut end_blocks = 0i32;
+    let mut ends_colon = false;
+
+    for (i, t) in toks.iter().enumerate() {
+        if matches!(t.kind, syle_lexer::TokenKind::Eof) {
+            continue;
+        }
+        ends_colon = matches!(t.kind, syle_lexer::TokenKind::Colon);
+        match &t.kind {
+            syle_lexer::TokenKind::LBrace => braces += 1,
+            syle_lexer::TokenKind::RBrace => braces -= 1,
+            syle_lexer::TokenKind::LParen => parens += 1,
+            syle_lexer::TokenKind::RParen => parens -= 1,
+            syle_lexer::TokenKind::LBracket => brackets += 1,
+            syle_lexer::TokenKind::RBracket => brackets -= 1,
+            syle_lexer::TokenKind::KwEnd => end_blocks -= 1,
+            syle_lexer::TokenKind::KwDefine => {
+                // Only `Define constant ...` doesn't need `End.` unless using `{`
+                let next_is_constant = toks
+                    .get(i + 1)
+                    .is_some_and(|nt| matches!(&nt.kind, syle_lexer::TokenKind::Ident(w) if w.eq_ignore_ascii_case("constant")));
+                let has_brace_before_newline = toks[i + 1..]
+                    .iter()
+                    .take_while(|nt| !matches!(nt.kind, syle_lexer::TokenKind::Newline | syle_lexer::TokenKind::Eof))
+                    .any(|nt| matches!(nt.kind, syle_lexer::TokenKind::LBrace));
+                if !next_is_constant && !has_brace_before_newline {
+                    end_blocks += 1;
+                }
+            }
+            syle_lexer::TokenKind::KwWhile
+            | syle_lexer::TokenKind::KwFor
+            | syle_lexer::TokenKind::KwRepeat
+            | syle_lexer::TokenKind::KwTest => {
+                let is_stmt_head = i == 0
+                    || matches!(
+                        toks.get(i - 1).map(|p| &p.kind),
+                        Some(syle_lexer::TokenKind::Newline | syle_lexer::TokenKind::Dot | syle_lexer::TokenKind::Semicolon | syle_lexer::TokenKind::Colon | syle_lexer::TokenKind::RBrace)
+                    );
+                let has_brace = toks[i + 1..]
+                    .iter()
+                    .take_while(|nt| !matches!(nt.kind, syle_lexer::TokenKind::Newline | syle_lexer::TokenKind::Eof))
+                    .any(|nt| matches!(nt.kind, syle_lexer::TokenKind::LBrace));
+                if is_stmt_head && !has_brace {
+                    end_blocks += 1;
+                }
+            }
+            syle_lexer::TokenKind::KwIf => {
+                let is_stmt_head = i == 0
+                    || matches!(
+                        toks.get(i - 1).map(|p| &p.kind),
+                        Some(syle_lexer::TokenKind::Newline | syle_lexer::TokenKind::Dot | syle_lexer::TokenKind::Semicolon | syle_lexer::TokenKind::Colon | syle_lexer::TokenKind::RBrace)
+                    );
+                let has_brace = toks[i + 1..]
+                    .iter()
+                    .take_while(|nt| !matches!(nt.kind, syle_lexer::TokenKind::Newline | syle_lexer::TokenKind::Eof))
+                    .any(|nt| matches!(nt.kind, syle_lexer::TokenKind::LBrace));
+                if is_stmt_head && !has_brace {
+                    end_blocks += 1;
+                }
+            }
+            syle_lexer::TokenKind::Ident(w) if w == "To" || w.eq_ignore_ascii_case("implement") => {
+                let is_stmt_head = i == 0
+                    || matches!(
+                        toks.get(i - 1).map(|p| &p.kind),
+                        Some(syle_lexer::TokenKind::Newline | syle_lexer::TokenKind::Dot | syle_lexer::TokenKind::Semicolon | syle_lexer::TokenKind::RBrace)
+                    );
+                let has_brace = toks[i + 1..]
+                    .iter()
+                    .take_while(|nt| !matches!(nt.kind, syle_lexer::TokenKind::Newline | syle_lexer::TokenKind::Eof))
+                    .any(|nt| matches!(nt.kind, syle_lexer::TokenKind::LBrace));
+                if is_stmt_head && !has_brace {
+                    end_blocks += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    braces > 0 || parens > 0 || brackets > 0 || end_blocks > 0 || ends_colon
+}
+
+fn repl_ensure_terminator(src: &str) -> String {
+    let trimmed = src.trim();
+    if trimmed.ends_with('.') || trimmed.ends_with(';') || trimmed.ends_with('}') {
+        trimmed.to_string()
+    } else {
+        format!("{}.", trimmed)
+    }
+}
+
+fn run_repl_with_io<R: BufRead, W: Write, E: Write>(
+    reader: &mut R,
+    out: &mut W,
+    err: &mut E,
+) -> i32 {
+    let _ = writeln!(
+        out,
+        "Syle {} Interactive REPL — type `:help` for commands, `:quit` to exit.",
+        VERSION
+    );
     let mut history = String::new();
     let mut last_yielded_count = 0usize;
+    let mut buffer = String::new();
 
     loop {
-        print!("syle> ");
-        let _ = io::stdout().flush();
+        let prompt = if buffer.is_empty() { "syle> " } else { "....> " };
+        let _ = write!(out, "{}", prompt);
+        let _ = out.flush();
         let mut line = String::new();
-        if stdin.lock().read_line(&mut line).unwrap_or(0) == 0 {
-            break;
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            if buffer.trim().is_empty() {
+                break;
+            }
+        } else {
+            let trimmed_line = line.trim();
+            if buffer.is_empty() && trimmed_line.is_empty() {
+                continue;
+            }
+            if buffer.is_empty() && trimmed_line.starts_with(':') {
+                if trimmed_line == ":quit" || trimmed_line == ":exit" {
+                    break;
+                }
+                if trimmed_line == ":help" {
+                    let _ = writeln!(
+                        out,
+                        "REPL commands:\n  :type <expr>   Inspect static inferred type of expression\n  :ir [stmt]     Print canonical Common IR for current session or statement\n  :caps          List declared capabilities in current REPL session\n  :clear         Reset session history\n  :help          Show this help message\n  :quit / :exit  Exit the REPL"
+                    );
+                    continue;
+                }
+                if trimmed_line == ":clear" {
+                    history.clear();
+                    last_yielded_count = 0;
+                    let _ = writeln!(out, "State cleared.");
+                    continue;
+                }
+                if trimmed_line == ":caps" {
+                    let candidate = if history.is_empty() {
+                        "Edition 2026.\n".to_string()
+                    } else {
+                        history.clone()
+                    };
+                    let unit = compile_source("<repl>", &candidate, OptLevel::None);
+                    let checked = syle_sema::analyze(&unit.program);
+                    let mut cap_names: Vec<&str> = checked
+                        .declared_capabilities
+                        .iter()
+                        .map(|c| c.canonical_name())
+                        .collect();
+                    cap_names.sort_unstable();
+                    let _ = writeln!(out, "Capabilities: {}", cap_names.join(", "));
+                    continue;
+                }
+                if let Some(expr_str) = trimmed_line.strip_prefix(":type ") {
+                    let expr_clean = expr_str.trim().trim_end_matches(&['.', ';'][..]);
+                    let candidate = format!("{}\nYield {}.\n", history, expr_clean);
+                    let unit = compile_source("<repl>", &candidate, OptLevel::None);
+                    if unit.diagnostics.has_errors() {
+                        let _ = write!(err, "{}", unit.diagnostics.render_all_human(&unit.source_map));
+                    } else {
+                        let checked = syle_sema::analyze(&unit.program);
+                        let inferred = unit.program.statements.last().and_then(|s| {
+                            if let syle_ast::StmtKind::Yield(e) = &s.kind {
+                                checked.expr_types.get(&(e.span.start, e.span.end))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(ty) = inferred {
+                            let _ = writeln!(out, "{}", ty);
+                        } else {
+                            let _ = writeln!(out, "Unit");
+                        }
+                    }
+                    continue;
+                }
+                if trimmed_line == ":ir" || trimmed_line.starts_with(":ir ") {
+                    let arg = trimmed_line.strip_prefix(":ir").unwrap_or("").trim();
+                    let candidate = if arg.is_empty() {
+                        if history.is_empty() {
+                            "Edition 2026.\n".to_string()
+                        } else {
+                            history.clone()
+                        }
+                    } else {
+                        format!("{}\n{}\n", history, repl_ensure_terminator(arg))
+                    };
+                    let unit = compile_source("<repl>", &candidate, OptLevel::Standard);
+                    if unit.diagnostics.has_errors() {
+                        let _ = write!(err, "{}", unit.diagnostics.render_all_human(&unit.source_map));
+                    } else if let Some(ir) = unit.ir {
+                        let _ = write!(out, "{}", ir.pretty_print());
+                    }
+                    continue;
+                }
+                let _ = writeln!(err, "Unknown REPL command `{}`. Type `:help`.", trimmed_line);
+                continue;
+            }
+            if trimmed_line == ":clear" {
+                buffer.clear();
+                history.clear();
+                last_yielded_count = 0;
+                let _ = writeln!(out, "Buffer and state cleared.");
+                continue;
+            }
+            buffer.push_str(&line);
+            if repl_needs_more_input(&buffer) {
+                continue;
+            }
         }
-        let trimmed = line.trim();
+
+        let trimmed = buffer.trim().to_string();
+        buffer.clear();
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed == ":quit" || trimmed == ":exit" {
-            break;
-        }
-        if trimmed == ":clear" {
-            history.clear();
-            last_yielded_count = 0;
-            println!("State cleared.");
-            continue;
-        }
-
-        let stmt_line = if trimmed.ends_with('.') || trimmed.ends_with(';') || trimmed.ends_with('}') {
-            trimmed.to_string()
-        } else {
-            format!("{}.", trimmed)
-        };
-
-        let candidate = format!("{}\n{}\n", history, stmt_line);
+        let stmt_chunk = repl_ensure_terminator(&trimmed);
+        let candidate = format!("{}\n{}\n", history, stmt_chunk);
         let unit = compile_source("<repl>", &candidate, OptLevel::Standard);
         if unit.diagnostics.has_errors() {
-            eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+            let _ = write!(err, "{}", unit.diagnostics.render_all_human(&unit.source_map));
             continue;
         }
         if let Some(ir) = unit.ir {
             match execute(&ir, RuntimePolicy::default(), false) {
                 Ok(res) => {
-                    for out in res.yielded.iter().skip(last_yielded_count) {
-                        println!("{}", out);
+                    for line_out in res.yielded.iter().skip(last_yielded_count) {
+                        let _ = writeln!(out, "{}", line_out);
                     }
                     last_yielded_count = res.yielded.len();
-                    // Keep valid non-Yield state declarations in history
-                    if !trimmed.starts_with("Yield ") && !trimmed.starts_with("yield ") && !trimmed.starts_with("Print ") {
+                    if !trimmed.starts_with("Yield ")
+                        && !trimmed.starts_with("yield ")
+                        && !trimmed.starts_with("Print ")
+                    {
                         history = candidate;
                     }
                 }
-                Err(e) => eprintln!("{}", e),
+                Err(e) => {
+                    let _ = writeln!(err, "{}", e);
+                }
             }
         }
     }
@@ -739,5 +945,41 @@ fn cmd_assist(args: &[String]) -> i32 {
             eprintln!("{}", e);
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod repl_tests {
+    use super::run_repl_with_io;
+    use std::io::Cursor;
+
+    #[test]
+    fn repl_supports_multiline_blocks_and_meta_commands() {
+        let input = "\
+fn add_two(a: Integer, b: Integer) -> Integer {
+    return a + b.
+}
+:type add_two(10, 20)
+Yield add_two(10, 20).
+:caps
+:ir add_two(1, 2)
+:clear
+:help
+:quit
+";
+        let mut reader = Cursor::new(input.as_bytes());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_repl_with_io(&mut reader, &mut out, &mut err);
+        assert_eq!(code, 0);
+        let stdout_s = String::from_utf8_lossy(&out);
+        let stderr_s = String::from_utf8_lossy(&err);
+        assert!(stderr_s.is_empty(), "Unexpected REPL stderr:\n{}", stderr_s);
+        assert!(stdout_s.contains("....> "), "Expected multiline prompt, got:\n{}", stdout_s);
+        assert!(stdout_s.contains("Integer"), "Expected :type output, got:\n{}", stdout_s);
+        assert!(stdout_s.contains("30"), "Expected Yield output 30, got:\n{}", stdout_s);
+        assert!(stdout_s.contains("Capabilities: Console"), "Expected :caps output");
+        assert!(stdout_s.contains("fn add_two"), "Expected :ir output, got:\n{}", stdout_s);
+        assert!(stdout_s.contains("State cleared."), "Expected :clear output");
     }
 }

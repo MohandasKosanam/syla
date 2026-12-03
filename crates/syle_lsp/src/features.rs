@@ -976,29 +976,19 @@ fn matches_top_level_ast(stmts: &[Stmt], name: &str) -> bool {
 
 fn _uses_expr_kind(_k: &ExprKind) {}
 
-/// Computes a `WorkspaceEdit` for `textDocument/rename`.
-pub fn compute_rename(
+fn collect_symbol_locations(
     analysis: &DocumentAnalysis,
     open_docs: &HashMap<String, OpenDocument>,
     pos: LspPosition,
-    new_name: &str,
-) -> Result<JsonValue, (i64, String)> {
-    if !is_valid_syle_ident(new_name) {
-        return Err((
-            -32602,
-            format!("Invalid Syle identifier `{}` for rename", new_name),
-        ));
-    }
-
+    include_declaration: bool,
+) -> Option<(String, Vec<(String, LspRange)>)> {
     let offset = analysis
         .line_index
         .position_to_offset(&analysis.text, pos);
-    let Some(tok) = find_token_at_offset(&analysis.primary_tokens, offset) else {
-        return Ok(JsonValue::Null);
-    };
-    let old_name = match &tok.kind {
+    let tok = find_token_at_offset(&analysis.primary_tokens, offset)?;
+    let sym_name = match &tok.kind {
         TokenKind::Ident(s) => s.clone(),
-        _ => return Ok(JsonValue::Null),
+        _ => return None,
     };
 
     let def_loc = compute_definition(analysis, pos);
@@ -1016,37 +1006,48 @@ pub fn compute_rename(
         })
         .unwrap_or(offset);
 
-    let local_scope_span = if def_in_primary && !is_top_level_decl(analysis, &old_name) {
+    let local_scope_span = if def_in_primary && !is_top_level_decl(analysis, &sym_name) {
         find_enclosing_fn_body_span(&analysis.primary_ast.statements, def_offset)
     } else {
         None
     };
 
-    let mut changes: HashMap<String, Vec<JsonValue>> = HashMap::new();
+    let mut hits: Vec<(String, LspRange)> = Vec::new();
+    let is_decl_loc = |uri: &str, r: &LspRange| -> bool {
+        if include_declaration {
+            return false;
+        }
+        def_loc
+            .as_ref()
+            .is_some_and(|dl| dl.uri == uri && dl.range == *r)
+    };
 
-    // Primary document edits
+    // Primary document matches
     for (idx, t) in analysis.primary_tokens.iter().enumerate() {
         if let TokenKind::Ident(ref s) = t.kind {
-            if s != &old_name || is_member_dot_token(&analysis.primary_tokens, idx) {
+            if s != &sym_name || is_member_dot_token(&analysis.primary_tokens, idx) {
                 continue;
             }
             if let Some((s_start, s_end)) = local_scope_span
-                && (t.span.start < s_start || t.span.end > s_end) {
-                    continue;
-                }
+                && (t.span.start < s_start || t.span.end > s_end)
+            {
+                continue;
+            }
             let r = analysis
                 .line_index
                 .span_to_range(&analysis.text, t.span.start, t.span.end);
-            changes.entry(analysis.uri.clone()).or_default().push(JsonValue::object([
-                ("range", r.to_json()),
-                ("newText", JsonValue::String(new_name.to_string())),
-            ]));
+            if !is_decl_loc(&analysis.uri, &r) {
+                hits.push((analysis.uri.clone(), r));
+            }
         }
     }
 
-    // Cross-file rename for non-local symbols across imported module units and open documents
+    // Cross-file matches across imported modules & open documents
     if local_scope_span.is_none() {
+        let mut scanned_uris = HashSet::new();
+        scanned_uris.insert(analysis.uri.clone());
         for mu in &analysis.module_units {
+            scanned_uris.insert(mu.uri.clone());
             if let Some(txt) = analysis.file_texts.get(&mu.fid) {
                 let li = analysis
                     .file_line_indices
@@ -1055,40 +1056,293 @@ pub fn compute_rename(
                     .unwrap_or_else(|| LineIndex::new(txt));
                 for (idx, t) in mu.tokens.iter().enumerate() {
                     if let TokenKind::Ident(ref s) = t.kind
-                        && s == &old_name && !is_member_dot_token(&mu.tokens, idx) {
-                            let r = li.span_to_range(txt, t.span.start, t.span.end);
-                            changes.entry(mu.uri.clone()).or_default().push(JsonValue::object([
-                                ("range", r.to_json()),
-                                ("newText", JsonValue::String(new_name.to_string())),
-                            ]));
+                        && s == &sym_name
+                        && !is_member_dot_token(&mu.tokens, idx)
+                    {
+                        let r = li.span_to_range(txt, t.span.start, t.span.end);
+                        if !is_decl_loc(&mu.uri, &r) {
+                            hits.push((mu.uri.clone(), r));
                         }
-                }
-            }
-        }
-        // Also scan any open documents referencing the exported definition URI
-        if let Some(ref loc) = def_loc {
-            for (doc_uri, doc) in open_docs {
-                if changes.contains_key(doc_uri) {
-                    continue;
-                }
-                let (toks, _) = tokenize(syle_diagnostics::FileId(0), &doc.text);
-                let parsed = parse(&toks);
-                let _ = parsed;
-                if doc_uri == &loc.uri {
-                    let li = LineIndex::new(&doc.text);
-                    for (idx, t) in toks.iter().enumerate() {
-                        if let TokenKind::Ident(ref s) = t.kind
-                            && s == &old_name && !is_member_dot_token(&toks, idx) {
-                                let r = li.span_to_range(&doc.text, t.span.start, t.span.end);
-                                changes.entry(doc_uri.clone()).or_default().push(JsonValue::object([
-                                    ("range", r.to_json()),
-                                    ("newText", JsonValue::String(new_name.to_string())),
-                                ]));
-                            }
                     }
                 }
             }
         }
+        if let Some(ref loc) = def_loc {
+            for (doc_uri, doc) in open_docs {
+                if scanned_uris.contains(doc_uri) {
+                    continue;
+                }
+                let (toks, _) = tokenize(syle_diagnostics::FileId(0), &doc.text);
+                if doc_uri == &loc.uri {
+                    let li = LineIndex::new(&doc.text);
+                    for (idx, t) in toks.iter().enumerate() {
+                        if let TokenKind::Ident(ref s) = t.kind
+                            && s == &sym_name
+                            && !is_member_dot_token(&toks, idx)
+                        {
+                            let r = li.span_to_range(&doc.text, t.span.start, t.span.end);
+                            if !is_decl_loc(doc_uri, &r) {
+                                hits.push((doc_uri.clone(), r));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = parse;
+    Some((sym_name, hits))
+}
+
+fn find_ident_selection_range(
+    analysis: &DocumentAnalysis,
+    outer_span: syle_diagnostics::Span,
+    name: &str,
+) -> LspRange {
+    let outer_range = analysis
+        .line_index
+        .span_to_range(&analysis.text, outer_span.start, outer_span.end);
+    for tok in &analysis.primary_tokens {
+        if tok.span.start >= outer_span.start
+            && tok.span.end <= outer_span.end
+            && matches!(&tok.kind, TokenKind::Ident(id) if id == name)
+        {
+            return analysis
+                .line_index
+                .span_to_range(&analysis.text, tok.span.start, tok.span.end);
+        }
+    }
+    outer_range
+}
+
+fn doc_symbol_json(
+    name: String,
+    detail: Option<String>,
+    kind: i64,
+    range: LspRange,
+    selection_range: LspRange,
+    children: Vec<JsonValue>,
+) -> JsonValue {
+    let mut fields = vec![
+        ("name", JsonValue::String(name)),
+        ("kind", JsonValue::Int(kind)),
+        ("range", range.to_json()),
+        ("selectionRange", selection_range.to_json()),
+    ];
+    if let Some(d) = detail {
+        fields.push(("detail", JsonValue::String(d)));
+    }
+    if !children.is_empty() {
+        fields.push(("children", JsonValue::Array(children)));
+    }
+    JsonValue::object(fields)
+}
+
+/// Computes `textDocument/documentSymbol` hierarchy from the document AST & analysis.
+pub fn compute_document_symbols(analysis: &DocumentAnalysis) -> JsonValue {
+    let mut symbols = Vec::new();
+    for stmt in &analysis.primary_ast.statements {
+        let range = analysis
+            .line_index
+            .span_to_range(&analysis.text, stmt.span.start, stmt.span.end);
+        let vis_tag = match stmt.visibility {
+            syle_ast::Visibility::Public => "public ",
+            syle_ast::Visibility::Private => "private ",
+            syle_ast::Visibility::Default => "",
+        };
+        match &stmt.kind {
+            StmtKind::FnDecl(f) => {
+                let sel = find_ident_selection_range(analysis, f.span, &f.name);
+                symbols.push(doc_symbol_json(
+                    f.name.clone(),
+                    Some(format!("{}fn({})", vis_tag, f.params.len())),
+                    12,
+                    range,
+                    sel,
+                    Vec::new(),
+                ));
+            }
+            StmtKind::ExternFn { name, abi, .. } => {
+                let sel = find_ident_selection_range(analysis, stmt.span, name);
+                symbols.push(doc_symbol_json(
+                    name.clone(),
+                    Some(format!("extern \"{}\"", abi)),
+                    12,
+                    range,
+                    sel,
+                    Vec::new(),
+                ));
+            }
+            StmtKind::RecordDecl { name, fields, .. } => {
+                let sel = find_ident_selection_range(analysis, stmt.span, name);
+                let children = fields
+                    .iter()
+                    .map(|f| {
+                        let fr = analysis
+                            .line_index
+                            .span_to_range(&analysis.text, f.span.start, f.span.end);
+                        let fsel = find_ident_selection_range(analysis, f.span, &f.name);
+                        doc_symbol_json(f.name.clone(), None, 8, fr, fsel, Vec::new())
+                    })
+                    .collect();
+                symbols.push(doc_symbol_json(
+                    name.clone(),
+                    Some(format!("{}record", vis_tag)),
+                    23,
+                    range,
+                    sel,
+                    children,
+                ));
+            }
+            StmtKind::ChoiceDecl { name, variants, .. } => {
+                let sel = find_ident_selection_range(analysis, stmt.span, name);
+                let children = variants
+                    .iter()
+                    .map(|v| {
+                        let vr = analysis
+                            .line_index
+                            .span_to_range(&analysis.text, v.span.start, v.span.end);
+                        let vsel = find_ident_selection_range(analysis, v.span, &v.name);
+                        doc_symbol_json(v.name.clone(), None, 22, vr, vsel, Vec::new())
+                    })
+                    .collect();
+                symbols.push(doc_symbol_json(
+                    name.clone(),
+                    Some(format!("{}choice", vis_tag)),
+                    10,
+                    range,
+                    sel,
+                    children,
+                ));
+            }
+            StmtKind::TraitDecl { name, methods, .. } => {
+                let sel = find_ident_selection_range(analysis, stmt.span, name);
+                let children = methods
+                    .iter()
+                    .map(|m| {
+                        let mr = analysis
+                            .line_index
+                            .span_to_range(&analysis.text, m.span.start, m.span.end);
+                        let msel = find_ident_selection_range(analysis, m.span, &m.name);
+                        doc_symbol_json(m.name.clone(), None, 6, mr, msel, Vec::new())
+                    })
+                    .collect();
+                symbols.push(doc_symbol_json(
+                    name.clone(),
+                    Some(format!("{}trait", vis_tag)),
+                    11,
+                    range,
+                    sel,
+                    children,
+                ));
+            }
+            StmtKind::ImplBlock {
+                trait_name,
+                target,
+                methods,
+            } => {
+                let label = match trait_name {
+                    Some(tr) => format!("impl {} for {}", tr, target),
+                    None => format!("impl {}", target),
+                };
+                let sel = find_ident_selection_range(analysis, stmt.span, target);
+                let children = methods
+                    .iter()
+                    .map(|m| {
+                        let mr = analysis
+                            .line_index
+                            .span_to_range(&analysis.text, m.span.start, m.span.end);
+                        let msel = find_ident_selection_range(analysis, m.span, &m.name);
+                        doc_symbol_json(m.name.clone(), None, 6, mr, msel, Vec::new())
+                    })
+                    .collect();
+                symbols.push(doc_symbol_json(label, None, 5, range, sel, children));
+            }
+            StmtKind::ConstDecl { name, .. } => {
+                let sel = find_ident_selection_range(analysis, stmt.span, name);
+                symbols.push(doc_symbol_json(
+                    name.clone(),
+                    Some(format!("{}constant", vis_tag)),
+                    14,
+                    range,
+                    sel,
+                    Vec::new(),
+                ));
+            }
+            StmtKind::VarDecl { name, .. } => {
+                let sel = find_ident_selection_range(analysis, stmt.span, name);
+                symbols.push(doc_symbol_json(
+                    name.clone(),
+                    if vis_tag.is_empty() { None } else { Some(vis_tag.trim().to_string()) },
+                    13,
+                    range,
+                    sel,
+                    Vec::new(),
+                ));
+            }
+            StmtKind::TestBlock { name, .. } => {
+                symbols.push(doc_symbol_json(
+                    format!("Test \"{}\"", name),
+                    None,
+                    12,
+                    range,
+                    range,
+                    Vec::new(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    JsonValue::Array(symbols)
+}
+
+/// Computes `textDocument/references` Location array for the symbol at `pos`.
+pub fn compute_references(
+    analysis: &DocumentAnalysis,
+    open_docs: &HashMap<String, OpenDocument>,
+    pos: LspPosition,
+    include_declaration: bool,
+) -> JsonValue {
+    let Some((_, hits)) = collect_symbol_locations(analysis, open_docs, pos, include_declaration)
+    else {
+        return JsonValue::Array(Vec::new());
+    };
+    let locs = hits
+        .into_iter()
+        .map(|(uri, range)| {
+            JsonValue::object([
+                ("uri", JsonValue::String(uri)),
+                ("range", range.to_json()),
+            ])
+        })
+        .collect();
+    JsonValue::Array(locs)
+}
+
+/// Computes a `WorkspaceEdit` for `textDocument/rename`.
+pub fn compute_rename(
+    analysis: &DocumentAnalysis,
+    open_docs: &HashMap<String, OpenDocument>,
+    pos: LspPosition,
+    new_name: &str,
+) -> Result<JsonValue, (i64, String)> {
+    if !is_valid_syle_ident(new_name) {
+        return Err((
+            -32602,
+            format!("Invalid Syle identifier `{}` for rename", new_name),
+        ));
+    }
+
+    let Some((_, hits)) = collect_symbol_locations(analysis, open_docs, pos, true) else {
+        return Ok(JsonValue::Null);
+    };
+    let mut changes: HashMap<String, Vec<JsonValue>> = HashMap::new();
+    for (uri, range) in hits {
+        changes.entry(uri).or_default().push(JsonValue::object([
+            ("range", range.to_json()),
+            ("newText", JsonValue::String(new_name.to_string())),
+        ]));
     }
 
     let _ = path_to_uri;

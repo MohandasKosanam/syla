@@ -20,7 +20,10 @@ use syle_parser::parse;
 use crate::analysis::{
     DocumentAnalysis, OpenDocument, analyze_document, compute_definition, compute_hover,
 };
-use crate::features::{compute_code_actions, compute_completion, compute_rename};
+use crate::features::{
+    compute_code_actions, compute_completion, compute_document_symbols, compute_references,
+    compute_rename,
+};
 use crate::formatter::format_program_with_indent;
 use crate::json::{JsonValue, parse_json};
 use crate::position::{LspPosition, LspRange, apply_content_changes, uri_to_path};
@@ -126,6 +129,8 @@ pub fn handle_message(state: &mut LspServerState, json_msg: &str) -> Vec<String>
                         ),
                         ("codeActionProvider", JsonValue::Bool(true)),
                         ("renameProvider", JsonValue::Bool(true)),
+                        ("documentSymbolProvider", JsonValue::Bool(true)),
+                        ("referencesProvider", JsonValue::Bool(true)),
                     ]),
                 ),
                 (
@@ -261,6 +266,18 @@ pub fn handle_message(state: &mut LspServerState, json_msg: &str) -> Vec<String>
                 Ok(result) => vec![json_rpc_result(req_id, result)],
                 Err((code, msg)) => vec![json_rpc_error(req_id, code, &msg)],
             }
+        }
+
+        "textDocument/documentSymbol" => {
+            let req_id = id.unwrap_or(JsonValue::Null);
+            let result = handle_document_symbol(state, &params);
+            vec![json_rpc_result(req_id, result)]
+        }
+
+        "textDocument/references" => {
+            let req_id = id.unwrap_or(JsonValue::Null);
+            let result = handle_references(state, &params);
+            vec![json_rpc_result(req_id, result)]
         }
 
         other => {
@@ -542,6 +559,43 @@ fn handle_rename(
         return Ok(JsonValue::Null);
     };
     compute_rename(analysis, &open_docs_snapshot, pos, new_name)
+}
+
+fn handle_document_symbol(state: &mut LspServerState, params: &JsonValue) -> JsonValue {
+    let Some(uri) = params
+        .get("textDocument")
+        .and_then(|td| td.get("uri"))
+        .and_then(JsonValue::as_str)
+    else {
+        return JsonValue::Array(Vec::new());
+    };
+    let Some(analysis) = ensure_analysis(state, uri) else {
+        return JsonValue::Array(Vec::new());
+    };
+    compute_document_symbols(analysis)
+}
+
+fn handle_references(state: &mut LspServerState, params: &JsonValue) -> JsonValue {
+    let Some(uri) = params
+        .get("textDocument")
+        .and_then(|td| td.get("uri"))
+        .and_then(JsonValue::as_str)
+    else {
+        return JsonValue::Array(Vec::new());
+    };
+    let Some(pos) = params.get("position").and_then(LspPosition::from_json) else {
+        return JsonValue::Array(Vec::new());
+    };
+    let include_decl = params
+        .get("context")
+        .and_then(|c| c.get("includeDeclaration"))
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(true);
+    let open_docs_snapshot = state.documents.clone();
+    let Some(analysis) = ensure_analysis(state, uri) else {
+        return JsonValue::Array(Vec::new());
+    };
+    compute_references(analysis, &open_docs_snapshot, pos, include_decl)
 }
 
 fn ensure_analysis<'a>(
@@ -1563,5 +1617,102 @@ Yield read_cfg(\"cfg.toml\").
             .as_array()
             .unwrap();
         assert_eq!(edits.len(), 2, "Expected 2 rename edits for `counter`");
+    }
+
+    #[test]
+    fn document_symbols_and_references_work_with_and_without_decl() {
+        let mut state = LspServerState::new();
+        let init_resp = handle_message(
+            &mut state,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        );
+        let init_json = parse_json(&init_resp[0]).unwrap();
+        let caps = init_json.get("result").unwrap().get("capabilities").unwrap();
+        assert_eq!(
+            caps.get("documentSymbolProvider").unwrap().as_bool(),
+            Some(true)
+        );
+        assert_eq!(caps.get("referencesProvider").unwrap().as_bool(), Some(true));
+
+        let uri = "file:///sym_ref_test.syl";
+        let src = "\
+Edition 2026.
+public record Point { x: Integer, y: Integer }
+impl Point {
+    public fn sum(self) -> Integer { return self.x + self.y. }
+}
+public fn helper(n: Integer) -> Integer { return n * 2. }
+Let a be helper(3) + helper(4).
+Yield a.
+";
+        let open_msg = JsonValue::object([
+            ("jsonrpc", JsonValue::String("2.0".into())),
+            ("method", JsonValue::String("textDocument/didOpen".into())),
+            (
+                "params",
+                JsonValue::object([(
+                    "textDocument",
+                    JsonValue::object([
+                        ("uri", JsonValue::String(uri.into())),
+                        ("languageId", JsonValue::String("syle".into())),
+                        ("version", JsonValue::Int(1)),
+                        ("text", JsonValue::String(src.into())),
+                    ]),
+                )]),
+            ),
+        ])
+        .to_json_string();
+        let _ = handle_message(&mut state, &open_msg);
+
+        let sym_req = JsonValue::object([
+            ("jsonrpc", JsonValue::String("2.0".into())),
+            ("id", JsonValue::Int(2)),
+            ("method", JsonValue::String("textDocument/documentSymbol".into())),
+            (
+                "params",
+                JsonValue::object([(
+                    "textDocument",
+                    JsonValue::object([("uri", JsonValue::String(uri.into()))]),
+                )]),
+            ),
+        ])
+        .to_json_string();
+        let sym_resp = parse_json(&handle_message(&mut state, &sym_req)[0]).unwrap();
+        let syms = sym_resp.get("result").unwrap().as_array().unwrap();
+        assert!(
+            syms.iter()
+                .any(|s| s.get("name").and_then(JsonValue::as_str) == Some("Point")
+                    && s.get("children").and_then(JsonValue::as_array).is_some_and(|c| c.len() == 2)),
+            "Expected Point record symbol with 2 field children, got {:?}",
+            syms
+        );
+        assert!(
+            syms.iter()
+                .any(|s| s.get("name").and_then(JsonValue::as_str) == Some("helper"))
+        );
+
+        let query_refs = |st: &mut LspServerState, id: i64, inc: bool| -> Vec<JsonValue> {
+            let req = JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("id", JsonValue::Int(id)),
+                ("method", JsonValue::String("textDocument/references".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        ("textDocument", JsonValue::object([("uri", JsonValue::String(uri.into()))])),
+                        ("position", JsonValue::object([("line", JsonValue::Int(5)), ("character", JsonValue::Int(12))])),
+                        ("context", JsonValue::object([("includeDeclaration", JsonValue::Bool(inc))])),
+                    ]),
+                ),
+            ])
+            .to_json_string();
+            let resp = parse_json(&handle_message(st, &req)[0]).unwrap();
+            resp.get("result").unwrap().as_array().unwrap().to_vec()
+        };
+
+        let with_decl = query_refs(&mut state, 3, true);
+        let without_decl = query_refs(&mut state, 4, false);
+        assert_eq!(with_decl.len(), 3, "Expected 3 locations (decl + 2 calls)");
+        assert_eq!(without_decl.len(), 2, "Expected 2 call-site references without decl");
     }
 }
