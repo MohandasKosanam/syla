@@ -488,9 +488,43 @@ fn cmd_emit(args: &[String]) -> i32 {
     0
 }
 
+/// Returns true when the source contains a `//` line comment outside string and
+/// character literals. The Syle AST carries no comment trivia, so the formatter
+/// cannot re-emit comments; callers use this to refuse silent data loss.
+fn source_contains_comments(src: &str) -> bool {
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    let mut in_string = false;
+    let mut in_char = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_string || in_char {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if (in_string && c == b'"') || (in_char && c == b'\'') {
+                in_string = false;
+                in_char = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' => in_string = true,
+            b'\'' => in_char = true,
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 fn cmd_fmt(args: &[String]) -> i32 {
     let mut file: Option<String> = None;
     let mut write_back = false;
+    let mut strip_comments = false;
     let mut style = FormatStyle::Preserve;
 
     let mut i = 0;
@@ -498,6 +532,10 @@ fn cmd_fmt(args: &[String]) -> i32 {
         match args[i].as_str() {
             "--write" | "-w" => {
                 write_back = true;
+                i += 1;
+            }
+            "--strip-comments" => {
+                strip_comments = true;
                 i += 1;
             }
             "--style" => {
@@ -520,7 +558,7 @@ fn cmd_fmt(args: &[String]) -> i32 {
     }
 
     let Some(path_str) = file else {
-        eprintln!("Usage: syle fmt <file.syl> [--write] [--style preserve|english|conventional]");
+        eprintln!("Usage: syle fmt <file.syl> [--write] [--strip-comments] [--style preserve|english|conventional]");
         return 1;
     };
     let unit = match compile_file(Path::new(&path_str), OptLevel::None) {
@@ -533,6 +571,15 @@ fn cmd_fmt(args: &[String]) -> i32 {
     if unit.diagnostics.has_errors() {
         eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
         return 1;
+    }
+    if !strip_comments {
+        let source = std::fs::read_to_string(&path_str).unwrap_or_default();
+        if source_contains_comments(&source) {
+            eprintln!(
+                "error: `syle fmt` cannot yet preserve comments: the AST carries no comment trivia.\n  Re-run with `--strip-comments` to format and drop comments deliberately, or format by hand."
+            );
+            return 1;
+        }
     }
     let formatted = format_program(&unit.program, style);
     if write_back {

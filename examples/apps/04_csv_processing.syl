@@ -1,0 +1,65 @@
+Edition 2026.
+
+// Application 4: structured text (CSV) processing.
+//
+// Parses an embedded CSV document, skips the header, validates each numeric
+// field, and reports totals plus the largest single line.
+//
+// Independent expectations:
+//   units    3 + 5 + 2 + 4 = 14
+//   revenue  3*250 + 5*120 + 2*400 + 4*250 = 750 + 600 + 800 + 1000 = 3150
+//   north    3 + 4 = 7 units
+//   top line north x4 = 1000
+
+Use module std::text.
+
+let document = "region,units,price
+north,3,250
+east,5,120
+south,2,400
+north,4,250".
+
+let rows = document.trim().lines().
+let header = rows[0].split(",").
+Yield "columns " + to_string(len(header)).
+
+let mutable units = 0.
+let mutable revenue = 0.
+let mutable north_units = 0.
+let mutable rejected = 0.
+let mutable top_region = "".
+let mutable top_units = 0.
+let mutable top_line_revenue = -1.
+
+for each row in rows.slice(1, len(rows)) {
+    let fields = row.split(",").
+    if len(fields) != 3 {
+        rejected = rejected + 1.
+    } else {
+        let parsed_units = text::parse_int(fields[1]).
+        let parsed_price = text::parse_int(fields[2]).
+        if parsed_units.is_err() || parsed_price.is_err() {
+            rejected = rejected + 1.
+        } else {
+            let line_units = parsed_units.unwrap_or(0).
+            let line_price = parsed_price.unwrap_or(0).
+            units = units + line_units.
+            revenue = revenue + line_units * line_price.
+            if fields[0] == "north" {
+                north_units = north_units + line_units.
+            }
+            if line_units * line_price > top_line_revenue {
+                top_line_revenue = line_units * line_price.
+                top_region = fields[0].
+                top_units = line_units.
+            }
+        }
+    }
+}
+
+Yield "data_rows " + to_string(len(rows) - 1).
+Yield "rejected " + to_string(rejected).
+Yield "units " + to_string(units).
+Yield "revenue " + to_string(revenue).
+Yield "north_units " + to_string(north_units).
+Yield "top_line " + top_region + " x" + to_string(top_units) + " " + to_string(top_line_revenue).

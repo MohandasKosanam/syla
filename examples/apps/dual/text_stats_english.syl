@@ -1,0 +1,40 @@
+Edition 2026.
+
+// Dual-form pair 3 (Controlled English): word statistics over a paragraph.
+// Equivalent program: `text_stats_concise.syl` (same output and same IR).
+//
+// Independent expectations for the sample paragraph:
+//   words   8  (Syle, is, a, deterministic, language, with, precise, semantics)
+//   longest "deterministic" (13 characters)
+//   vowels  1+1+1+5+4+1+3+3 = 19
+//   lines   2
+//
+// `text::chars` is called once per word: String methods that take `self` by
+// value consume the receiver, so repeated scans require a single pass.
+
+Use module std::text.
+
+Let paragraph be "Syle is a deterministic language
+with precise semantics".
+Let lines be text::lines(paragraph).
+Let mutable words be 0.
+Let mutable longest be "".
+Let mutable vowels be 0.
+For each line in lines do:
+    For each word in line.split(" ") do:
+        Set words to words + 1.
+        If len(word) > len(longest) then:
+            Set longest to Clone word.
+        End.
+        Let characters be text::chars(word).
+        For each character in characters do:
+            If character == 'a' or character == 'e' or character == 'i' or character == 'o' or character == 'u' then:
+                Set vowels to vowels + 1.
+            End.
+        End.
+    End.
+End.
+Yield "words " + to_string(words).
+Yield "longest " + longest.
+Yield "vowels " + to_string(vowels).
+Yield "lines " + to_string(len(lines)).

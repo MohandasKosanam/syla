@@ -1,0 +1,78 @@
+Edition 2026.
+
+// Application 7: generic collection-processing library.
+//
+// `Measured` is implemented by two unrelated value types; the collection
+// summariser is generic over `T` and relies only on the trait bound. One pass
+// produces every statistic so each list is consumed exactly once.
+//
+// Independent expectations:
+//   parcels   120 + 45 = 165 total, largest 120, >=100: 1
+//   shipments 3*200 + 1*50 = 650 total, largest 600, >=100: 1
+//   combined  165 + 650 = 815
+
+trait Measured {
+    fn measure(self) -> Integer.
+    fn unit(self) -> String.
+    fn describe(self) -> String {
+        return to_string(self.measure()) + " " + self.unit().
+    }
+}
+
+Define record Parcel with
+    grams: Integer
+End.
+
+Define record Shipment with
+    crates: Integer,
+    grams_per_crate: Integer
+End.
+
+Define record Summary with
+    total: Integer,
+    largest: Integer,
+    heavy: Integer
+End.
+
+impl Measured for Parcel {
+    fn measure(self) -> Integer { return self.grams. }
+    fn unit(self) -> String { return "g". }
+}
+
+impl Measured for Shipment {
+    fn measure(self) -> Integer { return self.crates * self.grams_per_crate. }
+    fn unit(self) -> String { return "g". }
+}
+
+fn summarize<T: Measured>(items: List<T>, threshold: Integer) -> Summary {
+    let mutable total = 0.
+    let mutable best = 0.
+    let mutable seen = false.
+    let mutable heavy = 0.
+    for each item in items {
+        let measured = item.measure().
+        total = total + measured.
+        if not seen || measured > best {
+            best = measured.
+            seen = true.
+        }
+        if measured >= threshold {
+            heavy = heavy + 1.
+        }
+    }
+    return Summary { total: total, largest: best, heavy: heavy }.
+}
+
+let parcels = [Parcel { grams: 120 }, Parcel { grams: 45 }].
+let shipments = [Shipment { crates: 3, grams_per_crate: 200 }, Shipment { crates: 1, grams_per_crate: 50 }].
+
+Yield parcels[0].describe().
+let parcel_summary = summarize(parcels, 100).
+let shipment_summary = summarize(shipments, 100).
+Yield "parcels_total " + to_string(parcel_summary.total).
+Yield "parcels_largest " + to_string(parcel_summary.largest).
+Yield "parcels_heavy " + to_string(parcel_summary.heavy).
+Yield "shipments_total " + to_string(shipment_summary.total).
+Yield "shipments_largest " + to_string(shipment_summary.largest).
+Yield "shipments_heavy " + to_string(shipment_summary.heavy).
+Yield "combined " + to_string(parcel_summary.total + shipment_summary.total).

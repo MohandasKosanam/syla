@@ -1,0 +1,67 @@
+Edition 2026.
+
+// Application 1: interactive calculator.
+//
+// Reads `<op> <a> <b>` lines from standard input until EOF or `quit`:
+//   add 3 4
+//   div 7 0
+//   mul 6 7
+// Unknown operators, malformed lines, invalid integers and division by zero
+// are reported as explicit errors instead of terminating the session.
+
+Require capability Console.
+Use module std::sys.
+Use module std::text.
+
+fn safe_op(op: String, a: Integer, b: Integer) -> Result<Integer, String> {
+    if op == "add" {
+        return Ok(a + b).
+    }
+    if op == "sub" {
+        return Ok(a - b).
+    }
+    if op == "mul" {
+        return Ok(a * b).
+    }
+    if op == "div" {
+        if b == 0 {
+            return Err("division by zero").
+        }
+        return Ok(a / b).
+    }
+    return Err("unknown operator: " + op).
+}
+
+fn handle_line(raw: String) -> String {
+    let parts = raw.trim().split(" ").
+    if len(parts) != 3 {
+        return "error: expected <op> <a> <b>".
+    }
+    let lhs = text::parse_int(parts[1]).
+    let rhs = text::parse_int(parts[2]).
+    if lhs.is_err() {
+        return "error: invalid integer: " + parts[1].
+    }
+    if rhs.is_err() {
+        return "error: invalid integer: " + parts[2].
+    }
+    return match safe_op(parts[0], lhs.unwrap_or(0), rhs.unwrap_or(0)) {
+        Ok(v) => "= " + to_string(v),
+        Err(msg) => "error: " + msg,
+    }.
+}
+
+let mutable running = true.
+while running {
+    match sys::read_line_opt("calc> ") {
+        Some(line) => {
+            if line.trim() == "quit" {
+                running = false.
+            } else {
+                Yield handle_line(line).
+            }
+        }
+        None => { running = false. }
+    }
+}
+Yield "bye".

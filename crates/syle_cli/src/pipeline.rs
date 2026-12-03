@@ -730,11 +730,30 @@ fn is_builtin_std_module(name: &str) -> bool {
 
 /// Formats a parsed Syle program cleanly in the requested syntax style.
 pub fn format_program(program: &Program, style: FormatStyle) -> String {
+    // Canonical formatting is delegated to the precedence-aware formatter shared
+    // with the language server. The conversion styles below are a separate,
+    // deliberately simpler rewrite of the same AST.
+    if style == FormatStyle::Preserve {
+        return syle_lsp::formatter::format_program(program);
+    }
     let mut out = String::new();
     for stmt in &program.statements {
         format_stmt(stmt, 0, style, &mut out);
     }
     out
+}
+
+fn format_param(param: &Param) -> String {
+    let ownership = match param.ownership {
+        OwnershipMode::Default => "",
+        OwnershipMode::Owned => "own ",
+        OwnershipMode::Borrow => "borrow ",
+        OwnershipMode::BorrowMut => "mutably borrow ",
+    };
+    match &param.ty {
+        Some(t) => format!("{}{}: {}", ownership, param.name, format_type(t)),
+        None => format!("{}{}", ownership, param.name),
+    }
 }
 
 fn format_stmt(stmt: &Stmt, indent: usize, style: FormatStyle, out: &mut String) {
@@ -895,14 +914,7 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, style: FormatStyle, out: &
             out.push_str(&format!("{}End.\n", pad));
         }
         StmtKind::FnDecl(f) => {
-            let params: Vec<String> = f
-                .params
-                .iter()
-                .map(|p| match &p.ty {
-                    Some(t) => format!("{}: {}", p.name, format_type(t)),
-                    None => p.name.clone(),
-                })
-                .collect();
+            let params: Vec<String> = f.params.iter().map(format_param).collect();
             let ret = f
                 .return_type
                 .as_ref()
@@ -1064,7 +1076,83 @@ fn format_expr(expr: &Expr, style: FormatStyle) -> String {
         ExprKind::Clone(e) => format!("Clone {}", format_expr(e, style)),
         ExprKind::Move(e) => format!("Move {}", format_expr(e, style)),
         ExprKind::Cast { expr: e, target_type } => format!("{} as {}", format_expr(e, style), format_type(target_type)),
-        _ => "<expr>".into(),
+        ExprKind::Map(pairs) => {
+            let items: Vec<String> = pairs
+                .iter()
+                .map(|(k, v)| format!("{}: {}", format_expr(k, style), format_expr(v, style)))
+                .collect();
+            format!("{{{}}}", items.join(", "))
+        }
+        ExprKind::RecordLit { name, fields } => {
+            let items: Vec<String> = fields
+                .iter()
+                .map(|(n, v)| format!("{}: {}", n, format_expr(v, style)))
+                .collect();
+            format!("{} {{ {} }}", name, items.join(", "))
+        }
+        ExprKind::Range {
+            start,
+            end,
+            inclusive,
+        } => {
+            let sep = if *inclusive { "..=" } else { ".." };
+            format!("{}{}{}", format_expr(start, style), sep, format_expr(end, style))
+        }
+        ExprKind::Lambda {
+            params,
+            return_type,
+            body,
+        } => {
+            let ps: Vec<String> = params.iter().map(format_param).collect();
+            let ret = match return_type {
+                Some(t) => format!(" -> {}", format_type(t)),
+                None => String::new(),
+            };
+            format!("|{}|{} {}", ps.join(", "), ret, format_expr(body, style))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            let rendered: Vec<String> = arms
+                .iter()
+                .map(|arm| {
+                    let guard = match &arm.guard {
+                        Some(g) => format!(" if {}", format_expr(g, style)),
+                        None => String::new(),
+                    };
+                    format!(
+                        "{}{} => {}",
+                        format_pat(&arm.pattern),
+                        guard,
+                        format_expr(&arm.body, style)
+                    )
+                })
+                .collect();
+            format!(
+                "match {} {{ {} }}",
+                format_expr(scrutinee, style),
+                rendered.join(", ")
+            )
+        }
+        ExprKind::Block { stmts, tail } => {
+            let mut out = String::from("{ ");
+            for stmt in stmts {
+                format_stmt(stmt, 1, style, &mut out);
+            }
+            if let Some(tail) = tail {
+                out.push_str(&format!("{}{}.", "    ", format_expr(tail, style)));
+            }
+            out.push_str(" }");
+            out
+        }
+        ExprKind::Try(e) => format!("{}?", format_expr(e, style)),
+        ExprKind::Spawn(stmts) => {
+            let mut out = String::from("spawn { ");
+            for stmt in stmts {
+                format_stmt(stmt, 1, style, &mut out);
+            }
+            out.push_str(" }");
+            out
+        }
+        ExprKind::Await(e) => format!("await {}", format_expr(e, style)),
     }
 }
 

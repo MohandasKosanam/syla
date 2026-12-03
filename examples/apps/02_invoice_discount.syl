@@ -1,0 +1,74 @@
+Edition 2026.
+
+// Application 2: invoice and discount processing.
+//
+// All money is held in integer cents so no floating-point rounding can leak
+// into a bill. Discount tiers:
+//   subtotal >= 10000 cents -> 10%
+//   subtotal >=  5000 cents ->  5%
+//   otherwise               ->  0%
+// Sales tax is 8% of the discounted subtotal, truncated to whole cents.
+//
+// Expected for the sample basket:
+//   3 x 1299 = 3897, 2 x 2450 = 4900, 5 x 499 = 2495  -> subtotal 11292
+//   discount 10% = 1129                                -> discounted 10163
+//   tax 8%       = 813                                 -> total 10976
+
+Define record LineItem with
+    name: String,
+    quantity: Integer,
+    unit_cents: Integer
+End.
+
+fn line_total(item: LineItem) -> Integer {
+    return item.quantity * item.unit_cents.
+}
+
+fn subtotal_of(items: List<LineItem>) -> Integer {
+    let mutable sum = 0.
+    for each item in items {
+        sum = sum + line_total(item).
+    }
+    return sum.
+}
+
+fn discount_percent(subtotal: Integer) -> Integer {
+    if subtotal >= 10000 {
+        return 10.
+    }
+    if subtotal >= 5000 {
+        return 5.
+    }
+    return 0.
+}
+
+fn money(cents: Integer) -> String {
+    let negative = cents < 0.
+    let magnitude = if negative then 0 - cents else cents.
+    let whole = magnitude / 100.
+    let frac = magnitude % 100.
+    let sign = if negative then "-" else "".
+    return sign + "$" + to_string(whole) + "." + text::pad_left(to_string(frac), 2, "0").
+}
+
+let basket = [
+    LineItem { name: "Widget", quantity: 3, unit_cents: 1299 },
+    LineItem { name: "Gadget", quantity: 2, unit_cents: 2450 },
+    LineItem { name: "Cable", quantity: 5, unit_cents: 499 },
+].
+
+for each item in basket {
+    Yield item.name + " x" + to_string(item.quantity) + " = " + money(line_total(item)).
+}
+
+let subtotal = subtotal_of(basket).
+let percent = discount_percent(subtotal).
+let discount = subtotal * percent / 100.
+let taxable = subtotal - discount.
+let tax = taxable * 8 / 100.
+let total = taxable + tax.
+
+Yield "subtotal " + money(subtotal).
+Yield "discount " + to_string(percent) + "% " + money(discount).
+Yield "tax " + money(tax).
+Yield "total " + money(total).

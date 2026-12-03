@@ -1437,6 +1437,37 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
         SyleVal e = syle_str("Invalid integer");
         return syle_new_variant("Result", "Err", &e, 1);
     }
+    if (strcmp(name, "sys::read_line_opt") == 0) {
+        const char *prompt = syle_as_str(args[0]);
+        if (prompt && *prompt) {
+            printf("%s", prompt);
+            fflush(stdout);
+        }
+        size_t cap = 256, len = 0;
+        bool got = false;
+        char *buf = (char *)syle_xalloc(cap);
+        buf[0] = 0;
+        while (fgets(buf + len, (int)(cap - len), stdin) != NULL) {
+            got = true;
+            len += strlen(buf + len);
+            if (len > 0 && buf[len - 1] == '\n') break;
+            if (len + 1 < cap) break;
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) syle_fail("Out of memory in sys::read_line_opt");
+            buf = nb;
+        }
+        if (!got) {
+            free(buf);
+            return syle_new_variant("Option", "None", NULL, 0);
+        }
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+            buf[--len] = 0;
+        }
+        SyleVal out = syle_str(buf);
+        free(buf);
+        return syle_new_variant("Option", "Some", &out, 1);
+    }
     if (strcmp(name, "sys::read_line") == 0) {
         const char *prompt = syle_as_str(args[0]);
         if (prompt && *prompt) {

@@ -1,0 +1,57 @@
+Edition 2026.
+
+// Application 8: capability-controlled filesystem automation.
+//
+// Demonstrates the two-part capability model: the program declares the
+// filesystem capabilities statically, and the runtime policy must also allow
+// them. Every host operation returns `Result`, so an I/O failure is reported
+// rather than ignored. The report file is removed on success.
+
+Require capability FileRead, FileWrite.
+Use module std::fs.
+Use module std::text.
+
+let path = "syla_app_report.txt".
+
+fn render_report(rows: List<String>) -> String {
+    let mutable body = "syla automation report".
+    for each row in rows {
+        body = body + "\n" + row.
+    }
+    return body.
+}
+
+let rows = [
+    "tasks=3",
+    "succeeded=3",
+    "failed=0",
+].
+
+let body = render_report(rows).
+let written = fs::write_file(path, body).
+if written.is_err() {
+    Yield "write failed: " + written.err().unwrap_or("unknown").
+} else {
+    Yield "wrote " + path.
+    if fs::exists(path) {
+        Yield "exists true".
+    } else {
+        Yield "exists false".
+    }
+    let read_back = fs::read_file(path).
+    if read_back.is_err() {
+        Yield "read failed: " + read_back.err().unwrap_or("unknown").
+    } else {
+        let contents = read_back.unwrap_or("").
+        let lines = contents.trim().lines().
+        Yield "lines " + to_string(len(lines)).
+        Yield "first " + lines[0].
+        Yield "total " + lines[len(lines) - 1].
+    }
+    let removed = fs::remove_file(path).
+    if removed.is_ok() {
+        Yield "cleaned true".
+    } else {
+        Yield "cleaned false".
+    }
+}

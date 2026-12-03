@@ -1,0 +1,37 @@
+Edition 2026.
+
+// Dual-form pair 3 (concise conventional syntax): word statistics.
+// Equivalent program: `text_stats_english.syl` (same output and same IR).
+//
+// Independent expectations for the sample paragraph:
+//   words   8
+//   longest "deterministic"
+//   vowels  19
+//   lines   2
+
+Use module std::text.
+
+let paragraph = "Syle is a deterministic language
+with precise semantics".
+let lines = text::lines(paragraph).
+let mutable words = 0.
+let mutable longest = "".
+let mutable vowels = 0.
+for each line in lines {
+    for each word in line.split(" ") {
+        words = words + 1.
+        if len(word) > len(longest) {
+            longest = Clone word.
+        }
+        let characters = text::chars(word).
+        for each character in characters {
+            if character == 'a' || character == 'e' || character == 'i' || character == 'o' || character == 'u' {
+                vowels = vowels + 1.
+            }
+        }
+    }
+}
+Yield "words " + to_string(words).
+Yield "longest " + longest.
+Yield "vowels " + to_string(vowels).
+Yield "lines " + to_string(len(lines)).

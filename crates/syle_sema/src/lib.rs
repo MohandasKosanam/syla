@@ -615,6 +615,7 @@ impl SemanticAnalyzer {
         add_fn(funcs, "sys::env", vec![("key", OwnershipMode::Borrow, Type::String)], Type::Option(Box::new(Type::String)), Some(Capability::SystemEnv));
         add_fn(funcs, "sys::args", vec![], Type::List(Box::new(Type::String)), Some(Capability::SystemEnv));
         add_fn(funcs, "sys::read_line", vec![("prompt", OwnershipMode::Borrow, Type::String)], Type::String, Some(Capability::Console));
+        add_fn(funcs, "sys::read_line_opt", vec![("prompt", OwnershipMode::Borrow, Type::String)], Type::Option(Box::new(Type::String)), Some(Capability::Console));
         add_fn(funcs, "sys::exec", vec![("cmd", OwnershipMode::Borrow, Type::String), ("args", OwnershipMode::Borrow, Type::List(Box::new(Type::String)))], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::Process));
 
         // std::net

@@ -1,0 +1,56 @@
+Edition 2026.
+
+// Application 6: multi-module inventory management.
+//
+// The domain model (`Product`, `Order`, stock rules) lives in the sibling module
+// `inventory_model.syl`; this program applies a batch of orders and reports the
+// resulting stock state. Values are cloned explicitly where the same data is
+// needed twice, so the move checker stays satisfied without hidden copies.
+//
+// Independent expectations:
+//   P1 10 - 4 = 6, P2 5 - 3 = 2, P3 1 - 1 = 0, P1 6 - 2 = 4, P9 unknown.
+
+Use module inventory_model.
+
+let mutable products = [
+    Product { sku: "P1", on_hand: 10, reorder_at: 3 },
+    Product { sku: "P2", on_hand: 5, reorder_at: 3 },
+    Product { sku: "P3", on_hand: 1, reorder_at: 1 },
+].
+
+let orders = [
+    Order { sku: "P1", quantity: 4 },
+    Order { sku: "P2", quantity: 3 },
+    Order { sku: "P3", quantity: 1 },
+    Order { sku: "P1", quantity: 2 },
+    Order { sku: "P9", quantity: 1 },
+].
+
+for each order in orders {
+    let sku = Clone order.sku.
+    let mutable idx = -1.
+    for i from 0 to len(products) - 1 inclusive {
+        if products[i].sku == sku {
+            idx = i.
+        }
+    }
+    if idx < 0 {
+        Yield "unknown sku " + sku.
+    } else {
+        match apply_order(Clone products[idx], order.quantity) {
+            Ok(updated) => {
+                let remaining = updated.on_hand.
+                Yield "order " + sku + " x" + to_string(order.quantity) + " -> " + to_string(remaining).
+                products[idx] = updated.
+            }
+            Err(message) => {
+                Yield "rejected " + message.
+            }
+        }
+    }
+}
+
+for each product in products {
+    let state = if needs_reorder(Clone product) then "reorder" else "ok".
+    Yield product.sku + " on_hand " + to_string(product.on_hand) + " " + state.
+}

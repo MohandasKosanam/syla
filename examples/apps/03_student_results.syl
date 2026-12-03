@@ -1,0 +1,64 @@
+Edition 2026.
+
+// Application 3: student result management.
+//
+// Averages truncate toward zero (86, 74, 54 for the sample cohort); grades use
+// fixed integer bands: >=85 A, >=70 B, >=60 C, otherwise F. A student passes at
+// an average of 60 or more.
+//
+// Expected: Ada 86 A pass, Grace 74 B pass, Alan 54 F fail, passed 2/3, top Ada 86.
+
+Define record Student with
+    name: String,
+    marks: List<Integer>
+End.
+
+fn average(marks: List<Integer>) -> Integer {
+    if len(marks) == 0 {
+        return 0.
+    }
+    let mutable sum = 0.
+    for each mark in marks {
+        sum = sum + mark.
+    }
+    return sum / len(marks).
+}
+
+fn grade(avg: Integer) -> String {
+    if avg >= 85 {
+        return "A".
+    }
+    if avg >= 70 {
+        return "B".
+    }
+    if avg >= 60 {
+        return "C".
+    }
+    return "F".
+}
+
+let cohort = [
+    Student { name: "Ada", marks: [88, 92, 79] },
+    Student { name: "Grace", marks: [74, 68, 81] },
+    Student { name: "Alan", marks: [55, 61, 48] },
+].
+
+let mutable passed_count = 0.
+let mutable top_name = "".
+let mutable top_average = -1.
+
+for each student in cohort {
+    let avg = average(student.marks).
+    let status = if avg >= 60 then "pass" else "fail".
+    Yield student.name + " average " + to_string(avg) + " grade " + grade(avg) + " " + status.
+    if avg >= 60 {
+        passed_count = passed_count + 1.
+    }
+    if avg > top_average {
+        top_average = avg.
+        top_name = student.name.
+    }
+}
+
+Yield "passed " + to_string(passed_count) + "/" + to_string(len(cohort)).
+Yield "top " + top_name + " " + to_string(top_average).

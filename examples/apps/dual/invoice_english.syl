@@ -1,0 +1,38 @@
+Edition 2026.
+
+// Dual-form pair 1 (Controlled English): invoice totals.
+// Equivalent program: `invoice_concise.syl` (same output and same IR).
+
+Define record Item with
+    label: String,
+    quantity: Integer,
+    unit_cents: Integer
+End.
+
+To line_total given item as Item returning Integer:
+    Return item.quantity * item.unit_cents.
+End.
+
+To money given cents as Integer returning String:
+    Let whole be cents / 100.
+    Let fraction be cents % 100.
+    Return "$" + to_string(whole) + "." + text::pad_left(to_string(fraction), 2, "0").
+End.
+
+Let items be [
+    Item { label: "Notebook", quantity: 2, unit_cents: 1250 },
+    Item { label: "Pen", quantity: 10, unit_cents: 199 },
+].
+Let mutable subtotal be 0.
+For each item in items do:
+    Set subtotal to subtotal + line_total(item).
+End.
+Let discount be subtotal * 5 / 100.
+Let taxable be subtotal - discount.
+Let tax be taxable * 8 / 100.
+Let total be taxable + tax.
+Yield "items " + to_string(len(items)).
+Yield "subtotal " + money(subtotal).
+Yield "discount " + money(discount).
+Yield "tax " + money(tax).
+Yield "total " + money(total).

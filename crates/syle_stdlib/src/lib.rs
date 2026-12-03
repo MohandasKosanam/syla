@@ -710,6 +710,27 @@ pub fn call_builtin(
                 line.trim_end_matches(&['\r', '\n'][..]).to_string(),
             ))
         }
+        "sys::read_line_opt" => {
+            // EOF-aware variant of `sys::read_line`: `None` means end of input,
+            // which is distinct from an empty line (`Some("")`).
+            policy.check(Capability::Console)?;
+            let prompt = as_str(&deref(0))?;
+            if !prompt.is_empty() {
+                print!("{}", prompt);
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+            let mut line = String::new();
+            let read = std::io::stdin()
+                .read_line(&mut line)
+                .map_err(|e| format!("Failed to read line from stdin: {}", e))?;
+            if read == 0 {
+                Ok(make_none())
+            } else {
+                Ok(make_some(Value::String(
+                    line.trim_end_matches(&['\r', '\n'][..]).to_string(),
+                )))
+            }
+        }
         "sys::exec" => {
             policy.check(Capability::Process)?;
             let cmd = as_str(&deref(0))?;

@@ -1793,6 +1793,29 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
             }
             SyleVal::Str(line.trim_end_matches(&['\r', '\n'][..]).to_string())
         }
+        "sys::read_line_opt" => {
+            let prompt = as_str(&args[0]);
+            if !prompt.is_empty() {
+                print!("{}", prompt);
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+            let mut line = String::new();
+            let read = match std::io::stdin().read_line(&mut line) {
+                Ok(n) => n,
+                Err(e) => syle_fail(&format!("Failed to read line from stdin: {}", e)),
+            };
+            if read == 0 {
+                SyleVal::Variant("Option".into(), "None".into(), Vec::new())
+            } else {
+                SyleVal::Variant(
+                    "Option".into(),
+                    "Some".into(),
+                    vec![SyleVal::Str(
+                        line.trim_end_matches(&['\r', '\n'][..]).to_string(),
+                    )],
+                )
+            }
+        }
         "sys::exec" => {
             let cmd = as_str(&args[0]);
             let SyleVal::List(l) = &args[1] else {

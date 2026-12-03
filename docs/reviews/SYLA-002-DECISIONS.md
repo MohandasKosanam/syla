@@ -41,3 +41,28 @@
 - **Problem:** Constant-folded `inf`/`NaN` produced invalid generated Rust (`inf_f64`) and MSVC-rejected C (`0.0 / 0.0`, C2124).
 - **Decision:** Native emits `f64::NAN`/`f64::INFINITY`/`f64::NEG_INFINITY`; C99 emits the `<math.h>` macros `NAN`/`INFINITY`/`-INFINITY`.
 - **Evidence:** `numeric_traps_fail_across_all_backends` compiles and runs the overflow-derived infinity program on native and C99.
+
+## ADR-007: Console input is explicit, capability-gated and EOF-aware (Phase 4)
+
+- **Problem:** `sys::read_line(prompt) -> String` could not distinguish end of input from an empty line, so loops over redirected input had to guess.
+- **Decision:** Add `sys::read_line_opt(prompt) -> Option<String>`: `None` at EOF, `Some(line)` otherwise, with trailing CR/LF stripped. `sys::read_line` keeps its historical behavior (`""` at EOF) for compatibility. Both require the `Console` capability, which is default-allowed and runtime-deniable; no other statement reads input implicitly and parsing never grants capabilities.
+- **WASM host contract:** the optional import `env.syle_read_line(prompt_ptr, prompt_len, out_ptr, out_cap) -> i32` returns the byte count, or a negative value at EOF.
+- **Evidence:** `crates/syle_cli/tests/console_io.rs` executes an EOF-driven accumulate-and-validate loop on VM, native, C99 and WASM; denial produces `E0403`; `FileRead` still requires a static declaration.
+
+## ADR-008: Application suite is part of the quality gate (Phase 10)
+
+- **Decision:** Eight applications under `examples/apps` are executed by `crates/syle_cli/tests/applications.rs` on the VM and as compiled native binaries, against expectations derived by hand from each specification (e.g. invoice 11292 cents -> discount 1129, tax 813, total 10976).
+- **Rationale:** Language features are only trustworthy when a realistic program uses them; the applications also surfaced ergonomics such as `String` methods that consume their receiver.
+- **Evidence:** 10 tests pass, including the interactive calculator's error paths and the filesystem automation's write/read/remove round trip.
+
+## ADR-009: Dual surface forms must share canonical IR (Phase 3/10)
+
+- **Decision:** Three representative applications are written twice, once in Controlled English and once in concise conventional syntax. Both forms are required to produce identical `syle emit ir` output, identical VM output and identical native output.
+- **Evidence:** `dual_form_pairs_are_ir_and_output_equivalent` compares the canonical IR byte-for-byte for invoice, student results and text statistics.
+
+## ADR-010: The formatter never silently loses comments (Phase 11)
+
+- **Problem:** `syle fmt` formatted from the AST, which has no comment trivia, and the CLI's own expression formatter emitted `<expr>` placeholders for record literals, maps, ranges, lambdas, blocks, `match`, `?`, `await` and `spawn`, producing unparsable output. It also dropped parameter ownership modifiers.
+- **Decision:** Canonical formatting is delegated to the precedence-aware formatter shared with the LSP (`syle_lsp::formatter`); the style-conversion formatter implements every `ExprKind` and formats parameter ownership. Because comments cannot yet be represented, `syle fmt` refuses commented sources unless `--strip-comments` is passed, so losing comments is always a deliberate act.
+- **Evidence:** `crates/syle_cli/tests/formatter_roundtrip.rs` verifies a fixed point, unchanged canonical IR and unchanged output for every `.syl` file in `examples/`, and verifies the refusal path leaves files untouched.
+- **Remaining limitation:** comment-preserving formatting requires comment trivia in the AST/lexer; tracked as future work in the engineering report.

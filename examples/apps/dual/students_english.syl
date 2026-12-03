@@ -1,0 +1,38 @@
+Edition 2026.
+
+// Dual-form pair 2 (Controlled English): student grade bands.
+// Equivalent program: `students_concise.syl` (same output and same IR).
+
+Define record Learner with
+    name: String,
+    points: Integer
+End.
+
+To band_of given points as Integer returning String:
+    If points >= 85 then:
+        Return "distinction".
+    End.
+    If points >= 70 then:
+        Return "merit".
+    End.
+    If points >= 60 then:
+        Return "pass".
+    End.
+    Return "fail".
+End.
+
+Let learners be [
+    Learner { name: "Ada", points: 91 },
+    Learner { name: "Grace", points: 72 },
+    Learner { name: "Alan", points: 58 },
+].
+Let mutable passing be 0.
+For each learner in learners do:
+    Calculate band as band_of(learner.points).
+    Yield learner.name + " " + band.
+    If learner.points >= 60 then:
+        Set passing to passing + 1.
+    End.
+End.
+Yield "passing " + to_string(passing).
+Yield "of " + to_string(len(learners)).

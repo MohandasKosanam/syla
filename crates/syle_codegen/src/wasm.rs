@@ -44,7 +44,7 @@ fn ir_uses_read_line(ir: &IrModule) -> bool {
                     IrInstr::Call {
                         callee: CallTarget::Named(name),
                         ..
-                    } if name == "sys::read_line"
+                    } if name == "sys::read_line" || name == "sys::read_line_opt"
                 )
             })
         })

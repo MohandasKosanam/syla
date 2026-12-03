@@ -1,0 +1,38 @@
+Edition 2026.
+
+// Dual-form pair 2 (concise conventional syntax): student grade bands.
+// Equivalent program: `students_english.syl` (same output and same IR).
+
+Define record Learner with
+    name: String,
+    points: Integer
+End.
+
+fn band_of(points: Integer) -> String {
+    if points >= 85 {
+        return "distinction".
+    }
+    if points >= 70 {
+        return "merit".
+    }
+    if points >= 60 {
+        return "pass".
+    }
+    return "fail".
+}
+
+let learners = [
+    Learner { name: "Ada", points: 91 },
+    Learner { name: "Grace", points: 72 },
+    Learner { name: "Alan", points: 58 },
+].
+let mutable passing = 0.
+for each learner in learners {
+    let band = band_of(learner.points).
+    Yield learner.name + " " + band.
+    if learner.points >= 60 {
+        passing = passing + 1.
+    }
+}
+Yield "passing " + to_string(passing).
+Yield "of " + to_string(len(learners)).

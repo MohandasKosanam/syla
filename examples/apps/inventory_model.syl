@@ -1,0 +1,41 @@
+Edition 2026.
+
+// Module for application 6: inventory domain model.
+
+Define record Product with
+    sku: String,
+    on_hand: Integer,
+    reorder_at: Integer
+End.
+
+Define record Order with
+    sku: String,
+    quantity: Integer
+End.
+
+fn needs_reorder(product: Product) -> Boolean {
+    return product.on_hand <= product.reorder_at.
+}
+
+fn apply_order(product: Product, quantity: Integer) -> Result<Product, String> {
+    if quantity <= 0 {
+        return Err("quantity must be positive for " + product.sku).
+    }
+    if quantity > product.on_hand {
+        return Err("insufficient stock for " + product.sku).
+    }
+    return Ok(Product {
+        sku: product.sku,
+        on_hand: product.on_hand - quantity,
+        reorder_at: product.reorder_at,
+    }).
+}
+
+fn find_index(products: List<Product>, sku: String) -> Integer {
+    for i from 0 to len(products) - 1 inclusive {
+        if products[i].sku == sku {
+            return i.
+        }
+    }
+    return -1.
+}

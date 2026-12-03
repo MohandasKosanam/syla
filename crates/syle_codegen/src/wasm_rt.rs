@@ -6970,76 +6970,18 @@ fn build_call_builtin(pool: &NamePool, rt: &RtIndices) -> WasmFunc {
         b.emit(WInstr::End);
     }
 
-    // sys::read_line(prompt) -> String (uses conditional 5th import env.syle_read_line)
-    if let (Some(&id), Some(imp_idx)) = (pool.ids.get("sys::read_line"), rt.read_line_import) {
-        b.emit(WInstr::LocalGet(0));
-        b.emit(WInstr::I32Const(id));
-        b.emit(WInstr::I32Eq);
-        b.emit(WInstr::If(BlockType::Void));
-        let p = b.local(ValType::I32);
-        let l = b.local(ValType::I32);
-        let out_ptr = b.local(ValType::I32);
-        let nread = b.local(ValType::I32);
-        load_pa(&mut b, arg0);
-        b.emit(WInstr::I32WrapI64);
-        b.emit(WInstr::LocalSet(p));
-        load_aux(&mut b, arg0);
-        b.emit(WInstr::LocalSet(l));
-        b.emit(WInstr::I32Const(4096));
-        b.emit(WInstr::Call(rt.alloc));
-        b.emit(WInstr::LocalSet(out_ptr));
-        b.emit(WInstr::LocalGet(p));
-        b.emit(WInstr::LocalGet(l));
-        b.emit(WInstr::LocalGet(out_ptr));
-        b.emit(WInstr::I32Const(4096));
-        b.emit(WInstr::Call(imp_idx));
-        b.emit(WInstr::LocalSet(nread));
-        b.emit(WInstr::LocalGet(nread));
-        b.emit(WInstr::I32Const(0));
-        b.emit(WInstr::I32LtS);
-        b.emit(WInstr::If(BlockType::Void));
-        b.emit(WInstr::I32Const(0));
-        b.emit(WInstr::LocalSet(nread));
-        b.emit(WInstr::End);
-        b.emit(WInstr::LocalGet(nread));
-        b.emit(WInstr::I32Const(4096));
-        b.emit(WInstr::I32GtU);
-        b.emit(WInstr::If(BlockType::Void));
-        b.emit(WInstr::I32Const(4096));
-        b.emit(WInstr::LocalSet(nread));
-        b.emit(WInstr::End);
-        b.emit(WInstr::Block(BlockType::Void));
-        b.emit(WInstr::Loop(BlockType::Void));
-        b.emit(WInstr::LocalGet(nread));
-        b.emit(WInstr::I32Eqz);
-        b.emit(WInstr::BrIf(1));
-        b.emit(WInstr::LocalGet(out_ptr));
-        b.emit(WInstr::LocalGet(nread));
-        b.emit(WInstr::I32Const(1));
-        b.emit(WInstr::I32Sub);
-        b.emit(WInstr::I32Add);
-        b.emit(WInstr::I32Load8U(0));
-        b.emit(WInstr::LocalTee(tmp_i));
-        b.emit(WInstr::I32Const(b'\n' as i32));
-        b.emit(WInstr::I32Eq);
-        b.emit(WInstr::LocalGet(tmp_i));
-        b.emit(WInstr::I32Const(b'\r' as i32));
-        b.emit(WInstr::I32Eq);
-        b.emit(WInstr::I32Or);
-        b.emit(WInstr::I32Eqz);
-        b.emit(WInstr::BrIf(1));
-        b.emit(WInstr::LocalGet(nread));
-        b.emit(WInstr::I32Const(1));
-        b.emit(WInstr::I32Sub);
-        b.emit(WInstr::LocalSet(nread));
-        b.emit(WInstr::Br(0));
-        b.emit(WInstr::End);
-        b.emit(WInstr::End);
-        b.emit(WInstr::LocalGet(out_ptr));
-        b.emit(WInstr::LocalGet(nread));
-        b.emit(WInstr::Call(rt.new_str_copy));
-        b.emit(WInstr::Return);
-        b.emit(WInstr::End);
+    // sys::read_line / sys::read_line_opt (conditional 5th import
+    // `env.syle_read_line(prompt_ptr, prompt_len, out_ptr, out_cap) -> i32`).
+    // The import returns the number of bytes written, or a negative value at EOF.
+    for (name, opt) in [("sys::read_line", false), ("sys::read_line_opt", true)] {
+        if let (Some(&id), Some(imp_idx)) = (pool.ids.get(name), rt.read_line_import) {
+            b.emit(WInstr::LocalGet(0));
+            b.emit(WInstr::I32Const(id));
+            b.emit(WInstr::I32Eq);
+            b.emit(WInstr::If(BlockType::Void));
+            emit_read_line_body(&mut b, rt, imp_idx, arg0, opt);
+            b.emit(WInstr::End);
+        }
     }
 
     // text::split_once(s, sep)
@@ -9740,4 +9682,104 @@ fn emit_single_char_str(b: &mut FnBuilder, rt: &RtIndices, byte_val: i32) {
     b.emit(WInstr::LocalGet(p));
     b.emit(WInstr::I32Const(1));
     b.emit(WInstr::Call(rt.new_str_static));
+}
+
+/// Emits the body of `sys::read_line(prompt)` / `sys::read_line_opt(prompt)`.
+///
+/// The host import writes at most 4096 bytes of one line into a scratch buffer
+/// and returns the byte count, or a negative value when the input stream is
+/// exhausted. `sys::read_line` maps EOF to the empty string (compatibility),
+/// while `sys::read_line_opt` returns `None`; both strip trailing CR/LF.
+fn emit_read_line_body(b: &mut FnBuilder, rt: &RtIndices, imp_idx: u32, arg0: u32, opt: bool) {
+    let p = b.local(ValType::I32);
+    let l = b.local(ValType::I32);
+    let out_ptr = b.local(ValType::I32);
+    let nread = b.local(ValType::I32);
+    let raw = b.local(ValType::I32);
+    let tmp = b.local(ValType::I32);
+    let s = b.local(ValType::I64);
+
+    load_pa(b, arg0);
+    b.emit(WInstr::I32WrapI64);
+    b.emit(WInstr::LocalSet(p));
+    load_aux(b, arg0);
+    b.emit(WInstr::LocalSet(l));
+    b.emit(WInstr::I32Const(4096));
+    b.emit(WInstr::Call(rt.alloc));
+    b.emit(WInstr::LocalSet(out_ptr));
+    b.emit(WInstr::LocalGet(p));
+    b.emit(WInstr::LocalGet(l));
+    b.emit(WInstr::LocalGet(out_ptr));
+    b.emit(WInstr::I32Const(4096));
+    b.emit(WInstr::Call(imp_idx));
+    b.emit(WInstr::LocalSet(raw));
+
+    // nread = max(raw, 0)
+    b.emit(WInstr::LocalGet(raw));
+    b.emit(WInstr::I32Const(0));
+    b.emit(WInstr::I32LtS);
+    b.emit(WInstr::If(BlockType::Val(ValType::I32)));
+    b.emit(WInstr::I32Const(0));
+    b.emit(WInstr::Else);
+    b.emit(WInstr::LocalGet(raw));
+    b.emit(WInstr::End);
+    b.emit(WInstr::LocalSet(nread));
+
+    // Clamp to the buffer capacity.
+    b.emit(WInstr::LocalGet(nread));
+    b.emit(WInstr::I32Const(4096));
+    b.emit(WInstr::I32GtU);
+    b.emit(WInstr::If(BlockType::Void));
+    b.emit(WInstr::I32Const(4096));
+    b.emit(WInstr::LocalSet(nread));
+    b.emit(WInstr::End);
+
+    // Strip trailing CR/LF.
+    b.emit(WInstr::Block(BlockType::Void));
+    b.emit(WInstr::Loop(BlockType::Void));
+    b.emit(WInstr::LocalGet(nread));
+    b.emit(WInstr::I32Eqz);
+    b.emit(WInstr::BrIf(1));
+    b.emit(WInstr::LocalGet(out_ptr));
+    b.emit(WInstr::LocalGet(nread));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::I32Sub);
+    b.emit(WInstr::I32Add);
+    b.emit(WInstr::I32Load8U(0));
+    b.emit(WInstr::LocalTee(tmp));
+    b.emit(WInstr::I32Const(b'\n' as i32));
+    b.emit(WInstr::I32Eq);
+    b.emit(WInstr::LocalGet(tmp));
+    b.emit(WInstr::I32Const(b'\r' as i32));
+    b.emit(WInstr::I32Eq);
+    b.emit(WInstr::I32Or);
+    b.emit(WInstr::I32Eqz);
+    b.emit(WInstr::BrIf(1));
+    b.emit(WInstr::LocalGet(nread));
+    b.emit(WInstr::I32Const(1));
+    b.emit(WInstr::I32Sub);
+    b.emit(WInstr::LocalSet(nread));
+    b.emit(WInstr::Br(0));
+    b.emit(WInstr::End);
+    b.emit(WInstr::End);
+
+    b.emit(WInstr::LocalGet(out_ptr));
+    b.emit(WInstr::LocalGet(nread));
+    b.emit(WInstr::Call(rt.new_str_copy));
+    b.emit(WInstr::LocalSet(s));
+
+    if opt {
+        b.emit(WInstr::LocalGet(raw));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::I32LtS);
+        b.emit(WInstr::If(BlockType::Void));
+        emit_make_none(b, rt);
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+        emit_make_variant1_local(b, rt, NAME_SOME, NAME_OPTION, s);
+        b.emit(WInstr::Return);
+    } else {
+        b.emit(WInstr::LocalGet(s));
+        b.emit(WInstr::Return);
+    }
 }

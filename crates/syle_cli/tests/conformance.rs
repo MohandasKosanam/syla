@@ -338,9 +338,16 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
     assert!(test_out.status.success());
     assert!(String::from_utf8_lossy(&test_out.stdout).contains("12 passed, 0 failed"));
 
-    // 3. `syle fmt --style english`
+    // 3. `syle fmt --style english` (commented sources require the explicit
+    //    `--strip-comments` opt-in, since the AST carries no comment trivia)
     let fmt_out = Command::new(syle_bin)
-        .args(["fmt", repo_root.join("examples/01_four_styles.syl").to_str().unwrap(), "--style", "english"])
+        .args([
+            "fmt",
+            repo_root.join("examples/01_four_styles.syl").to_str().unwrap(),
+            "--style",
+            "english",
+            "--strip-comments",
+        ])
         .output()
         .unwrap();
     assert!(fmt_out.status.success());

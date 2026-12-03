@@ -1,0 +1,41 @@
+Edition 2026.
+
+// Application 5: JSON configuration handling.
+//
+// Parses a configuration document, validates types and ranges, applies
+// defaults for optional keys, and rejects invalid input explicitly.
+
+let document = "{\"name\": \"syla-app\", \"port\": 8080, \"debug\": false, \"workers\": 4}".
+
+fn describe(raw: String) -> String {
+    let parsed = json::parse(raw).
+    if parsed.is_err() {
+        return "invalid json".
+    }
+    let config = parsed.unwrap_or({}).
+    if not config.contains_key("name") {
+        return "missing name".
+    }
+    if not config.contains_key("port") {
+        return "missing port".
+    }
+    // JSON values are dynamically typed (`Any`), so conversions are explicit.
+    let name = to_string(config["name"]).
+    let port = to_int(config["port"]).
+    let workers = if config.contains_key("workers") then to_int(config["workers"]) else 1.
+    if not (port > 0 && port < 65536) {
+        return "port out of range".
+    }
+    if workers < 1 {
+        return "workers must be at least 1".
+    }
+    let mode = if config.contains_key("debug") then "debug" else "release".
+    return "config " + name + " port " + to_string(port) + " workers " + to_string(workers) + " " + mode.
+}
+
+Yield describe(document).
+Yield describe("{\"name\": \"broken\"}").
+Yield describe("{\"name\": \"bad\", \"port\": 70000}").
+Yield describe("not-json").
+Yield describe("{\"name\": \"worker-app\", \"port\": 9090, \"workers\": 0}").
+Yield describe("{\"name\": \"minimal\", \"port\": 443}").
