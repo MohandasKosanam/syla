@@ -1877,29 +1877,73 @@ fn syle_path_extension(raw: &str) -> Option<String> {
     match base.rfind('.') { Some(pos) if pos > 0 && pos + 1 < base.len() => Some(base[pos + 1..].to_string()), _ => None }
 }
 
+fn syle_probe_python(cand: &std::path::Path) -> bool {
+    if !cand.is_file() {
+        return false;
+    }
+    if std::fs::metadata(cand).is_ok_and(|m| m.len() == 0) {
+        return false;
+    }
+    Command::new(cand)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 fn syle_find_python() -> Option<std::path::PathBuf> {
+    if let Ok(explicit) = std::env::var("SYLE_PYTHON") {
+        let cleaned = explicit.trim().trim_matches('"');
+        if !cleaned.is_empty() {
+            let p = std::path::PathBuf::from(cleaned);
+            if syle_probe_python(&p) {
+                return Some(p);
+            }
+        }
+    }
     let names: &[&str] = if cfg!(windows) {
         &["python3.exe", "python.exe", "python3", "python"]
     } else {
         &["python3", "python"]
     };
-    let path_var = std::env::var_os("PATH")?;
-    for dir_os in std::env::split_paths(&path_var) {
-        let dir_str = dir_os.to_string_lossy();
-        let cleaned = dir_str.trim().trim_matches('"');
-        if cleaned.is_empty() {
-            continue;
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir_os in std::env::split_paths(&path_var) {
+            let dir_str = dir_os.to_string_lossy();
+            let cleaned = dir_str.trim().trim_matches('"');
+            if cleaned.is_empty() {
+                continue;
+            }
+            let dir = std::path::Path::new(cleaned);
+            for name in names {
+                let cand = dir.join(name);
+                if syle_probe_python(&cand) {
+                    return Some(cand);
+                }
+            }
         }
-        let dir = std::path::Path::new(cleaned);
-        for name in names {
-            let cand = dir.join(name);
-            if cand.is_file() {
-                if let Ok(meta) = std::fs::metadata(&cand) {
-                    if meta.len() == 0 {
-                        continue;
+    }
+    if cfg!(windows) {
+        let mut search_roots = Vec::new();
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            search_roots.push(std::path::PathBuf::from(appdata).join("uv").join("python"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            search_roots.push(std::path::PathBuf::from(local).join("Programs").join("Python"));
+        }
+        for base in search_roots {
+            if let Ok(entries) = std::fs::read_dir(&base) {
+                let mut subdirs: Vec<std::path::PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                subdirs.sort();
+                subdirs.reverse();
+                for sub in subdirs {
+                    let cand = sub.join("python.exe");
+                    if syle_probe_python(&cand) {
+                        return Some(cand);
                     }
                 }
-                return Some(cand);
             }
         }
     }

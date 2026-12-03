@@ -184,3 +184,112 @@ End.
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn c99_backend_executes_traits_combinators_tuples_and_paths_matching_vm() {
+    let dir = unique_temp_dir("syle_c99_adv");
+    let prog = dir.join("c99_adv.syl");
+    let src = r#"Edition 2026.
+
+trait Summary {
+    fn summarize(self) -> Text.
+}
+
+Define record Item with
+    label: Text,
+    weight: Integer
+End.
+
+impl Summary for Item {
+    fn summarize(self) -> Text {
+        return self.label.
+    }
+}
+
+fn identity<T>(x: T) -> T {
+    return x.
+}
+
+Let items be [Item { label: "alpha", weight: 3 }, Item { label: "beta", weight: 7 }].
+Yield identity(items[1].summarize()).
+
+Let nums be [1, 2, 3, 4].
+Let mapped be nums.map(|x| x * 10).
+Let filtered be mapped.filter(|x| x >= 20).
+Let total be filtered.fold(0, |acc, x| acc + x).
+Yield total.
+
+Let found be nums.find(|x| x > 2).
+Yield match found {
+    Some(v) => v,
+    None => -1,
+}.
+
+Let pairs be ["a", "b"].enumerate().
+Yield pairs[1].1.
+
+Let zipped be [10, 20].zip([1, 2]).
+Yield zipped[0].0 + zipped[1].1.
+
+Yield match text::split_once("key=value", "=") {
+    Some(kv) => kv.0 + ":" + kv.1,
+    None => "none",
+}.
+
+Yield path::join("workspace/sub", "file.syl").
+"#;
+    fs::write(&prog, src).expect("write adv program");
+
+    let vm = Command::new(syle_bin())
+        .args(["run", &prog.to_string_lossy()])
+        .output()
+        .expect("run vm adv");
+    assert!(
+        vm.status.success(),
+        "VM adv run failed: {}",
+        String::from_utf8_lossy(&vm.stderr)
+    );
+    let vm_stdout = String::from_utf8_lossy(&vm.stdout)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string();
+    assert_eq!(
+        vm_stdout,
+        "beta\n90\n3\nb\n12\nkey:value\nworkspace/sub/file.syl"
+    );
+
+    if let Some(_cc) = c99::find_c_compiler() {
+        let exe_path = dir.join(if cfg!(windows) {
+            "c99_adv.exe"
+        } else {
+            "c99_adv"
+        });
+        let nat_c = Command::new(syle_bin())
+            .args([
+                "build",
+                &prog.to_string_lossy(),
+                "--target",
+                "native-c",
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .expect("build adv --target native-c");
+        assert!(
+            nat_c.status.success(),
+            "`syle build --target native-c` adv failed: {}",
+            String::from_utf8_lossy(&nat_c.stderr)
+        );
+        let run_nat = Command::new(&exe_path).output().expect("run c99 adv");
+        assert!(run_nat.status.success());
+        let nat_stdout = String::from_utf8_lossy(&run_nat.stdout)
+            .replace("\r\n", "\n")
+            .trim()
+            .to_string();
+        assert_eq!(nat_stdout, vm_stdout, "C99 adv native vs VM parity mismatch");
+    } else if std::env::var("SYLE_REQUIRE_CC").as_deref() == Ok("1") {
+        panic!("SYLE_REQUIRE_CC=1 is set but no C compiler was found");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

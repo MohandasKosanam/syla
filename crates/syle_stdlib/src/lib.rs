@@ -1007,32 +1007,80 @@ fn as_str(v: &Value) -> Result<String, String> {
     }
 }
 
-/// Finds `python3` or `python` on `PATH` (handling Windows quoted PATH entries).
+fn probe_working_python(cand: &std::path::Path) -> bool {
+    if !cand.is_file() {
+        return false;
+    }
+    if fs::metadata(cand).is_ok_and(|m| m.len() == 0) {
+        return false;
+    }
+    Command::new(cand)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Finds a working `python3`/`python` interpreter (`SYLE_PYTHON`, `PATH`, or
+/// standard Windows user `uv`/Python installations, skipping broken Store stubs).
 pub fn find_python_executable() -> Option<std::path::PathBuf> {
+    if let Ok(explicit) = std::env::var("SYLE_PYTHON") {
+        let cleaned = explicit.trim().trim_matches('"');
+        if !cleaned.is_empty() {
+            let p = std::path::PathBuf::from(cleaned);
+            if probe_working_python(&p) {
+                return Some(p);
+            }
+        }
+    }
     let names: &[&str] = if cfg!(windows) {
         &["python3.exe", "python.exe", "python3", "python"]
     } else {
         &["python3", "python"]
     };
-    let path_var = std::env::var_os("PATH")?;
-    for dir_os in std::env::split_paths(&path_var) {
-        let dir_str = dir_os.to_string_lossy();
-        let cleaned = dir_str.trim().trim_matches('"');
-        if cleaned.is_empty() {
-            continue;
-        }
-        let dir = std::path::Path::new(cleaned);
-        for name in names {
-            let cand = dir.join(name);
-            if cand.is_file() {
-                // Skip Microsoft Store AppExecutionAlias python stubs when broken if possible,
-                // or verify below at invocation time.
-                if let Ok(meta) = fs::metadata(&cand)
-                    && meta.len() == 0
-                {
-                    continue;
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir_os in std::env::split_paths(&path_var) {
+            let dir_str = dir_os.to_string_lossy();
+            let cleaned = dir_str.trim().trim_matches('"');
+            if cleaned.is_empty() {
+                continue;
+            }
+            let dir = std::path::Path::new(cleaned);
+            for name in names {
+                let cand = dir.join(name);
+                if probe_working_python(&cand) {
+                    return Some(cand);
                 }
-                return Some(cand);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut search_roots = Vec::new();
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            search_roots.push(std::path::PathBuf::from(appdata).join("uv").join("python"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            search_roots.push(
+                std::path::PathBuf::from(local)
+                    .join("Programs")
+                    .join("Python"),
+            );
+        }
+        for base in search_roots {
+            if let Ok(entries) = fs::read_dir(&base) {
+                let mut subdirs: Vec<std::path::PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                subdirs.sort();
+                subdirs.reverse();
+                for sub in subdirs {
+                    let cand = sub.join("python.exe");
+                    if probe_working_python(&cand) {
+                        return Some(cand);
+                    }
+                }
             }
         }
     }

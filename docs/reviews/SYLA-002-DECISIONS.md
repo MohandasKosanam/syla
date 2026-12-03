@@ -1,0 +1,11 @@
+# SYLA-002 Engineering Decisions Log
+
+## ADR-001: Preserve Zero-External-Dependency Production Invariant vs Toolchain-Local Discovery (Phase 0–1)
+
+- **Problem:** `syle build --target native-c` and `std::py` failed or skipped live execution on Windows because Visual Studio 2022 `cl.exe` (`14.44.35207`) + Windows SDK `10.0.26100.0` and `uv` CPython `3.14.10` exist in standard install locations rather than default `PATH`, while `WindowsApps\python.exe` acts as a non-functional Store stub.
+- **Evidence:** Baseline probing confirmed `cl.exe` works cleanly via `vcvars64.bat`, and `C:\Users\mohan\AppData\Roaming\uv\python\cpython-3.14-windows-x86_64-none\python.exe --version` outputs `Python 3.14.10`. Meanwhile `crates/syle_cli/tests/release_v1.rs` checks workspace integrity and external-tool docs cleanly.
+- **Chosen Implementation:** Add safe, read-only Windows installation discovery inside `c99::find_c_compiler` / `compile_c99_binary` (setting `INCLUDE`, `LIB`, `PATH` ONLY on the child `cl.exe` `Command`) and inside `syle_stdlib::find_python_executable` / `native.rs` `syle_find_python` (probing candidate executables with `--version` and scanning `SYLE_PYTHON`, `PATH`, `%APPDATA%\uv\python`, and `%LOCALAPPDATA%\Programs\Python`).
+- **Alternative Approaches:** Requiring manual `vcvars64.bat` shell activation or modifying system-wide Windows `PATH`/registry. Rejected because modifying global machine state violates mission constraints and hurts normal Windows user ergonomics.
+- **Compatibility Consequences:** Backward compatible; `SYLE_CC`, `SYLE_PYTHON`, and explicit `PATH` entries still take highest priority.
+- **Verification:** Verified with `SYLE_REQUIRE_CC=1` (`cargo clippy --workspace --all-targets --locked -- -D warnings` -> exit 0, `cargo test --workspace --locked --no-fail-fast` -> `125 passed, 0 failed, 0 ignored, 0 SKIPPED`). Live MSVC compilation also caught and fixed a real C99 tuple construction bug (`syle_new_tuple(2)` missing array pointer and tuple length assignment in `text::split_once`, `enumerate`, and `zip`).
+- **Remaining Limitations:** On non-Windows OSes or machines genuinely lacking MSVC/Clang/GCC/Python, callers still receive clear errors explaining how to configure `SYLE_CC` / `SYLE_PYTHON`.

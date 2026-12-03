@@ -54,7 +54,8 @@ pub fn emit_c99(module: &IrModule) -> String {
     out
 }
 
-/// Locates a C compiler (`SYLE_CC`, `cc`, `clang`, `gcc`, `cl`) on `PATH`.
+/// Locates a C compiler (`SYLE_CC`, `cc`, `clang`, `gcc`, `cl` on `PATH`, or
+/// Visual Studio MSVC `cl.exe` on Windows).
 pub fn find_c_compiler() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("SYLE_CC") {
         let cleaned = explicit.trim().trim_matches('"');
@@ -86,7 +87,151 @@ pub fn find_c_compiler() -> Option<PathBuf> {
             }
         }
     }
+    #[cfg(windows)]
+    if let Some(cl) = find_windows_msvc_cl() {
+        return Some(cl);
+    }
     None
+}
+
+#[cfg(windows)]
+fn sorted_version_subdirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    dirs.reverse();
+    dirs
+}
+
+#[cfg(windows)]
+fn find_windows_msvc_cl() -> Option<PathBuf> {
+    let mut vs_roots: Vec<PathBuf> = Vec::new();
+    let pf86 = std::env::var_os("ProgramFiles(x86)")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
+    let vswhere = pf86.join(r"Microsoft Visual Studio\Installer\vswhere.exe");
+    if vswhere.is_file()
+        && let Ok(out) = Command::new(&vswhere)
+            .args(["-latest", "-products", "*", "-property", "installationPath"])
+            .output()
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if !vs_roots.contains(&p) {
+                    vs_roots.push(p);
+                }
+            }
+        }
+    }
+    let pf = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    for root in [&pf, &pf86] {
+        for year in ["2022", "2019"] {
+            for edition in ["BuildTools", "Community", "Professional", "Enterprise"] {
+                let cand = root.join("Microsoft Visual Studio").join(year).join(edition);
+                if cand.is_dir() && !vs_roots.contains(&cand) {
+                    vs_roots.push(cand);
+                }
+            }
+        }
+    }
+    for vs_root in vs_roots {
+        let msvc_base = vs_root.join(r"VC\Tools\MSVC");
+        for ver_dir in sorted_version_subdirs(&msvc_base) {
+            for rel in [r"bin\Hostx64\x64\cl.exe", r"bin\Hostx86\x64\cl.exe", r"bin\Hostx86\x86\cl.exe"] {
+                let cl = ver_dir.join(rel);
+                if cl.is_file() {
+                    return Some(cl);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn configure_msvc_command_env(cmd: &mut Command, cl_bin: &Path) {
+    let Some(cl_dir) = cl_bin.parent() else {
+        return;
+    };
+    // Infer `<msvc_ver>` root (`...\VC\Tools\MSVC\<ver>`) from `...\bin\Host*\*\cl.exe`
+    let msvc_ver_dir = cl_dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent());
+    let mut includes: Vec<PathBuf> = Vec::new();
+    let mut libs: Vec<PathBuf> = Vec::new();
+    let arch = if cl_dir.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("x86")) {
+        "x86"
+    } else {
+        "x64"
+    };
+    if let Some(mvd) = msvc_ver_dir {
+        let inc = mvd.join("include");
+        if inc.is_dir() {
+            includes.push(inc);
+        }
+        let lib = mvd.join("lib").join(arch);
+        if lib.is_dir() {
+            libs.push(lib);
+        }
+    }
+    let pf86 = std::env::var_os("ProgramFiles(x86)")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
+    let kits_root = pf86.join(r"Windows Kits\10");
+    if let Some(sdk_inc_ver) = sorted_version_subdirs(&kits_root.join("Include")).into_iter().next() {
+        for sub in ["ucrt", "um", "shared"] {
+            let p = sdk_inc_ver.join(sub);
+            if p.is_dir() {
+                includes.push(p);
+            }
+        }
+    }
+    if let Some(sdk_lib_ver) = sorted_version_subdirs(&kits_root.join("Lib")).into_iter().next() {
+        for sub in ["ucrt", "um"] {
+            let p = sdk_lib_ver.join(sub).join(arch);
+            if p.is_dir() {
+                libs.push(p);
+            }
+        }
+    }
+    if !includes.is_empty() && let Ok(joined) = std::env::join_paths(&includes) {
+        if let Some(existing) = std::env::var_os("INCLUDE") {
+            let mut all = includes;
+            all.extend(std::env::split_paths(&existing));
+            if let Ok(merged) = std::env::join_paths(all) {
+                cmd.env("INCLUDE", merged);
+            }
+        } else {
+            cmd.env("INCLUDE", joined);
+        }
+    }
+    if !libs.is_empty() && let Ok(joined) = std::env::join_paths(&libs) {
+        if let Some(existing) = std::env::var_os("LIB") {
+            let mut all = libs;
+            all.extend(std::env::split_paths(&existing));
+            if let Ok(merged) = std::env::join_paths(all) {
+                cmd.env("LIB", merged);
+            }
+        } else {
+            cmd.env("LIB", joined);
+        }
+    }
+    let mut path_entries = vec![cl_dir.to_path_buf()];
+    if let Some(existing_path) = std::env::var_os("PATH") {
+        path_entries.extend(std::env::split_paths(&existing_path));
+    }
+    if let Ok(merged_path) = std::env::join_paths(path_entries) {
+        cmd.env("PATH", merged_path);
+    }
 }
 
 /// Compiles Syle IR to a standalone native binary via a portable ISO C99 toolchain.
@@ -115,7 +260,7 @@ pub fn compile_c99_binary(
         }
 
     let cc_bin = find_c_compiler().ok_or_else(|| {
-        "No C99 compiler found on PATH (`cc`, `clang`, `gcc`, `cl`). Use `--target c` to emit portable C99 source or set `SYLE_CC`.".to_string()
+        "No C99 compiler found (`cc`, `clang`, `gcc`, `cl`, VS MSVC, or `SYLE_CC`). Use `--target c` to emit portable C99 source or set `SYLE_CC`.".to_string()
     })?;
 
     let is_cl = cc_bin
@@ -125,10 +270,15 @@ pub fn compile_c99_binary(
 
     let out = if is_cl {
         let opt_flag = if opt_level > 0 { "/O2" } else { "/Od" };
-        Command::new(&cc_bin)
-            .arg("/nologo")
+        let obj_path = temp_dir.join("syle_out.obj");
+        let mut cmd = Command::new(&cc_bin);
+        #[cfg(windows)]
+        configure_msvc_command_env(&mut cmd, &cc_bin);
+        cmd.arg("/nologo")
             .arg("/std:c11")
+            .arg("/utf-8")
             .arg(opt_flag)
+            .arg(format!("/Fo:{}", obj_path.display()))
             .arg(&c_path)
             .arg(format!("/Fe:{}", output_path.display()))
             .output()
@@ -1240,8 +1390,8 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
         size_t l1 = (size_t)(pos - s), seplen = strlen(sep), l2 = strlen(pos + seplen);
         char *a = (char *)syle_xalloc(l1 + 1), *b = (char *)syle_xalloc(l2 + 1);
         memcpy(a, s, l1); a[l1] = 0; memcpy(b, pos + seplen, l2 + 1);
-        SyleVal tup = syle_new_tuple(2);
-        tup.u.list->items[0] = syle_str(a); tup.u.list->items[1] = syle_str(b);
+        SyleVal pair[2] = { syle_str(a), syle_str(b) };
+        SyleVal tup = syle_new_tuple(pair, 2);
         free(a); free(b);
         return syle_new_variant("Option", "Some", &tup, 1);
     }
@@ -1428,9 +1578,8 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
         if (strcmp(method, "enumerate") == 0) {
             SyleVal out = syle_new_list(recv.u.list->len);
             for (size_t i = 0; i < recv.u.list->len; i++) {
-                SyleVal tup = syle_new_tuple(2);
-                tup.u.list->items[0] = syle_int((int64_t)i);
-                tup.u.list->items[1] = recv.u.list->items[i];
+                SyleVal pair[2] = { syle_int((int64_t)i), recv.u.list->items[i] };
+                SyleVal tup = syle_new_tuple(pair, 2);
                 syle_list_push(out, tup);
             }
             return out;
@@ -1439,9 +1588,8 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
             size_t n = recv.u.list->len < args[0].u.list->len ? recv.u.list->len : args[0].u.list->len;
             SyleVal out = syle_new_list(n);
             for (size_t i = 0; i < n; i++) {
-                SyleVal tup = syle_new_tuple(2);
-                tup.u.list->items[0] = recv.u.list->items[i];
-                tup.u.list->items[1] = args[0].u.list->items[i];
+                SyleVal pair[2] = { recv.u.list->items[i], args[0].u.list->items[i] };
+                SyleVal tup = syle_new_tuple(pair, 2);
                 syle_list_push(out, tup);
             }
             return out;
