@@ -581,13 +581,21 @@ impl SemanticAnalyzer {
         add_fn(funcs, "range", vec![("start", OwnershipMode::Default, Type::Integer), ("end", OwnershipMode::Default, Type::Integer)], Type::List(Box::new(Type::Integer)), None);
         add_fn(funcs, "type_of", vec![("value", OwnershipMode::Borrow, Type::Any)], Type::String, None);
         add_fn(funcs, "join", vec![("task", OwnershipMode::Owned, Type::Task(Box::new(Type::Any)))], Type::Any, None);
-        add_fn(funcs, "channel", vec![], Type::Channel(Box::new(Type::Any)), None);
-        add_fn(funcs, "Channel::new", vec![], Type::Channel(Box::new(Type::Any)), None);
-        add_fn(
+        // Channel constructors are generic in their element type. Each call site
+        // receives a fresh element type variable, so the first `send` (or an
+        // explicit annotation, or a declared parameter type) fixes the element
+        // type and every later send/recv is checked against it. Without this the
+        // constructor produced `Channel<Any>`, which silently accepted payloads
+        // of any type and made `recv` untyped.
+        let chan_of_t = || Type::Channel(Box::new(Type::GenericParam("T".into())));
+        add_generic_fn(funcs, "channel", vec!["T"], vec![], chan_of_t(), None);
+        add_generic_fn(funcs, "Channel::new", vec!["T"], vec![], chan_of_t(), None);
+        add_generic_fn(
             funcs,
             "Channel::bounded",
+            vec!["T"],
             vec![("capacity", OwnershipMode::Default, Type::Integer)],
-            Type::Channel(Box::new(Type::Any)),
+            chan_of_t(),
             None,
         );
         add_generic_fn(
@@ -986,6 +994,13 @@ impl SemanticAnalyzer {
                 }
                 StmtKind::ExternFn { abi, library, name, params, return_type } => {
                     let canon = self.decl_name_for(stmt.span, name);
+                    // Foreign declarations are a trust boundary whose calling
+                    // convention must be fully specified. Validate the ABI, the
+                    // library path confinement and every parameter/return type
+                    // here: previously an unsupported type (for example
+                    // `List<Integer>`) lowered silently to `i64` and produced a
+                    // call with a mismatched machine-level signature.
+                    self.validate_foreign_decl(abi, library, name, params, return_type.as_ref(), stmt.span);
                     let mut sig_params = Vec::new();
                     for p in params {
                         let pty = p
@@ -1117,6 +1132,106 @@ impl SemanticAnalyzer {
         for stmt in &stmts {
             self.current_file_id = stmt.span.file_id.0;
             self.check_stmt(stmt);
+        }
+    }
+
+    /// Validates the explicitly trusted boundary of a foreign declaration.
+    ///
+    /// A foreign call is not made safe by the declaration merely type-checking:
+    /// the machine-level signature must exist, the library must be named by an
+    /// explicit confined path, and every exchanged value must have a defined C
+    /// representation. Unsupported signatures are rejected at compile time
+    /// instead of being silently coerced to an integer word.
+    fn validate_foreign_decl(
+        &mut self,
+        abi: &str,
+        library: &Option<String>,
+        name: &str,
+        params: &[Param],
+        return_type: Option<&TypeExpr>,
+        span: Span,
+    ) {
+        const SUPPORTED: &str =
+            "`Integer`, `Float`, `Boolean`, `Text`/`String` (and `Unit` as a return type)";
+        if !abi.eq_ignore_ascii_case("C") {
+            self.error(
+                "E0413",
+                "Unsupported foreign ABI",
+                format!(
+                    "Foreign function `{}` declares ABI `{}`, which has no defined contract.",
+                    name, abi
+                ),
+                span,
+                Some("Only the `C` ABI is currently supported: declare `Extern \"C\" ...`."),
+            );
+        }
+        if let Some(path) = library {
+            let explicit = path.starts_with('/')
+                || path.starts_with('\\')
+                || path.chars().nth(1) == Some(':')
+                || path.starts_with("./")
+                || path.starts_with(".\\")
+                || path.starts_with("../")
+                || path.starts_with("..\\");
+            let traversal = path
+                .split(['/', '\\'])
+                .any(|component| component == "..");
+            if path.trim().is_empty() || !explicit || traversal {
+                self.error(
+                    "E0415",
+                    "Unconfined foreign library path",
+                    format!(
+                        "Foreign function `{}` names library `{}`, which is not an explicit confined path.",
+                        name, path
+                    ),
+                    span,
+                    Some(
+                        "Use an absolute path or a path relative to the program directory (for example `./lib/libmath.so`). Bare names rely on the host loader search path, which can resolve to an unintended library, and `..` segments are rejected.",
+                    ),
+                );
+            }
+        }
+        let abi_ok = |ty: &Type| {
+            matches!(
+                ty,
+                Type::Integer | Type::Float | Type::Boolean | Type::String | Type::Error
+            )
+        };
+        for p in params {
+            let Some(ty_expr) = p.ty.as_ref() else {
+                continue;
+            };
+            let ty = self.resolve_type_expr(ty_expr, &[]);
+            if !abi_ok(&ty) {
+                self.error(
+                    "E0414",
+                    "Unsupported foreign ABI type",
+                    format!(
+                        "Foreign parameter `{}` of `{}` has type `{}`, which has no defined C ABI representation.",
+                        p.name, name, ty
+                    ),
+                    span,
+                    Some(&format!(
+                        "Supported foreign types are {}. Convert values explicitly before the call; ownership is never transferred implicitly.",
+                        SUPPORTED
+                    )),
+                );
+            }
+        }
+        if let Some(ret_expr) = return_type {
+            let ty = self.resolve_type_expr(ret_expr, &[]);
+            if !abi_ok(&ty) && !matches!(ty, Type::Unit) {
+                self.error(
+                    "E0414",
+                    "Unsupported foreign ABI type",
+                    format!(
+                        "Foreign return type of `{}` is `{}`, which has no defined C ABI representation.",
+                        name, ty
+                    ),
+                    span,
+                    Some(&format!("Supported foreign types are {}.", SUPPORTED)),
+                );
+            }
         }
     }
 
@@ -3697,52 +3812,51 @@ impl SemanticAnalyzer {
                     Type::Error
                 }
             },
-            Type::Channel(elem) => match method {
-                "send" => {
-                    if self.expect_method_arity("Channel", method, 1, arg_types.len(), span)
-                        && let Some(arg) = arg_types.first()
-                    {
-                        self.expect_type(arg, &elem, args[0].span, "channel send");
+            Type::Channel(elem) => {
+                // Typed from the authoritative table shared with the language
+                // server: `CHANNEL_METHODS` is the single definition of the API.
+                let Some(spec) = syle_types::channel_method(method) else {
+                    let available: Vec<&str> = syle_types::CHANNEL_METHODS
+                        .iter()
+                        .map(|m| m.name)
+                        .collect();
+                    self.error(
+                        "E0211",
+                        "Unknown Channel method",
+                        format!("`Channel` has no method `{}`.", method),
+                        span,
+                        Some(&format!("Available channel methods: {}.", available.join(", "))),
+                    );
+                    return Type::Error;
+                };
+                if spec.arity == 1
+                    && self.expect_method_arity("Channel", method, 1, arg_types.len(), span)
+                    && let Some(arg) = arg_types.first()
+                {
+                    self.expect_type(arg, &elem, args[0].span, "channel send");
+                }
+                if spec.arity == 0 {
+                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
+                }
+                match spec.result {
+                    syle_types::BuiltinMethodResult::Unit => Type::Unit,
+                    syle_types::BuiltinMethodResult::Boolean => Type::Boolean,
+                    syle_types::BuiltinMethodResult::Integer => Type::Integer,
+                    syle_types::BuiltinMethodResult::OptionInteger => {
+                        Type::Option(Box::new(Type::Integer))
                     }
-                    Type::Unit
-                }
-                "try_send" | "send_result" => {
-                    if self.expect_method_arity("Channel", method, 1, arg_types.len(), span)
-                        && let Some(arg) = arg_types.first()
-                    {
-                        self.expect_type(arg, &elem, args[0].span, "channel send");
+                    syle_types::BuiltinMethodResult::Element => self.tctx.resolve(&elem),
+                    syle_types::BuiltinMethodResult::ResultUnitString => {
+                        Type::Result(Box::new(Type::Unit), Box::new(Type::String))
                     }
-                    Type::Result(Box::new(Type::Unit), Box::new(Type::String))
+                    syle_types::BuiltinMethodResult::ResultElementString => {
+                        Type::Result(elem, Box::new(Type::String))
+                    }
+                    syle_types::BuiltinMethodResult::ResultOptionElementString => {
+                        Type::Result(Box::new(Type::Option(elem)), Box::new(Type::String))
+                    }
                 }
-                "recv" => {
-                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
-                    *elem
-                }
-                "recv_result" => {
-                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
-                    Type::Result(elem, Box::new(Type::String))
-                }
-                "try_recv" => {
-                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
-                    Type::Result(Box::new(Type::Option(elem)), Box::new(Type::String))
-                }
-                "close" | "is_closed" | "is_empty" => {
-                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
-                    Type::Boolean
-                }
-                "len" => {
-                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
-                    Type::Integer
-                }
-                "capacity" => {
-                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
-                    Type::Option(Box::new(Type::Integer))
-                }
-                _ => {
-                    self.error("E0211", "Unknown Channel method", format!("`Channel` has no method `{}`.", method), span, None);
-                    Type::Error
-                }
-            },
+            }
             Type::TaskScope => match method {
                 "spawn" => {
                     let out_ty = self.tctx.fresh_var();
@@ -4048,10 +4162,24 @@ impl SemanticAnalyzer {
                     }
                     _ => "",
                 };
+                // `unify` reports the innermost pair that failed, which loses the
+                // surrounding container (for example a `Channel<Integer>` result
+                // checked against `Channel<String>` surfaced as bare `Integer` vs
+                // `String`). Report the compared types at their declared level.
+                let actual_top = self.tctx.resolve(actual);
+                let expected_top = self.tctx.resolve(expected);
+                let (shown_expected, shown_actual) = if a == actual_top && e == expected_top {
+                    (e, a)
+                } else {
+                    (expected_top, actual_top)
+                };
                 let mut diag = Diagnostic::error(
                     "E0202",
                     "Type mismatch",
-                    format!("Type mismatch in {}: expected `{}`, found `{}`.", context, e, a),
+                    format!(
+                        "Type mismatch in {}: expected `{}`, found `{}`.",
+                        context, shown_expected, shown_actual
+                    ),
                     span,
                 );
                 if !help.is_empty() {

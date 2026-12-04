@@ -208,18 +208,40 @@ fn build_wasm_module(ir: &IrModule) -> WasmModule {
         .funcs
         .push(start.build("_start", Some("_start"), Some(ValType::I64)));
 
-    // Thin exported wrappers for top-level user functions (for host/WAT visibility).
-    for (idx, func) in ir.functions.iter().enumerate() {
-        if idx == ir.main_fn
-            || func.name.contains("::")
-            || func.name.starts_with("__")
-            || func.num_captures > 0
-        {
+    // Host-callable wrappers for top-level functions with a scalar ABI.
+    //
+    // SYLA values inside a module are boxed i64 cell pointers, so a wrapper must
+    // convert each host argument into its boxed representation and unbox the
+    // result. Exporting the raw tagged word would hand the host a pointer it
+    // cannot interpret; only functions in `ir.exports` (all-scalar signatures)
+    // are exported at all.
+    for spec in &ir.exports {
+        let Some((idx, func)) = ir
+            .functions
+            .iter()
+            .enumerate()
+            .find(|(i, f)| *i != ir.main_fn && f.name == spec.name)
+        else {
+            continue;
+        };
+        if func.num_captures > 0 || func.params.len() != spec.params.len() {
             continue;
         }
+        let param_ty = |name: &str| match name {
+            "Float" => ValType::F64,
+            "Boolean" => ValType::I32,
+            _ => ValType::I64,
+        };
+        let ret_ty = match spec.ret.as_str() {
+            "Integer" => Some(ValType::I64),
+            "Float" => Some(ValType::F64),
+            "Boolean" => Some(ValType::I32),
+            "Unit" => None,
+            _ => continue,
+        };
         let target_idx = import_count + idx as u32;
-        let argc = func.params.len();
-        let mut w = FnBuilder::new(vec![ValType::I64; argc]);
+        let argc = spec.params.len();
+        let mut w = FnBuilder::new(spec.params.iter().map(|name| param_ty(name)).collect());
         if argc == 0 {
             w.emit(WInstr::I32Const(0));
         } else {
@@ -227,19 +249,52 @@ fn build_wasm_module(ir: &IrModule) -> WasmModule {
             w.emit(WInstr::I32Const((argc * 8) as i32));
             w.emit(WInstr::Call(rt.alloc));
             w.emit(WInstr::LocalSet(buf));
-            for p in 0..argc {
+            for (p, ty) in spec.params.iter().enumerate() {
                 w.emit(WInstr::LocalGet(buf));
                 w.emit(WInstr::LocalGet(p as u32));
+                match ty.as_str() {
+                    "Float" => {
+                        w.emit(WInstr::Call(rt.new_float));
+                    }
+                    "Boolean" => {
+                        w.emit(WInstr::Call(rt.new_bool));
+                    }
+                    _ => {
+                        w.emit(WInstr::Call(rt.new_int));
+                    }
+                }
                 w.emit(WInstr::I64Store((p * 8) as u32));
             }
             w.emit(WInstr::LocalGet(buf));
         }
         w.emit(WInstr::I32Const(argc as i32));
         w.emit(WInstr::Call(target_idx));
-        let export_name = func.name.clone();
+        // Unbox the returned cell: tag/payload live at offset 8 of a 24-byte cell.
+        match spec.ret.as_str() {
+            "Integer" => {
+                w.emit(WInstr::I32WrapI64);
+                w.emit(WInstr::I64Load(8));
+            }
+            "Float" => {
+                w.emit(WInstr::I32WrapI64);
+                w.emit(WInstr::I64Load(8));
+                w.emit(WInstr::F64ReinterpretI64);
+            }
+            "Boolean" => {
+                w.emit(WInstr::I32WrapI64);
+                w.emit(WInstr::I64Load(8));
+                w.emit(WInstr::I64Eqz);
+                w.emit(WInstr::I32Eqz);
+            }
+            "Unit" => {
+                w.emit(WInstr::Drop);
+            }
+            _ => continue,
+        }
+        let export_name = spec.name.clone();
         module
             .funcs
-            .push(w.build(&export_name, Some(&export_name), Some(ValType::I64)));
+            .push(w.build(&export_name, Some(&export_name), ret_ty));
     }
 
     module
@@ -788,6 +843,7 @@ mod tests {
             extern_fns: vec![],
             extern_sigs: vec![],
             tests: vec![],
+            exports: vec![],
         }
     }
 

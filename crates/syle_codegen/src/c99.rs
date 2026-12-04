@@ -54,6 +54,84 @@ pub fn emit_c99(module: &IrModule) -> String {
     out
 }
 
+/// Compiles a small C source file into a shared library using the same host C
+/// compiler discovery and MSVC environment as the C99 backend.
+///
+/// This exists so foreign-library fixtures and local foreign-library packages can
+/// be built reproducibly on the host without a second build system. It performs
+/// no dependency installation and compiles exactly the file it is given.
+pub fn compile_c_shared_library(
+    src: &Path,
+    out_dir: &Path,
+    stem: &str,
+) -> Result<PathBuf, String> {
+    if !src.is_file() {
+        return Err(format!("C source `{}` does not exist.", src.display()));
+    }
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("Failed creating `{}`: {}", out_dir.display(), e))?;
+    let cc_bin = find_c_compiler().ok_or_else(|| {
+        "No C compiler found (`cc`, `clang`, `gcc`, `cl`, VS MSVC, or `SYLE_CC`).".to_string()
+    })?;
+    let is_cl = cc_bin
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("cl"));
+    let lib_path = if is_cl {
+        let lib_path = out_dir.join(format!("{}.dll", stem));
+        let obj_path = out_dir.join(format!("{}.obj", stem));
+        let mut cmd = Command::new(&cc_bin);
+        #[cfg(windows)]
+        configure_msvc_command_env(&mut cmd, &cc_bin);
+        let out = cmd
+            .arg("/nologo")
+            .arg("/LD")
+            .arg("/utf-8")
+            .arg(format!("/Fo:{}", obj_path.display()))
+            .arg(src)
+            .arg(format!("/Fe:{}", lib_path.display()))
+            .output()
+            .map_err(|e| format!("Failed to invoke `{}`: {}", cc_bin.display(), e))?;
+        if !out.status.success() {
+            return Err(format!(
+                "C shared-library compilation failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        lib_path
+    } else {
+        let lib_path = if cfg!(target_os = "macos") {
+            out_dir.join(format!("lib{}.dylib", stem))
+        } else {
+            out_dir.join(format!("lib{}.so", stem))
+        };
+        let out = Command::new(&cc_bin)
+            .arg("-shared")
+            .arg("-fPIC")
+            .arg(src)
+            .arg("-o")
+            .arg(&lib_path)
+            .output()
+            .map_err(|e| format!("Failed to invoke `{}`: {}", cc_bin.display(), e))?;
+        if !out.status.success() {
+            return Err(format!(
+                "C shared-library compilation failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        lib_path
+    };
+    if !lib_path.is_file() {
+        return Err(format!(
+            "C compiler reported success but `{}` was not produced.",
+            lib_path.display()
+        ));
+    }
+    Ok(lib_path)
+}
+
 /// Locates a C compiler (`SYLE_CC`, `cc`, `clang`, `gcc`, `cl` on `PATH`, or
 /// Visual Studio MSVC `cl.exe` on Windows).
 pub fn find_c_compiler() -> Option<PathBuf> {

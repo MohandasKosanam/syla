@@ -3830,35 +3830,36 @@ fn lookup_builtin_method(receiver_ty: &Type, method: &str) -> Option<ResolvedTar
                 _ => None,
             }
         }
-        Type::Channel(elem) => match method {
-            "send" => mk(format!("fn Channel.send(&self, item: {}) -> Unit", elem), Type::Unit, false),
-            "try_send" => mk(
-                format!("fn Channel.try_send(&self, item: {}) -> Result<Unit, String>", elem),
-                Type::Result(Box::new(Type::Unit), Box::new(Type::String)),
-                false,
-            ),
-            "send_result" => mk(
-                format!("fn Channel.send_result(&self, item: {}) -> Result<Unit, String>", elem),
-                Type::Result(Box::new(Type::Unit), Box::new(Type::String)),
-                false,
-            ),
-            "recv" => mk(format!("fn Channel.recv(&self) -> {}", elem), (**elem).clone(), false),
-            "recv_result" => mk(
-                format!("fn Channel.recv_result(&self) -> Result<{}, String>", elem),
-                Type::Result(elem.clone(), Box::new(Type::String)),
-                false,
-            ),
-            "try_recv" => mk(
-                format!("fn Channel.try_recv(&self) -> Result<Option<{}>, String>", elem),
-                Type::Result(Box::new(Type::Option(elem.clone())), Box::new(Type::String)),
-                false,
-            ),
-            "close" => mk("fn Channel.close(&self) -> Boolean".into(), Type::Boolean, false),
-            "is_closed" => mk("fn Channel.is_closed(&self) -> Boolean".into(), Type::Boolean, false),
-            "len" => mk("fn Channel.len(&self) -> Integer".into(), Type::Integer, false),
-            "is_empty" => mk("fn Channel.is_empty(&self) -> Boolean".into(), Type::Boolean, false),
-            "capacity" => mk("fn Channel.capacity(&self) -> Option<Integer>".into(), Type::Option(Box::new(Type::Integer)), false),
-            _ => None,
+        // Rendered from the authoritative table shared with `syle_sema`, so an
+        // editor can never offer (or describe) a method the compiler rejects.
+        Type::Channel(elem) => match syle_types::channel_method(method) {
+            Some(spec) => {
+                let result_ty = match spec.result {
+                    syle_types::BuiltinMethodResult::Unit => Type::Unit,
+                    syle_types::BuiltinMethodResult::Boolean => Type::Boolean,
+                    syle_types::BuiltinMethodResult::Integer => Type::Integer,
+                    syle_types::BuiltinMethodResult::OptionInteger => {
+                        Type::Option(Box::new(Type::Integer))
+                    }
+                    syle_types::BuiltinMethodResult::Element => (**elem).clone(),
+                    syle_types::BuiltinMethodResult::ResultUnitString => {
+                        Type::Result(Box::new(Type::Unit), Box::new(Type::String))
+                    }
+                    syle_types::BuiltinMethodResult::ResultElementString => {
+                        Type::Result(elem.clone(), Box::new(Type::String))
+                    }
+                    syle_types::BuiltinMethodResult::ResultOptionElementString => Type::Result(
+                        Box::new(Type::Option(elem.clone())),
+                        Box::new(Type::String),
+                    ),
+                };
+                mk(
+                    syle_types::channel_method_signature(spec, elem),
+                    result_ty,
+                    false,
+                )
+            }
+            None => None,
         },
         Type::TaskScope => match method {
             "spawn" => mk("fn TaskScope.spawn(&self, worker: fn() -> T) -> Task<T>".into(), Type::Task(Box::new(Type::Any)), false),

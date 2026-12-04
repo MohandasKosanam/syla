@@ -602,6 +602,22 @@ fn cancellation_recovery_application_qualifies() {
 }
 
 #[test]
+fn typed_channel_mesh_application_qualifies() {
+    // SYLA-005 Phase A/P: typed channels only accept their declared element type.
+    // Jobs 4, 5, 6 square to 16, 25, 36 -> 77; the batch [2, 3, 5, 7] sums to 17
+    // and has 4 elements after being drained from a `Channel<List<Integer>>`.
+    assert_app_matches(
+        "typed_channel_mesh",
+        &app("21_typed_channel_mesh.syla"),
+        &[
+            "77|v=4 square=16|v=5 square=25|v=6 square=36",
+            "17",
+            "0",
+        ],
+    );
+}
+
+#[test]
 fn typed_event_dispatch_application_qualifies() {
     // Guard/Apply/Audit in registration order over six events: 5 accepted,
     // 1 rejected (+70 over the 100 limit), balance -20, 5 audited.

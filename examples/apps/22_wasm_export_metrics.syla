@@ -1,0 +1,42 @@
+Edition 2026.
+
+// SYLA-005 application 22: a WebAssembly module exported to a JavaScript host.
+//
+// The top-level functions below are exported by the WebAssembly backend with
+// i64 signatures, so a JavaScript adapter can invoke them directly. The module
+// is built with the explicit single-threaded profile; it starts no tasks and
+// opens no channels, so it does not depend on concurrency that WebAssembly
+// cannot provide.
+//
+// Independent expected results:
+//   weighted(3, 4)        = 3*10 + 4*25 = 130
+//   clamp_percent(140)    = 100, clamp_percent(-5) = 0, clamp_percent(72) = 72
+//   triangular(10)        = 55
+//   fahrenheit_tenths(21) = ((21*9/5)+32)*10 = 690  (integer tenths of °F;
+//                           integer division truncates 189/5 to 37)
+
+fn weighted(base: Integer, units: Integer) -> Integer {
+    return base * 10 + units * 25.
+}
+
+fn clamp_percent(raw: Integer) -> Integer {
+    if raw < 0 {
+        return 0.
+    }
+    if raw > 100 {
+        return 100.
+    }
+    return raw.
+}
+
+fn triangular(n: Integer) -> Integer {
+    return n * (n + 1) / 2.
+}
+
+fn fahrenheit_tenths(celsius: Integer) -> Integer {
+    return (celsius * 9 / 5 + 32) * 10.
+}
+
+// `_start` output is intentionally minimal: the host adapter is the consumer of
+// this module's computations.
+Yield weighted(3, 4).

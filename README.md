@@ -108,13 +108,14 @@ Measured via `syle bench benchmarks --iterations 5` (process-per-run wall time f
 - [Security Architecture & Boundaries](docs/SECURITY.md)
 - [Compatibility & Stability Policy](docs/COMPATIBILITY.md)
 - [Formal Grammar (EBNF)](docs/GRAMMAR.ebnf)
-- [Diagnostic Code Reference (`E0001`–`E0403`)](docs/DIAGNOSTICS.md)
+- [Diagnostic Code Reference (`E0001`–`E0415`)](docs/DIAGNOSTICS.md)
 - [Compiler Architecture & Bootstrap Status](docs/ARCHITECTURE.md)
 - [Benchmarks](docs/BENCHMARKS.md)
 - [Live Browser WASM Playground (GitHub Pages)](https://mohandaskosanam.github.io/syle-a/) / [Source](playground/index.html)
 - [VS Code Extension](editors/vscode/)
 - [Conformance Suite](conformance/spec_suite.syla)
-- [Application Qualification Suite](examples/apps/) — 8 applications + 3 dual English/concise pairs
+- [Application Qualification Suite](examples/apps/) — 22 applications + dual English/concise pairs
+- [Interoperability Architecture](docs/INTEROPERABILITY.md) — C ABI, Python, WebAssembly/JavaScript, packages
 - [Backend Support Matrix](docs/BACKENDS.md)
 
 ---

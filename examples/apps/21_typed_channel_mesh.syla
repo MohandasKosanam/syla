@@ -1,0 +1,57 @@
+Edition 2026.
+
+// SYLA-005 application 21: a typed channel mesh.
+//
+// Every channel carries a declared element type, so a payload of the wrong type
+// is a compile error rather than a runtime surprise: `jobs` carries Integer
+// values, `results` carries String reports, and `batches` carries
+// `List<Integer>` values. The worker is generic over its channel parameters.
+//
+// Independent expected results: jobs 4, 5, 6 squared are 16, 25, 36 -> 77.
+// The batch [2, 3, 5, 7] has 4 elements and sums to 17.
+
+fn square_all(borrow jobs: Channel<Integer>, borrow results: Channel<String>) -> Integer {
+    let mut total = 0.
+    Repeat 3 times:
+        let value = jobs.recv().
+        let squared = value * value.
+        total += squared.
+        results.send("v=" + to_string(value) + " square=" + to_string(squared)).
+    End.
+    return total.
+}
+
+fn batch_total(borrow batches: Channel<List<Integer>>) -> Integer {
+    let values = batches.recv().
+    let mut total = 0.
+    For value in values do:
+        total += value.
+    End.
+    return total.
+}
+
+let jobs: Channel<Integer> = Channel::bounded(3).
+let results: Channel<String> = Channel::bounded(3).
+let batches: Channel<List<Integer>> = Channel::bounded(2).
+
+let outcome = TaskScope::run(fn(scope) {
+    let worker = scope.spawn(fn() {
+        return square_all(jobs, results).
+    }).
+    jobs.send(4).
+    jobs.send(5).
+    jobs.send(6).
+    let first = results.recv().
+    let second = results.recv().
+    let third = results.recv().
+    let total = await worker.
+    return to_string(total) + "|" + first + "|" + second + "|" + third.
+}).
+
+Yield outcome.unwrap().
+
+// The element type survives the nested generic position: a list payload must
+// have Integer elements, and the receiver gets a real List<Integer> back.
+batches.send([2, 3, 5, 7]).
+Yield batch_total(batches).
+Yield batches.len().

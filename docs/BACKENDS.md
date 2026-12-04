@@ -36,7 +36,10 @@ Legend: **E** = executed and compared against an independently expected result,
 | Console input (`sys::read_line`, `sys::read_line_opt`) | E | E | E | E | `console_io::eof_loop_parity_across_backends` with EOF on all four |
 | `spawn` / `await` / `Channel` | E (threads) | E (threads) | E (explicit single-threaded profile only) | — | VM/native use real `std::thread` (`execution_model` tests). WASM refuses these programs with `E0412` unless `--execution-profile single-threaded` is passed, in which case bodies run inline and empty receives trap (`wasm_execution_profile`). C99 fails at runtime with "Unsupported builtin in C99 backend" |
 | `py::eval_json` / `py::call` | E | S | — | — | `ffi_and_packages` executes CPython 3.14.10; native emits the same bridge source |
-| C-ABI `Extern "C"` FFI | E | E | — | — | `ffi_and_packages::c_abi_dynamic_ffi_works_across_vm_and_native_and_enforces_capability` |
+| C-ABI `Extern "C"` FFI (Integer/Float/Boolean/Text) | E | E | — | — | `ffi_and_packages::c_abi_dynamic_ffi_works_across_vm_and_native_and_enforces_capability`; `interop_applications::c_numerical_library_application_qualifies_on_vm_and_native` calls a real C shared library built with the host compiler |
+| Foreign signature validation (`E0413`–`E0415`) | E | E | E (static) | E (static) | `ffi_contract` rejects unsupported ABI types, non-`C` ABIs and unconfined library paths before any backend runs |
+| Channel element-type enforcement | E | E | E (static) | E (static) | `channel_typing` (mixed inferred payloads, annotations, nested and generic channel types) plus application 21 |
+| Host-callable WASM exports (scalar ABI) | — | — | E | — | `interop_applications::javascript_host_invokes_scalar_wasm_exports` loads the module in Node.js and compares six export results with independently derived values |
 | Runtime trap / assert failure exits non-zero | E | E | E | E | `backend_parity::differential_parity_runtime_trap_fails_across_all_backends` |
 
 ## Intentional backend boundaries
@@ -78,4 +81,12 @@ SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test semantic_edge_cases
 SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test console_io
 SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test applications
 SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test backend_parity
+SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test channel_typing
+SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test ffi_contract
+SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test interop_applications
+SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test package_resolution
 ```
+
+`interop_applications` prints an explicit `SKIPPED` line and returns if the host
+C compiler or Node.js is genuinely absent; that is recorded as an unavailable
+check, not as a pass.

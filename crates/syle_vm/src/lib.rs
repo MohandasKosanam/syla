@@ -1223,6 +1223,7 @@ mod tests {
 
     fn run_single_fn(funcs: Vec<IrFunction>, main_fn: usize) -> Result<VmResult, String> {
         let module = IrModule {
+            exports: vec![],
             functions: funcs,
             main_fn,
             capabilities: HashSet::new(),

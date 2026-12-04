@@ -221,6 +221,40 @@ End.
 - **C99** has no task or channel runtime: such a program exits non-zero with
   `Unsupported builtin in C99 backend` instead of emulating concurrency.
 
+### Channel element types
+
+`Channel<T>` is generic and the element type is semantically meaningful:
+
+- `channel()`, `Channel::new()` and `Channel::bounded(n)` are generic in `T`.
+  Each call site gets its own element type variable, fixed by the first
+  `send`/`try_send`/`send_result`, by an explicit annotation
+  (`let ch: Channel<Integer> = ...`), by a declared parameter type, or by a
+  declared return type.
+- Once fixed, every send is checked against that element type (`E0202`) and
+  `recv`, `recv_result` and `try_recv` yield that type (or `Result<...>` of it).
+  A channel declared to carry `Integer` rejects a `String` payload; no implicit
+  conversion exists.
+- A freshly constructed channel that nothing constrains stays polymorphic, like
+  an empty collection. It can flow to any `Channel<T>` declaration, and every
+  send through that declaration is then checked against `T`.
+- Runtime representations are type-erased. The static check is the guarantee;
+  no runtime tag is added, because no dynamic boundary can observe a wrong
+  payload through a checked program.
+- `Channel<Any>` remains available as an explicit opt-out for heterogeneous
+  payloads; it must be written deliberately.
+
+### WebAssembly host exports
+
+A compiled module exports `memory`, `_start`, and typed wrappers for every
+**top-level function whose parameters and return value are all scalars**
+(`Integer` → `i64`, `Float` → `f64`, `Boolean` → `i32`, `Unit` as a return
+only). Each wrapper converts host values into the module's boxed values and
+converts the result back, so a host receives the value it expects, not an
+internal cell pointer. Functions taking or returning text, records, choices or
+collections are not exported; they are callable only from SYLA code. `_start`
+must be invoked once before calling exports, because it establishes the runtime
+state the allocator uses.
+
 ## 15. Source Tooling: Lossless Formatting
 
 - The frontend records every comment (`#`, `//`, `///`, `/* ... */`, including

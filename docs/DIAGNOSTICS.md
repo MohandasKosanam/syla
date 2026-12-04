@@ -1,4 +1,4 @@
-# Syle Diagnostic Reference (`E0001`–`E0412`)
+# Syle Diagnostic Reference (`E0001`–`E0415`)
 
 Every error produced by the Syle compiler and toolchain has a stable diagnostic code, structured byte/line/column span, human-readable message, and machine-readable JSON representation (`--diagnostic-format json`).
 
@@ -159,6 +159,9 @@ End.
 | `E0402` | Unknown security capability | Unrecognized capability name in `Require capability ...` or `syle.toml`. |
 | `E0403` | Capability denied by sandbox / audit | Capability blocked by `syle.toml` `[capabilities].deny`, `--deny-capability`, or a transitive `[dependencies]` capability policy violation. |
 | `E0412` | Unsupported WebAssembly execution profile | A program using `spawn`, `await` or channels is built for `wasm`/`wat` without `--execution-profile single-threaded`, or with `--execution-profile concurrent`, which WebAssembly cannot provide. |
+| `E0413` | Unsupported foreign ABI | A foreign declaration names an ABI other than `C` (for example `Extern "stdcall" ...`), which has no defined contract. Only the `C` ABI is supported. |
+| `E0414` | Unsupported foreign ABI type | A foreign parameter or return type has no defined C representation (`List`, `Map`, `Set`, `Option`, `Result`, `Record`, `Choice`, `Character`, `Task`, `Channel`, ...). Supported: `Integer`, `Float`, `Boolean`, `Text`/`String`, and `Unit` as a return type. Previously such a signature was silently lowered to an integer word. |
+| `E0415` | Unconfined foreign library path | A foreign declaration names an empty library path, a bare library name (which would be resolved through the host loader search order), or a path containing a `..` component. Use an absolute path or an explicit `./`-relative path. |
 
 **Example (`E0401`):**
 ```syla

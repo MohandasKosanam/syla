@@ -118,6 +118,20 @@ pub struct IrExternFn {
     pub ret: String,
 }
 
+/// A top-level function that a host may call directly, recorded with the
+/// explicit scalar ABI it was lowered from.
+///
+/// Only functions whose parameters and return value are ABI-safe scalars appear
+/// here; the WebAssembly backend emits a marshalling wrapper for each one and no
+/// wrapper at all for anything else, so a host is never offered an export whose
+/// value representation it cannot interpret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrExportFn {
+    pub name: String,
+    pub params: Vec<String>,
+    pub ret: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct IrModule {
     pub functions: Vec<IrFunction>,
@@ -126,6 +140,7 @@ pub struct IrModule {
     pub extern_fns: Vec<String>,
     pub extern_sigs: Vec<IrExternFn>,
     pub tests: Vec<IrTest>,
+    pub exports: Vec<IrExportFn>,
 }
 
 impl IrModule {
@@ -315,6 +330,55 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
         }
     }
 
+    // Host-callable exports: top-level functions with an entirely scalar ABI.
+    let mut exports = Vec::new();
+    for (idx, func) in builder.functions.iter().enumerate() {
+        if idx == main_fn
+            || func.name.contains("::")
+            || func.name.starts_with("__")
+            || func.num_captures > 0
+        {
+            continue;
+        }
+        let Some(sig) = checked.functions.get(&func.name) else {
+            continue;
+        };
+        let scalar_name = |ty: &syle_types::Type| -> Option<&'static str> {
+            match ty {
+                syle_types::Type::Integer => Some("Integer"),
+                syle_types::Type::Float => Some("Float"),
+                syle_types::Type::Boolean => Some("Boolean"),
+                _ => None,
+            }
+        };
+        let mut params = Vec::with_capacity(sig.params.len());
+        let mut ok = true;
+        for (_, _, ty) in &sig.params {
+            match scalar_name(ty) {
+                Some(name) => params.push(name.to_string()),
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let ret = match &sig.ret {
+            syle_types::Type::Unit => "Unit".to_string(),
+            other => match scalar_name(other) {
+                Some(name) => name.to_string(),
+                None => continue,
+            },
+        };
+        exports.push(IrExportFn {
+            name: func.name.clone(),
+            params,
+            ret,
+        });
+    }
+
     IrModule {
         functions: builder.functions,
         main_fn,
@@ -322,6 +386,7 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
         extern_fns: extern_names,
         extern_sigs,
         tests: builder.tests,
+        exports,
     }
 }
 

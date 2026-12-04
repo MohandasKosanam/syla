@@ -2,9 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    # `syle-autonomous-correction` is the SYLA development branch. It is listed
+    # so a future authorized push is verified by CI instead of relying on local
+    # evidence; adding it here does not push or publish anything.
+    branches: [ main, syle-autonomous-correction ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always

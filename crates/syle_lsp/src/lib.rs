@@ -669,6 +669,7 @@ fn publish_diagnostics_notification(
 mod tests {
     use syle_lexer::tokenize;
     use syle_parser::parse;
+    use syle_types::Type;
 
     use super::*;
     use std::io::Cursor;
@@ -1898,6 +1899,25 @@ let tok = CancellationToken::new().
                 "completion missing {}: {:?}",
                 expected,
                 labels
+            );
+        }
+
+        // Every method in the authoritative channel table is offered by the
+        // editor. The compiler types calls from the same table, so editor and
+        // compiler cannot drift apart silently.
+        for method in syle_types::CHANNEL_METHODS {
+            assert!(
+                labels.contains(&method.name),
+                "completion missing channel method `{}`: {:?}",
+                method.name,
+                labels
+            );
+            let signature = syle_types::channel_method_signature(method, &Type::Integer);
+            assert!(
+                signature.contains(method.name) && signature.contains("Channel."),
+                "bad rendered signature for `{}`: {}",
+                method.name,
+                signature
             );
         }
     }

@@ -200,6 +200,76 @@ impl fmt::Display for Type {
     }
 }
 
+/// Result shape of a builtin method, used by semantic analysis and by the
+/// language server so the compiler and the editor cannot disagree about the
+/// supported API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinMethodResult {
+    Unit,
+    Boolean,
+    Integer,
+    OptionInteger,
+    /// The method yields the container's element type.
+    Element,
+    ResultUnitString,
+    ResultElementString,
+    ResultOptionElementString,
+}
+
+/// One authoritative builtin method description.
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltinMethod {
+    pub name: &'static str,
+    pub arity: usize,
+    pub result: BuiltinMethodResult,
+    /// Name of the payload parameter, or `None` for a nullary method.
+    pub param: Option<&'static str>,
+}
+
+/// Authoritative `Channel<T>` method table (SYLA-005 Phase L).
+///
+/// `syle_sema` types these calls from this table and `syle_lsp` renders hover
+/// and completion from it, so a method can never exist in only one of them.
+pub const CHANNEL_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod { name: "send", arity: 1, result: BuiltinMethodResult::Unit, param: Some("item") },
+    BuiltinMethod { name: "try_send", arity: 1, result: BuiltinMethodResult::ResultUnitString, param: Some("item") },
+    BuiltinMethod { name: "send_result", arity: 1, result: BuiltinMethodResult::ResultUnitString, param: Some("item") },
+    BuiltinMethod { name: "recv", arity: 0, result: BuiltinMethodResult::Element, param: None },
+    BuiltinMethod { name: "recv_result", arity: 0, result: BuiltinMethodResult::ResultElementString, param: None },
+    BuiltinMethod { name: "try_recv", arity: 0, result: BuiltinMethodResult::ResultOptionElementString, param: None },
+    BuiltinMethod { name: "close", arity: 0, result: BuiltinMethodResult::Boolean, param: None },
+    BuiltinMethod { name: "is_closed", arity: 0, result: BuiltinMethodResult::Boolean, param: None },
+    BuiltinMethod { name: "is_empty", arity: 0, result: BuiltinMethodResult::Boolean, param: None },
+    BuiltinMethod { name: "len", arity: 0, result: BuiltinMethodResult::Integer, param: None },
+    BuiltinMethod { name: "capacity", arity: 0, result: BuiltinMethodResult::OptionInteger, param: None },
+];
+
+/// Looks up an authoritative `Channel<T>` method description.
+pub fn channel_method(name: &str) -> Option<&'static BuiltinMethod> {
+    CHANNEL_METHODS.iter().find(|m| m.name == name)
+}
+
+/// Renders the typed signature of a channel method for hover/completion text.
+pub fn channel_method_signature(method: &BuiltinMethod, elem: &Type) -> String {
+    let params = match method.param {
+        Some(p) => format!(", {}: {}", p, elem),
+        None => String::new(),
+    };
+    let ret = match method.result {
+        BuiltinMethodResult::Unit => "Unit".to_string(),
+        BuiltinMethodResult::Boolean => "Boolean".to_string(),
+        BuiltinMethodResult::Integer => "Integer".to_string(),
+        BuiltinMethodResult::OptionInteger => "Option<Integer>".to_string(),
+        BuiltinMethodResult::Element => elem.to_string(),
+        BuiltinMethodResult::ResultUnitString => "Result<Unit, String>".to_string(),
+        BuiltinMethodResult::ResultElementString => format!("Result<{}, String>", elem),
+        BuiltinMethodResult::ResultOptionElementString => {
+            format!("Result<Option<{}>, String>", elem)
+        }
+    };
+    format!("fn Channel.{}(&self{}) -> {}", method.name, params, ret)
+}
+
 /// Record field and metadata stored in the type environment.
 #[derive(Debug, Clone)]
 pub struct RecordDef {
