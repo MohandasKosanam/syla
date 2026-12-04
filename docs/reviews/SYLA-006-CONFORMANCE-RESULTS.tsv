@@ -1,0 +1,7 @@
+objective	result	evidence
+C99 Bytes	IMPLEMENTED_AND_VERIFIED	apps 23,24 VM+native+C99 match
+Native slice parity	FIXED_AND_VERIFIED	app 23 native matches
+WASM Bytes	DEFERRED	TAG_BYTES + runtime pending
+Foreign spans	DEFERRED	FFI arity expansion pending
+Opaque handles	DEFERRED	Handle type pending
+Full gate	PASSED	255 tests, clippy clean, release build
