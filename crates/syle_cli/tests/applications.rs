@@ -568,3 +568,52 @@ fn sales_report_application_qualifies() {
         ],
     );
 }
+
+#[test]
+fn bounded_pipeline_application_qualifies() {
+    // Jobs 3,6,9,12,15 through capacity 2: total 45, queue empty, close idempotent.
+    assert_app_matches(
+        "bounded_pipeline",
+        &app("17_bounded_pipeline.syla"),
+        &["45|produced|consumed:5", "0", "false", "true"],
+    );
+}
+
+#[test]
+fn structured_parallel_application_qualifies() {
+    // Sum of i^2 for i in 1..=200 = 200*201*401/6 = 2,686,700; no task outlives
+    // its scope; run_limited(2) recycles a slot for a third child.
+    assert_app_matches(
+        "structured_parallel",
+        &app("18_structured_parallel.syla"),
+        &["2686700", "0", "600"],
+    );
+}
+
+#[test]
+fn cancellation_recovery_application_qualifies() {
+    // A failing sibling cancels the scope token, which wakes the parked receiver
+    // with `Cancelled`; the scope reports failure and leaves no active task.
+    assert_app_matches(
+        "cancellation_recovery",
+        &app("19_cancellation_recovery.syla"),
+        &["true", "woke:Cancelled", "0", "true"],
+    );
+}
+
+#[test]
+fn typed_event_dispatch_application_qualifies() {
+    // Guard/Apply/Audit in registration order over six events: 5 accepted,
+    // 1 rejected (+70 over the 100 limit), balance -20, 5 audited.
+    assert_app_matches(
+        "typed_event_dispatch",
+        &app("20_typed_event_dispatch.syla"),
+        &[
+            "5",
+            "1",
+            "-20",
+            "5",
+            "ok:added|rejected:added:over-limit|ok:removed|ok:reset|ok:added|ok:removed",
+        ],
+    );
+}

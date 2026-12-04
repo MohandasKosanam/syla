@@ -130,7 +130,7 @@ Because a bounded `send` blocks, a full channel provides backpressure: the
 producer cannot run ahead of the consumer. Blocking rules out a claim of
 deadlock freedom; a program that never drains a full channel blocks forever.
 
-## 4. Backend execution profiles## 4. Backend execution profiles
+## 4. Backend execution profiles
 
 | Backend | Sequential | Tasks / channels |
 | --- | --- | --- |
@@ -172,33 +172,73 @@ It now refuses them unless the restriction is chosen deliberately.
 There is no garbage collector: ownership and deterministic drops remain the
 memory model.
 
-## 7. Event-driven slice (application 15)
+## 7. Typed event dispatch (applications 15 and 20)
 
-Events are ordinary typed values:
+Events are ordinary typed values, dispatched by an explicit ordered handler list:
 
 ```syle
-choice Event {
-    Received(String, Integer),
-    Shipped(Integer),
-}
+choice Event { Added(Integer), Removed(Integer), Reset }
+choice Handler { Guard, Apply, Audit }
 
-fn apply(event: Event, mutably borrow stock: Stock) -> Boolean { ... }
-
-for each event in events do:
-    If apply(Clone event, stock) then: ... End.
+let handlers = [Handler::Guard, Handler::Apply, Handler::Audit].
+for each event in queue do:
+    let mut rejection = None.
+    for each handler in handlers do:
+        If rejection.is_none() then:
+            rejection = dispatch(Clone handler, event, ledger).
+        End.
+    End.
 End.
 ```
 
 This is event *dispatch*, not a runtime event loop: the queue is an explicit
-`List<Event>`, handler binding is an explicit function call, ordering is list
-order, and a rejected event is reported by the handler's `Boolean` result. There
-is no hidden registration, no English-to-event inference, and no background
-dispatch thread.
+`List<Event>`, registration is the explicit `handlers` list, ordering is list
+order, the first rejection stops that event's chain, and the outcome is an
+ordinary `Option<String>` value. There is no hidden registration, no
+English-to-event inference, and no background dispatch thread. Application 20
+exercises the full pattern; application 15 is the single-handler form.
 
 ## 8. Reactive status
 
-Ordinary bindings are never reactive. `docs/reviews/SYLA-004-ENGINEERING-REPORT.md`
-records the deferred design: explicit source/derived cells, a dependency graph
-with cycle rejection, deterministic single-threaded propagation, and no hidden
+Not implemented, and deliberately so. Ordinary bindings are never reactive, and
+`docs/reviews/SYLA-004-ENGINEERING-REPORT.md` records the design that would be
+required: explicit source/derived cells, a dependency graph built from actual
+reads, cycle rejection, deterministic single-threaded propagation, and no hidden
 side effects. Until that exists, application 16 shows the supported pattern: a
-pure `recompute` function called explicitly.
+pure `recompute` function called explicitly, with the same results a reactive
+system would produce but no automatic invalidation.
+
+Calling manual recomputation "reactive" would be false; this document does not.
+
+## 9. Asynchronous execution status
+
+Not implemented. `await` is a thread **join**; it does not suspend and resume a
+computation, and there is no executor, task queue or wakeup mechanism. Genuine
+async execution requires, at minimum:
+
+1. an executor with a run queue and a park/unpark protocol;
+2. suspension points that preserve evaluation state (state machine lowering or
+   stackful continuations) in the VM, and an equivalent in native codegen;
+3. ownership rules across suspension points, so a captured value cannot be
+   observed by two resumptions after a move;
+4. cancellation integrated with suspension rather than only with channel waits;
+5. a documented policy for the WASM single-threaded profile and C99.
+
+None of those can be faked by wrapping a blocking call, so no async API is
+exposed. Structured scopes plus cooperative cancellation cover the practical
+"wait for children, then stop them" cases without that machinery.
+
+## 10. Shared execution metadata and tooling
+
+The execution API is registered once in `syle_sema` (`add_fn` / `add_generic_fn`
+for `Channel`, `TaskScope`, `CancellationToken` and `Concurrency::*`), and the
+type checker, safety analyzer, VM, native runtime, WASM runtime and LSP all
+consume that registry or mirror it deliberately:
+
+- `syle_sema` owns call signatures, parameter ownership modes and required
+  capabilities.
+- `syle_safety` owns capture and escape rules (`E0301`, `E0304`, `E0306`).
+- `syle_vm`, `syle_codegen` (native) and `syle_codegen/src/wasm_rt.rs` implement
+  the runtime contracts above; C99 rejects unsupported operations explicitly.
+- `syle_lsp` exposes the same methods for member completion and hover, including
+  the keyword-named `scope.spawn`, and indexes `.syla` documents.

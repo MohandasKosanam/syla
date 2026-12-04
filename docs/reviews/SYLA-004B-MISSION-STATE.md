@@ -4,7 +4,7 @@
 - **Branch:** `syle-autonomous-correction`
 - **Recovery Base Checkpoint:** `1fd6afa` (parent `9a0da25`), clean tree
 - **Remote Destination:** `origin` -> `https://github.com/MohandasKosanam/syle-a.git` (`main` and `v1.0.0` at `e7c8b19`; `gh` authenticated as `MohandasKosanam`)
-- **Current Phase:** Completed Phases D–F (structured task scopes, cooperative cancellation & runtime limits); continuing Phases G–O
+- **Current Phase:** Complete — Phases A–O verified; awaiting only remote CI observation
 
 ## Verified Baseline Reproduction (`1fd6afa`)
 - `git status --short`: clean working tree (0 modified/untracked files)
@@ -20,15 +20,21 @@
 - [x] Phase A: `.syla` canonical source migration + dedicated verified commit + `docs/SOURCE_EXTENSION_MIGRATION.md` (`cargo clippy --workspace --all-targets --locked -- -D warnings` exit 0; `SYLE_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast`: **215 passed, 0 failed, 0 ignored, 0 SKIPPED**)
 - [x] Phase B–C: Bounded & closeable channels, backpressure, synchronization & ownership tests (`bounded_channels`: **7/7 passed**, `syle_lsp`: **10/10 passed**, `execution_model`: **9/9 passed**, `wasm_execution_profile`: **6/6 passed**, `release_v1`: **1/1 passed**; VM + Native + WASM single-threaded + C99 rejection)
 
+- [x] Phase D–F: Structured task scopes, cooperative cancellation & runtime resource limits (`TaskScope::run`/`run_limited`, `CancellationToken`, scope-token wakeup of blocked `send`/`recv`, `MAX_ACTIVE_TASKS=1024`, teardown closes scope before join; recovered lambda-divergence ownership defect without weakening `E0301`; `structured_concurrency` **7/7**, adjacent suites 55 tests, clippy clean) — commit `69cbe12`
+- [x] Phase G: WASM refusal (`E0412`) + explicit single-threaded Node execution; C99 builds then rejects `TaskScope`/`CancellationToken` with `Unsupported builtin in C99 backend` (`wasm_execution_profile` 6/6, `backend_parity` 5/5, `c99_backend` 3/3 live)
+- [x] Phase H: async executor evaluated and deferred with explicit prerequisites (`docs/EXECUTION_MODEL.md` §9); no placeholder API, `await` documented as join
+- [x] Phase I: typed ordered event dispatch implemented and qualified (application 20; first rejection stops the chain)
+- [x] Phase J: reactive computation evaluated and deferred with design prerequisites (§8); application 16 remains explicit recompute and is not called reactive
+- [x] Phase K: shared execution metadata documented; LSP hover/completion covers `TaskScope`, `Channel`, `CancellationToken`, `Concurrency::*` and the keyword-named `spawn`; explicit `Channel<Integer>` annotations retained in hover; `syle_lsp` **11/11**
+- [x] Phase L: applications 17–20 added (bounded pipeline, structured parallel, cancellation recovery, typed events); `applications` **22/22** on VM + native
+- [x] Phase O: full gate — check exit 0, clippy `-D warnings` exit 0, **234 passed / 0 failed / 0 ignored** (53 binaries), release build exit 0
+- [x] Records: `SYLA-004B-CONFORMANCE-RESULTS.tsv`, `SYLA-004B-ENGINEERING-REPORT.md`, migration record in `docs/SOURCE_EXTENSION_MIGRATION.md`, ADR-003 in `SYLA-004B-DECISIONS.md`
+
 ## Pending Objectives
-- [x] Phase D–F: Structured task scopes, cooperative cancellation & runtime resource limits (`TaskScope::run`/`run_limited`, `CancellationToken`, scope-token wakeup of blocked `send`/`recv`, `MAX_ACTIVE_TASKS=1024`, teardown closes scope before join; recovered lambda-divergence ownership defect without weakening `E0301`; `structured_concurrency` **7/7**, adjacent suites 55 tests, clippy clean)
-- [ ] Phase G: WASM `--execution-profile` & C99 boundaries for new execution primitives
-- [ ] Phase H–J: Evaluate & implement/defer genuine async executor, typed EventBus, deterministic reactive cells
-- [ ] Phase K–N: Shared stdlib metadata, LSP function/Task/Channel hover & completion, `.syla` apps & English parity
-- [ ] Phase O & GitHub Sync: Full `--locked` verification, pre-push safety audit, push `syle-autonomous-correction` to `origin`, write `SYLA-004B-CONFORMANCE-RESULTS.tsv` & `SYLA-004B-ENGINEERING-REPORT.md`
+- [ ] Observe the remote GitHub Actions result after the push (not claimed before observation)
 
 ## Blockers
 - None.
 
 ## Exact Next Engineering Action
-1. Phase G: verify WASM single-threaded and C99 boundaries for `TaskScope`/`CancellationToken` in the dedicated tests; then Phases H–J (async executor evaluation, typed event dispatcher, reactive cells) and K–N (stdlib metadata, LSP hover/completion, `.syla` apps), followed by the full `--locked` gate, pre-push audit and GitHub push.
+1. Push `syle-autonomous-correction` after the pre-push secret/hygiene audit, verify the remote HEAD matches local HEAD, then report the observed CI result if it is accessible.

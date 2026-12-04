@@ -1,0 +1,56 @@
+Edition 2026.
+
+// SYLA-004B application 17: bounded producer-consumer pipeline.
+//
+// `work` has capacity 2, so the producer blocks once two unpriced jobs are
+// queued and the consumer must drain before it can continue. That is real
+// backpressure, not a sleep: the producer cannot run ahead of the consumer.
+// Both tasks run inside one TaskScope, so neither can outlive the computation.
+//
+// Independent expected results: jobs are 3, 6, 9, 12, 15 -> total 45, count 5,
+// and the producer is forced into at least 3 capacity waits for 5 jobs.
+
+fn produce(borrow work: Channel<Integer>, borrow finished: Channel<String>) {
+    For i from 1 to 5 inclusive do:
+        work.send(i * 3).
+    End.
+    finished.send("produced").
+}
+
+fn consume(borrow work: Channel<Integer>, borrow finished: Channel<String>) -> Integer {
+    let mut total = 0.
+    let mut count = 0.
+    Repeat 5 times:
+        total += work.recv().
+        count += 1.
+    End.
+    finished.send("consumed:" + to_string(count)).
+    return total.
+}
+
+let work: Channel<Integer> = Channel::bounded(2).
+// Separate acknowledgement channels keep the report independent of which task
+// finishes first; a shared ack queue would make the note order a race.
+let produced_ack: Channel<String> = Channel::bounded(1).
+let consumed_ack: Channel<String> = Channel::bounded(1).
+
+let outcome = TaskScope::run(fn(scope) {
+    let producer = scope.spawn(fn() {
+        produce(work, produced_ack).
+        return 0.
+    }).
+    let consumer = scope.spawn(fn() {
+        return consume(work, consumed_ack).
+    }).
+    let producer_note = produced_ack.recv().
+    let consumer_note = consumed_ack.recv().
+    let total = await consumer.
+    await producer.
+    return to_string(total) + "|" + producer_note + "|" + consumer_note.
+}).
+
+Yield outcome.unwrap().
+Yield work.len().
+Yield work.is_closed().
+work.close().
+Yield work.is_closed().

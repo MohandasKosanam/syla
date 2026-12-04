@@ -1,0 +1,49 @@
+Edition 2026.
+
+// SYLA-004B application 18: structured parallel processing with nested scopes.
+//
+// Sum of i^2 for i in 1..=200 is 200*201*401/6 = 2,686,700. The work is split
+// across two child tasks and a nested scope with two grandchildren. Every child
+// is joined before its scope returns, so `active_tasks()` is 0 afterwards even
+// though only the two top-level tasks are awaited explicitly.
+//
+// `run_limited(2, ...)` then proves that a scope can bound concurrency while
+// still recycling slots for later waves.
+
+fn sum_squares(lo: Integer, hi: Integer) -> Integer {
+    let mut sum = 0.
+    For i from lo to hi inclusive do:
+        sum += i * i.
+    End.
+    return sum.
+}
+
+let total = TaskScope::run(fn(scope) {
+    let left = scope.spawn(fn() { return sum_squares(1, 50). }).
+    let right = scope.spawn(fn() { return sum_squares(51, 100). }).
+    let first_half = (await left) + (await right).
+
+    // Nested scope: children 101..150 and 151..200 are unawaited by `outer`, yet
+    // the nested TaskScope::run joins them before returning its value.
+    let second_half = TaskScope::run(fn(inner) {
+        let a = inner.spawn(fn() { return sum_squares(101, 150). }).
+        let b = inner.spawn(fn() { return sum_squares(151, 200). }).
+        return (await a) + (await b).
+    }).
+
+    return first_half + second_half.unwrap().
+}).
+
+Yield total.unwrap().
+Yield Concurrency::active_tasks().
+
+let waves = TaskScope::run_limited(2, fn(scope) {
+    let one = scope.spawn(fn() { return 100. }).
+    let two = scope.spawn(fn() { return 200. }).
+    let first_wave = (await one) + (await two).
+    // Slots released by the first wave let a third child start under limit 2.
+    let three = scope.spawn(fn() { return 300. }).
+    return first_wave + (await three).
+}).
+
+Yield waves.unwrap().

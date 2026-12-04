@@ -1,0 +1,34 @@
+id	phase	area	backend_or_surface	cases	passed	failed	evidence
+1	A	source extension .syla	CLI + module resolver + LSP	2	2	0	cargo test --locked --test source_extension_migration
+2	A	canonical sources tracked	repository	51 files	51	0	git ls-files '*.syla' = 51, '*.syl' = 0
+3	A	formatter round trip	VM/format	5	5	0	cargo test --locked --test formatter_roundtrip
+4	A	manifest + LSP indexing	LSP	7	7	0	cargo test --locked --test manifest_and_lsp
+5	A	playground + bench	WASM playground export	2	2	0	cargo test --locked --test playground_and_bench
+6	A	self-hosting bootstrap	selfhost .syla	2	2	0	cargo test --locked --test selfhost_bootstrap
+7	B-C	bounded and closeable channels	VM + native + WASM single-threaded + C99	7	7	0	cargo test --locked --test bounded_channels
+8	B-C	channel/task execution contract	VM + native	9	9	0	cargo test --locked --test execution_model
+9	D-F	structured task scopes + cancellation	VM + native + WASM + C99	7	7	0	cargo test --locked --test structured_concurrency
+10	D-F	lambda divergence ownership regression	safety analyzer	1	1	0	structured_concurrency::lambda_return_divergence_does_not_hide_following_ownership_checks
+11	D-F	loop ownership after lambda fix	VM + native	16	16	0	cargo test --locked --test loop_ownership
+12	D-F	ownership intelligence	VM + native	13	13	0	cargo test --locked --test ownership_intelligence
+13	D-F	language conformance (spec_suite.syla)	VM + native	10	10	0	cargo test --locked --test conformance
+14	G	WASM execution profiles	WASM (Node.js live)	6	6	0	cargo test --locked --test wasm_execution_profile
+15	G	backend parity incl. C99	VM/native/C99/WASM	5	5	0	cargo test --locked --test backend_parity
+16	G	C99 backend (SYLE_REQUIRE_CC=1)	C99 (MSVC cl)	3	3	0	cargo test --locked --test c99_backend
+17	G	C99 runtime rejection of TaskScope/CancellationToken	C99 live binary	1	1	0	manual: build succeeds, run exits 1 with 'Unsupported builtin in C99 backend: CancellationToken::new'
+18	H	async executor	documented deferral	0	0	0	docs/EXECUTION_MODEL.md section 9 (prerequisites, no fake API)
+19	I	typed event dispatch	VM + native	1	1	0	applications::typed_event_dispatch_application_qualifies (app 20)
+20	J	reactive computation	documented deferral	0	0	0	docs/EXECUTION_MODEL.md section 8
+21	K	shared execution metadata	sema registry + LSP mirror	11	11	0	cargo test --locked -p syle_lsp
+22	K	LSP hover/completion for scopes/channels/tokens	LSP over .syla	1	1	0	lsp::tests::hover_and_completion_cover_scopes_channels_and_cancellation
+23	L	practical applications 1-16	VM + native	18	18	0	cargo test --locked --test applications
+24	L	practical applications 17-20	VM + native	4	4	0	applications::bounded_pipeline/structured_parallel/cancellation_recovery/typed_event_dispatch
+25	M	adversarial compiler	CLI	37	37	0	cargo test --locked --test adversarial_compiler
+26	M	security hardening	CLI	3	3	0	cargo test --locked --test security_hardening
+27	M	module system	VM	3	3	0	cargo test --locked --test module_system
+28	M	Fuzz robustness	CLI	1	1	0	cargo test --locked --test fuzz_robustness
+29	M	release metadata	CLI	1	1	0	cargo test --locked --test release_v1
+30	M	workspace unit tests	all crates	51	51	0	cargo test --workspace --locked
+31	O	full workspace gate	all	234	234	0	SYLE_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast (53 binaries, 0 ignored)
+32	O	clippy -D warnings	workspace	1	1	0	cargo clippy --workspace --all-targets --locked -- -D warnings
+33	O	release build	syle binary	1	1	0	cargo build --release --locked --bin syle

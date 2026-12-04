@@ -1,0 +1,41 @@
+Edition 2026.
+
+// SYLA-004B application 19: task failure, sibling cancellation and clean teardown.
+//
+// One child blocks on an empty channel. A second child fails an assertion. The
+// scope records the failure, cancels its token, and the blocked receiver wakes
+// with `Cancelled` instead of deadlocking. The scope still joins both children
+// and reports the failure, and no task remains active afterwards.
+//
+// The handshake channel makes the interleaving deterministic without sleeps:
+// the blocked child announces readiness before it parks, and the failing child
+// waits for that announcement before failing.
+
+let pending: Channel<Integer> = Channel::bounded(1).
+let ready: Channel<String> = Channel::new().
+let cleanup: Channel<String> = Channel::bounded(2).
+
+let outcome = TaskScope::run(fn(scope) {
+    let blocked = scope.spawn(fn() {
+        ready.send("blocked").
+        match pending.recv_result():
+            case Ok(value) => return value.
+            case Err(reason) => {
+                cleanup.send("woke:" + reason).
+                return -1.
+            }
+        end.
+    }).
+    let failing = scope.spawn(fn() {
+        If ready.recv() == "blocked" then:
+            Assert 1 == 2.
+        End.
+        return 0.
+    }).
+    return 999.
+}).
+
+Yield outcome.is_err().
+Yield cleanup.try_recv().unwrap().unwrap().
+Yield Concurrency::active_tasks().
+Yield pending.try_recv().unwrap().is_none().

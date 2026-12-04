@@ -331,8 +331,10 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
     }
 
     for builtin in [
-        "Set::new()", "Channel::new()", "Some", "None", "Ok", "Err", "len", "to_string",
-        "parse_int", "parse_float", "range", "type_of",
+        "Set::new()", "Channel::new()", "Channel::bounded", "Some", "None", "Ok", "Err", "len",
+        "to_string", "parse_int", "parse_float", "range", "type_of", "TaskScope::run",
+        "TaskScope::run_limited", "CancellationToken::new", "Concurrency::active_tasks",
+        "Concurrency::max_tasks", "Concurrency::max_channel_capacity",
     ] {
         if (word_prefix.is_empty() || builtin.to_ascii_lowercase().starts_with(&lower_prefix))
             && seen.insert(builtin.to_string())

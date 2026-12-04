@@ -1,0 +1,118 @@
+Edition 2026.
+
+// SYLA-004B application 20: typed event dispatch with ordered handlers.
+//
+// Events are a typed `choice`. Handlers are an explicit ordered list of typed
+// `Handler` values: each handler is invoked directly in registration order, and
+// the first rejection stops that event's chain. There is no hidden event loop,
+// no implicit registration and no prose-to-event inference. Ownership is
+// explicit: the dispatcher borrows the ledger, and event inspection borrows the
+// event.
+//
+// Independent expected results for the queue below:
+//   0 +40 = 40 (accepted); +70 would exceed 100 so rejected at 40;
+//   -25 = 15; Reset = 0; +30 = 30; -50 = -20 leaves a negative balance that
+//   the audit handler counts. Accepted 5, rejected 1, final balance -20.
+
+record Ledger { name: String, balance: Integer, audit: Integer.}
+
+choice Event {
+    Added(Integer),
+    Removed(Integer),
+    Reset,
+}
+
+choice Handler {
+    Guard,
+    Apply,
+    Audit,
+}
+
+fn name_of(borrow event: Event) -> String {
+    match event {
+        Event::Added(_) => return "added".
+        Event::Removed(_) => return "removed".
+        Event::Reset => return "reset".
+    }
+}
+
+fn guard_reason(borrow event: Event, borrow ledger: Ledger) -> Option<String> {
+    match event {
+        Event::Added(amount) => {
+            If ledger.balance + amount > 100 then:
+                return Some("over-limit").
+            End.
+            return None.
+        }
+        Event::Removed(amount) => {
+            If ledger.balance - amount < -50 then:
+                return Some("floor").
+            End.
+            return None.
+        }
+        Event::Reset => return None.
+    }
+}
+
+fn apply_event(borrow event: Event, mutably borrow ledger: Ledger) {
+    match event {
+        Event::Added(amount) => { ledger.balance = ledger.balance + amount. }
+        Event::Removed(amount) => { ledger.balance = ledger.balance - amount. }
+        Event::Reset => { ledger.balance = 0. }
+    }
+}
+
+// Returns None when the handler accepted the event, or Some(reason) when it
+// rejected it and the remaining handlers must be skipped.
+fn dispatch(handler: Handler, borrow event: Event, mutably borrow ledger: Ledger) -> Option<String> {
+    match handler {
+        Handler::Guard => {
+            return guard_reason(event, ledger).
+        }
+        Handler::Apply => {
+            apply_event(event, ledger).
+            return None.
+        }
+        Handler::Audit => {
+            ledger.audit = ledger.audit + 1.
+            return None.
+        }
+    }
+}
+
+let mut ledger = Ledger { name: "main", balance: 0, audit: 0 }.
+let handlers = [Handler::Guard, Handler::Apply, Handler::Audit].
+let queue = [
+    Event::Added(40),
+    Event::Added(70),
+    Event::Removed(25),
+    Event::Reset,
+    Event::Added(30),
+    Event::Removed(50),
+].
+
+let mut accepted = 0.
+let mut rejected = 0.
+let mut log = [].
+
+for each event in queue do:
+    let mut rejection = None.
+    for each handler in handlers do:
+        If rejection.is_none() then:
+            rejection = dispatch(Clone handler, event, ledger).
+        End.
+    End.
+    If rejection.is_none() then:
+        accepted += 1.
+        log.push("ok:" + name_of(event)).
+    Else:
+        rejected += 1.
+        log.push("rejected:" + name_of(event) + ":" + rejection.unwrap()).
+    End.
+End.
+
+Yield accepted.
+Yield rejected.
+Yield ledger.balance.
+Yield ledger.audit.
+Yield log.join("|").

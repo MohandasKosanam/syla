@@ -25,3 +25,37 @@ The canonical source file extension for **SYLA** is **`.syla`** (superseding `.s
 2. **Explicit deprecation diagnostic (`W0001`):** Compiling an explicit legacy `<file>.syl` input directly or resolving a module when only legacy `<mod>.syl` exists succeeds for migration ergonomics while emitting warning `W0001` (`Deprecated .syl source file extension`) recommending renaming to `.syla`.
 3. **Fail-closed ambiguity rejection (`E0120`):** If both `<mod>.syla` and legacy `<mod>.syl` exist for the same logical module import `Use module <mod>`, module resolution deterministically **rejects** the ambiguity with `E0120` (`Ambiguous module file extension`) rather than silently choosing one.
 4. **Historical logs preserved:** Pre-migration SYLA-002/003/004 reports and baseline logs under `docs/reviews/` retain `.syl` where accurately describing historical commits.
+
+## Migration Record (2026-12-04)
+
+The migration was performed on branch `syle-autonomous-correction` and landed in
+commit `4b83053` (`syla-004b phase A`), using `git mv` for all 51 tracked source
+files so their history is preserved. It is a genuine ecosystem migration, not a
+rename: the CLI, module resolver, package scaffolding, workspace discovery,
+playground loader, LSP indexing, diagnostics (`W0001`, `E0120`), CI and active
+documentation were updated together.
+
+Post-migration verification (recovery checkpoint, branch
+`syle-autonomous-correction`):
+
+- `git ls-files` contains 51 `.syla` files and 0 `.syl` files; remaining `.syl`
+  references are the deliberate legacy-compatibility paths listed below.
+- `source_extension_migration`: 2/2 — canonical compile, legacy `W0001`,
+  ambiguous `E0120`, and LSP ambiguity handling.
+- `conformance`, `formatter_roundtrip`, `manifest_and_lsp`, `playground_and_bench`,
+  `selfhost_bootstrap`, `backend_parity`, `applications`: all pass with `.syla`
+  inputs on VM, native, C99 and WebAssembly profiles.
+- `syle init` scaffolding is exercised by the workspace tests and emits
+  `src/main.syla` / `tests/basic_test.syla` with `entry = "src/main.syla"`.
+
+### Remaining limitations and removal conditions
+
+- Legacy `.syl` files are accepted deliberately, never silently: explicit input
+  produces `W0001`, and a directory containing both `helper.syla` and
+  `helper.syl` fails closed with `E0120`.
+- There is no automatic renamer for external user files; the diagnostic tells the
+  user what to rename, and `syle` never renames or overwrites a user file.
+- Removal condition for the fallback: after a documented deprecation window with
+  no remaining in-repository `.syl` files (currently true) and no reported
+  external breakage, delete the fallback and promote `W0001`/`E0120` guidance to
+  a hard error. That decision is deliberately not taken in this checkpoint.

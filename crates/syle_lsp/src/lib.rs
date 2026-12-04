@@ -1772,4 +1772,134 @@ Yield a.
             new_text
         );
     }
+    #[test]
+    fn hover_and_completion_cover_scopes_channels_and_cancellation() {
+        let mut state = LspServerState::new();
+        let _ = handle_message(
+            &mut state,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        );
+        let uri = "file:///scopes.syla";
+        let src = "Edition 2026.
+Require capability Concurrency.
+let items: Channel<Integer> = Channel::bounded(2).
+let res = TaskScope::run(fn(scope) {
+    let t = scope.spawn(fn() { return 42. }).
+    return await t.
+}).
+let tok = CancellationToken::new().
+";
+        let open = JsonValue::object([
+            ("jsonrpc", JsonValue::String("2.0".into())),
+            ("method", JsonValue::String("textDocument/didOpen".into())),
+            (
+                "params",
+                JsonValue::object([(
+                    "textDocument",
+                    JsonValue::object([
+                        ("uri", JsonValue::String(uri.into())),
+                        ("version", JsonValue::Int(1)),
+                        ("text", JsonValue::String(src.into())),
+                    ]),
+                )]),
+            ),
+        ])
+        .to_json_string();
+        let open_resps = handle_message(&mut state, &open);
+        let diag_msg = parse_json(&open_resps[0]).unwrap();
+        let diags = diag_msg
+            .get("params")
+            .unwrap()
+            .get("diagnostics")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert!(diags.is_empty(), "unexpected diagnostics: {:?}", diags);
+
+        let query = |state: &mut LspServerState, method: &str, line: i64, character: i64| -> JsonValue {
+            let msg = JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("id", JsonValue::Int(1)),
+                ("method", JsonValue::String(method.into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([("uri", JsonValue::String(uri.into()))]),
+                        ),
+                        (
+                            "position",
+                            JsonValue::object([
+                                ("line", JsonValue::Int(line)),
+                                ("character", JsonValue::Int(character)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string();
+            parse_json(&handle_message(state, &msg)[0]).unwrap()
+        };
+
+        // Hover on `spawn` reports the TaskScope method signature and task result type.
+        let spawn_hover = query(&mut state, "textDocument/hover", 4, 18);
+        let spawn_md = spawn_hover
+            .get("result")
+            .unwrap()
+            .get("contents")
+            .unwrap()
+            .get("value")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert!(
+            spawn_md.contains("TaskScope.spawn") && spawn_md.contains("Task<"),
+            "expected TaskScope.spawn hover, got: {}",
+            spawn_md
+        );
+
+        // Hover on the channel binding reports its generic element type.
+        let ch_hover = query(&mut state, "textDocument/hover", 2, 5);
+        let ch_md = ch_hover
+            .get("result")
+            .unwrap()
+            .get("contents")
+            .unwrap()
+            .get("value")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert!(
+            ch_md.contains("Channel") && ch_md.contains("Integer"),
+            "expected Channel<Integer> hover, got: {}",
+            ch_md
+        );
+
+        // Completion offers the execution builtins, including bounded channels and scopes.
+        let comp = query(&mut state, "textDocument/completion", 8, 0);
+        let labels: Vec<&str> = comp
+            .get("result")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|it| it.get("label").and_then(JsonValue::as_str))
+            .collect();
+        for expected in [
+            "Channel::bounded",
+            "TaskScope::run",
+            "TaskScope::run_limited",
+            "CancellationToken::new",
+            "Concurrency::active_tasks",
+        ] {
+            assert!(
+                labels.contains(&expected),
+                "completion missing {}: {:?}",
+                expected,
+                labels
+            );
+        }
+    }
+
 }

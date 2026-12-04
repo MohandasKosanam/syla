@@ -3141,7 +3141,14 @@ fn find_method_ident_span(
         if t.span.start < search_range.start || t.span.start >= search_range.end {
             continue;
         }
-        if matches!(&t.kind, TokenKind::Ident(s) if s == method) {
+        // `spawn` is a keyword literal in the lexer, so a method named `spawn`
+        // arrives as `KwSpawn` rather than `Ident`. Accept it explicitly.
+        let is_method_name = match &t.kind {
+            TokenKind::Ident(s) => s == method,
+            TokenKind::KwSpawn => method == "spawn",
+            _ => false,
+        };
+        if is_method_name {
             let prev_is_dot = idx > 0 && matches!(tokens[idx - 1].kind, TokenKind::Dot);
             let next_is_lparen = tokens
                 .get(idx + 1)
@@ -3199,10 +3206,30 @@ fn resolve_annotated_type(ann: &TypeExpr, fallback: &Type) -> Type {
         _ => {
             if matches!(fallback, Type::Error | Type::Any | Type::TypeVar(_)) {
                 t
+            } else if type_has_erased_param(fallback) && !type_has_erased_param(&t) {
+                // The value's type was inferred with an erased parameter slot
+                // (for example `Channel<Any>` from `Channel::bounded`). The
+                // explicit annotation is strictly more precise, so keep it.
+                t
             } else {
                 fallback.clone()
             }
         }
+    }
+}
+
+/// True when a type mentions `Any` or an unresolved variable inside a container,
+/// which means an explicit annotation can refine it.
+fn type_has_erased_param(ty: &Type) -> bool {
+    match ty {
+        Type::Any | Type::TypeVar(_) => true,
+        Type::List(inner) | Type::Set(inner) | Type::Option(inner) | Type::Task(inner)
+        | Type::Channel(inner) => type_has_erased_param(inner),
+        Type::Map(k, v) => type_has_erased_param(k) || type_has_erased_param(v),
+        Type::Result(ok, err) => type_has_erased_param(ok) || type_has_erased_param(err),
+        Type::Tuple(elems) => elems.iter().any(type_has_erased_param),
+        Type::Reference { inner, .. } => type_has_erased_param(inner),
+        _ => false,
     }
 }
 
