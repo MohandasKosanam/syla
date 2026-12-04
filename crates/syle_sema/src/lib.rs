@@ -590,6 +590,51 @@ impl SemanticAnalyzer {
             Type::Channel(Box::new(Type::Any)),
             None,
         );
+        add_generic_fn(
+            funcs,
+            "TaskScope::run",
+            vec!["R"],
+            vec![(
+                "body",
+                OwnershipMode::Default,
+                Type::Function {
+                    params: vec![Type::TaskScope],
+                    ret: Box::new(Type::GenericParam("R".into())),
+                },
+            )],
+            Type::Result(Box::new(Type::GenericParam("R".into())), Box::new(Type::String)),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "TaskScope::run_limited",
+            vec!["R"],
+            vec![
+                ("max_tasks", OwnershipMode::Default, Type::Integer),
+                (
+                    "body",
+                    OwnershipMode::Default,
+                    Type::Function {
+                        params: vec![Type::TaskScope],
+                        ret: Box::new(Type::GenericParam("R".into())),
+                    },
+                ),
+            ],
+            Type::Result(Box::new(Type::GenericParam("R".into())), Box::new(Type::String)),
+            None,
+        );
+        add_fn(funcs, "CancellationToken::new", vec![], Type::CancellationToken, None);
+        add_fn(funcs, "Concurrency::active_tasks", vec![], Type::Integer, None);
+        add_fn(funcs, "Concurrency::max_tasks", vec![], Type::Integer, None);
+        add_fn(funcs, "Concurrency::max_channel_capacity", vec![], Type::Integer, None);
+        add_fn(funcs, "Concurrency::is_cancelled", vec![], Type::Boolean, None);
+        add_fn(
+            funcs,
+            "Concurrency::check_cancelled",
+            vec![],
+            Type::Result(Box::new(Type::Unit), Box::new(Type::String)),
+            None,
+        );
         add_fn(funcs, "Some", vec![("value", OwnershipMode::Default, Type::Any)], Type::Option(Box::new(Type::Any)), None);
         add_fn(funcs, "Option::Some", vec![("value", OwnershipMode::Default, Type::Any)], Type::Option(Box::new(Type::Any)), None);
         add_fn(funcs, "Ok", vec![("value", OwnershipMode::Default, Type::Any)], Type::Result(Box::new(Type::Any), Box::new(Type::String)), None);
@@ -1232,6 +1277,8 @@ impl SemanticAnalyzer {
                             .unwrap_or_else(|| self.tctx.fresh_var());
                         Type::Channel(Box::new(inner))
                     }
+                    "TaskScope" => Type::TaskScope,
+                    "CancellationToken" => Type::CancellationToken,
                     _ => {
                         let resolved_args: Vec<Type> = generics
                             .iter()
@@ -1972,13 +2019,25 @@ impl SemanticAnalyzer {
     /// inference more precise without guessing. Currently this gives closure
     /// parameters the types declared by a callee's function-typed parameter.
     fn check_expr_with_hint(&mut self, expr: &Expr, hint: &Type) -> Type {
-        if let ExprKind::Lambda { params, body, .. } = &expr.kind
+        if let ExprKind::Lambda {
+            params,
+            return_type,
+            body,
+        } = &expr.kind
             && let Type::Function {
                 params: expected,
                 ret,
             } = self.tctx.resolve(hint)
             && expected.len() == params.len()
         {
+            let prev_ret = self.current_return_type.clone();
+            let resolved_ret_hint = return_type
+                .as_ref()
+                .map(|t| {
+                    let active = self.active_type_params.clone();
+                    self.resolve_type_expr(t, &active)
+                })
+                .unwrap_or_else(|| (*ret).clone());
             self.push_scope();
             for (param, ty) in params.iter().zip(expected.iter()) {
                 let declared = param
@@ -1999,13 +2058,19 @@ impl SemanticAnalyzer {
                     },
                 );
             }
+            self.current_return_type = Some(resolved_ret_hint.clone());
             let body_ty = self.check_expr(body);
             self.pop_scope();
-            self.expect_type(&body_ty, &ret, body.span, "lambda result");
-            return Type::Function {
+            self.current_return_type = prev_ret;
+            if !expr_has_return(body) {
+                self.expect_type(&body_ty, &resolved_ret_hint, body.span, "lambda result");
+            }
+            let fn_ty = Type::Function {
                 params: expected,
-                ret,
+                ret: Box::new(self.tctx.resolve(&resolved_ret_hint)),
             };
+            self.expr_types.insert(Self::span_key(expr.span), fn_ty.clone());
+            return fn_ty;
         }
         self.check_expr(expr)
     }
@@ -3049,6 +3114,21 @@ impl SemanticAnalyzer {
                         Type::Task(inner) => *inner,
                         _ => Type::Any,
                     },
+                    "TaskScope::run" | "TaskScope::run_limited" => {
+                        let resolved_ret = self.tctx.resolve(&sig.ret.substitute(&subst));
+                        if let Type::Result(ok, _) = &resolved_ret
+                            && matches!(self.tctx.resolve(ok), Type::TaskScope)
+                        {
+                            self.error(
+                                "E0306",
+                                "TaskScope cannot escape its lexical scope",
+                                "Returning `TaskScope` from `TaskScope::run` would allow child tasks to outlive the scope.",
+                                span,
+                                Some("Return computed values or results instead of the scope handle."),
+                            );
+                        }
+                        resolved_ret
+                    }
                     _ => self.tctx.resolve(&sig.ret.substitute(&subst)),
                 };
             }
@@ -3127,12 +3207,27 @@ impl SemanticAnalyzer {
             );
         }
         let expected_ret = return_type.map(|t| self.resolve_type_expr(t, &[]));
-        self.current_return_type = expected_ret.clone();
+        let inferred_ret_var = if expected_ret.is_none() {
+            Some(self.tctx.fresh_var())
+        } else {
+            None
+        };
+        self.current_return_type = expected_ret.clone().or_else(|| inferred_ret_var.clone());
         let body_ty = self.check_expr(body);
         self.pop_scope();
         self.current_return_type = prev_ret;
         let final_ret = if let Some(exp) = expected_ret {
-            self.expect_type(&body_ty, &exp, body.span, "lambda body")
+            if !expr_has_return(body) {
+                self.expect_type(&body_ty, &exp, body.span, "lambda body")
+            } else {
+                self.tctx.resolve(&exp)
+            }
+        } else if let Some(ret_v) = inferred_ret_var {
+            if expr_has_return(body) {
+                self.tctx.resolve(&ret_v)
+            } else {
+                self.expect_type(&body_ty, &ret_v, body.span, "lambda body")
+            }
         } else {
             body_ty
         };
@@ -3645,6 +3740,64 @@ impl SemanticAnalyzer {
                 }
                 _ => {
                     self.error("E0211", "Unknown Channel method", format!("`Channel` has no method `{}`.", method), span, None);
+                    Type::Error
+                }
+            },
+            Type::TaskScope => match method {
+                "spawn" => {
+                    let out_ty = self.tctx.fresh_var();
+                    if self.expect_method_arity("TaskScope", method, 1, arg_types.len(), span) {
+                        let expected_fn = Type::Function {
+                            params: vec![],
+                            ret: Box::new(out_ty.clone()),
+                        };
+                        self.expect_type(&arg_types[0], &expected_fn, args[0].span, "`TaskScope.spawn` worker");
+                    }
+                    Type::Task(Box::new(self.tctx.resolve(&out_ty)))
+                }
+                "cancel" | "is_cancelled" => {
+                    self.expect_method_arity("TaskScope", method, 0, arg_types.len(), span);
+                    Type::Boolean
+                }
+                "token" => {
+                    self.expect_method_arity("TaskScope", method, 0, arg_types.len(), span);
+                    Type::CancellationToken
+                }
+                "active_tasks" => {
+                    self.expect_method_arity("TaskScope", method, 0, arg_types.len(), span);
+                    Type::Integer
+                }
+                _ => {
+                    self.error("E0211", "Unknown TaskScope method", format!("`TaskScope` has no method `{}`.", method), span, None);
+                    Type::Error
+                }
+            },
+            Type::CancellationToken => match method {
+                "cancel" | "is_cancelled" => {
+                    self.expect_method_arity("CancellationToken", method, 0, arg_types.len(), span);
+                    Type::Boolean
+                }
+                "check" => {
+                    self.expect_method_arity("CancellationToken", method, 0, arg_types.len(), span);
+                    Type::Result(Box::new(Type::Unit), Box::new(Type::String))
+                }
+                "child" => {
+                    self.expect_method_arity("CancellationToken", method, 0, arg_types.len(), span);
+                    Type::CancellationToken
+                }
+                "run" => {
+                    let out_ty = self.tctx.fresh_var();
+                    if self.expect_method_arity("CancellationToken", method, 1, arg_types.len(), span) {
+                        let expected_fn = Type::Function {
+                            params: vec![],
+                            ret: Box::new(out_ty.clone()),
+                        };
+                        self.expect_type(&arg_types[0], &expected_fn, args[0].span, "`CancellationToken.run` callback");
+                    }
+                    self.tctx.resolve(&out_ty)
+                }
+                _ => {
+                    self.error("E0211", "Unknown CancellationToken method", format!("`CancellationToken` has no method `{}`.", method), span, None);
                     Type::Error
                 }
             },
@@ -4251,6 +4404,40 @@ fn is_irrefutable_pattern(pat: &Pattern) -> bool {
         Pattern::Wildcard(_) | Pattern::Ident(_, _) => true,
         Pattern::Tuple(elems, _) => elems.iter().all(is_irrefutable_pattern),
         Pattern::Record { .. } | Pattern::Literal(_, _) | Pattern::Variant { .. } => false,
+    }
+}
+
+fn stmt_list_has_return(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match &s.kind {
+        StmtKind::Return(_) => true,
+        StmtKind::Expr(e) => expr_has_return(e),
+        StmtKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            stmt_list_has_return(then_branch)
+                || else_branch.as_deref().is_some_and(stmt_list_has_return)
+        }
+        StmtKind::While { body, .. } | StmtKind::ForEach { body, .. } | StmtKind::ForRange { body, .. } => {
+            stmt_list_has_return(body)
+        }
+        _ => false,
+    })
+}
+
+fn expr_has_return(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block { stmts, tail } => {
+            stmt_list_has_return(stmts) || tail.as_deref().is_some_and(expr_has_return)
+        }
+        ExprKind::IfExpr {
+            then_expr,
+            else_expr,
+            ..
+        } => expr_has_return(then_expr) || expr_has_return(else_expr),
+        ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_has_return(&a.body)),
+        _ => false,
     }
 }
 

@@ -1340,6 +1340,16 @@ impl<'a> SafetyAnalyzer<'a> {
                         self.check_expr_borrow(a);
                     }
                 }
+                if matches!(inner_recv_ty, Type::TaskScope)
+                    && method == "spawn"
+                    && let Some(a) = args.first()
+                    && let ExprKind::Lambda { params, body, .. } = &a.kind
+                {
+                    let mut bound: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+                    let mut captures = Vec::new();
+                    collect_free_vars_in_expr(body, &mut bound, &mut captures);
+                    self.finalize_spawn_capture_check(captures, a.span);
+                }
             }
             ExprKind::FieldAccess { object, .. } => self.check_expr_borrow(object),
             ExprKind::Index { object, index } => {
@@ -1371,6 +1381,9 @@ impl<'a> SafetyAnalyzer<'a> {
                     Type::Function { params: pts, .. } => pts,
                     _ => Vec::new(),
                 };
+                // A lambda body has its own control flow: a `return` inside a closure
+                // must not make the enclosing statement's following code unreachable.
+                let prev_diverged = self.diverged;
                 self.push_scope();
                 for (i, p) in params.iter().enumerate() {
                     let pty = param_tys.get(i).cloned().unwrap_or(Type::Any);
@@ -1384,6 +1397,7 @@ impl<'a> SafetyAnalyzer<'a> {
                 // Lambda body evaluates to return value, so returning a non-Copy capture moves it!
                 self.check_expr_move(body);
                 self.pop_scope();
+                self.diverged = prev_diverged;
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.check_match_expr(scrutinee, arms, false);
@@ -1453,6 +1467,11 @@ impl<'a> SafetyAnalyzer<'a> {
         self.pop_scope();
         self.diverged = prev_diverged;
 
+        self.finalize_spawn_capture_check(captures, spawn_span);
+    }
+
+    fn finalize_spawn_capture_check(&mut self, captures: Vec<(String, Span)>, spawn_span: Span) {
+
         let mut seen_moved = HashSet::new();
         for (cap_name, cap_span) in captures {
             if !seen_moved.insert(cap_name.clone()) {
@@ -1480,7 +1499,11 @@ impl<'a> SafetyAnalyzer<'a> {
                 continue;
             }
 
-            if matches!(ty, Type::Channel(_)) || ty.is_copy() {
+            if matches!(
+                ty,
+                Type::Channel(_) | Type::TaskScope | Type::CancellationToken
+            ) || ty.is_copy()
+            {
                 continue;
             }
 

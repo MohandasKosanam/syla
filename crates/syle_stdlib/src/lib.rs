@@ -1,12 +1,14 @@
 //! Modular Syle runtime values, standard library modules, JSON engine, and capability sandbox.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use syle_types::Capability;
@@ -50,6 +52,225 @@ impl RuntimePolicy {
 }
 
 pub const MAX_CHANNEL_CAPACITY: usize = 1_000_000;
+pub const MAX_ACTIVE_TASKS: usize = 1024;
+
+static ACTIVE_TASK_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+pub fn active_task_count() -> usize {
+    ACTIVE_TASK_COUNT.load(Ordering::SeqCst)
+}
+
+/// RAII slot accounting active spawned OS threads against `MAX_ACTIVE_TASKS`.
+pub struct ActiveTaskGuard {
+    _private: (),
+}
+
+impl Drop for ActiveTaskGuard {
+    fn drop(&mut self) {
+        ACTIVE_TASK_COUNT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn try_acquire_task_slot() -> Result<ActiveTaskGuard, String> {
+    let mut cur = ACTIVE_TASK_COUNT.load(Ordering::SeqCst);
+    loop {
+        if cur >= MAX_ACTIVE_TASKS {
+            return Err(format!(
+                "Resource limit exceeded: active task count reached MAX_ACTIVE_TASKS ({})",
+                MAX_ACTIVE_TASKS
+            ));
+        }
+        match ACTIVE_TASK_COUNT.compare_exchange_weak(
+            cur,
+            cur + 1,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => return Ok(ActiveTaskGuard { _private: () }),
+            Err(observed) => cur = observed,
+        }
+    }
+}
+
+thread_local! {
+    static CURRENT_CANCEL_TOKEN: RefCell<Option<Arc<SyleCancelToken>>> = const { RefCell::new(None) };
+}
+
+pub fn current_cancel_token() -> Option<Arc<SyleCancelToken>> {
+    CURRENT_CANCEL_TOKEN.with(|c| c.borrow().clone())
+}
+
+pub struct CancelScopeGuard {
+    prev: Option<Arc<SyleCancelToken>>,
+}
+
+impl Drop for CancelScopeGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        CURRENT_CANCEL_TOKEN.with(|c| {
+            *c.borrow_mut() = prev;
+        });
+    }
+}
+
+pub fn enter_cancel_token(tok: Option<Arc<SyleCancelToken>>) -> CancelScopeGuard {
+    let prev = CURRENT_CANCEL_TOKEN.with(|c| {
+        let mut guard = c.borrow_mut();
+        let old = guard.take();
+        *guard = tok;
+        old
+    });
+    CancelScopeGuard { prev }
+}
+
+/// Cooperative cancellation token supporting parent-to-child propagation and channel waiter wakeup.
+#[derive(Debug)]
+pub struct SyleCancelToken {
+    cancelled: AtomicBool,
+    waiters: Mutex<Vec<Weak<SyleChannel>>>,
+    children: Mutex<Vec<Weak<SyleCancelToken>>>,
+}
+
+impl SyleCancelToken {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cancelled: AtomicBool::new(false),
+            waiters: Mutex::new(Vec::new()),
+            children: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn child(self: &Arc<Self>) -> Arc<Self> {
+        let ch = Arc::new(Self {
+            cancelled: AtomicBool::new(self.is_cancelled()),
+            waiters: Mutex::new(Vec::new()),
+            children: Mutex::new(Vec::new()),
+        });
+        let mut kids = self.children.lock().unwrap();
+        kids.retain(|w| w.strong_count() > 0);
+        kids.push(Arc::downgrade(&ch));
+        if self.is_cancelled() {
+            ch.cancelled.store(true, Ordering::SeqCst);
+        }
+        ch
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn register_channel(&self, ch: &Arc<SyleChannel>) {
+        let mut w = self.waiters.lock().unwrap();
+        w.retain(|weak| weak.strong_count() > 0);
+        let ptr = Arc::as_ptr(ch);
+        if !w.iter().any(|existing| existing.as_ptr() == ptr) {
+            w.push(Arc::downgrade(ch));
+        }
+    }
+
+    pub fn cancel(&self) -> bool {
+        let was = self.cancelled.swap(true, Ordering::SeqCst);
+        let channels = {
+            let mut w = self.waiters.lock().unwrap();
+            let live: Vec<Arc<SyleChannel>> = w.iter().filter_map(|x| x.upgrade()).collect();
+            w.retain(|x| x.strong_count() > 0);
+            live
+        };
+        for ch in channels {
+            ch.notify_all();
+        }
+        let kids = {
+            let mut c = self.children.lock().unwrap();
+            let live: Vec<Arc<SyleCancelToken>> = c.iter().filter_map(|x| x.upgrade()).collect();
+            c.retain(|x| x.strong_count() > 0);
+            live
+        };
+        for child in kids {
+            child.cancel();
+        }
+        !was
+    }
+}
+
+/// Structured lexical task scope bounding child task lifetimes and propagating failures.
+#[derive(Debug)]
+pub struct SyleTaskScope {
+    pub token: Arc<SyleCancelToken>,
+    pub active: AtomicBool,
+    pub children: Mutex<Vec<TaskHandle>>,
+    pub first_error: Mutex<Option<String>>,
+    pub in_flight: AtomicUsize,
+    pub max_tasks: Option<usize>,
+}
+
+impl SyleTaskScope {
+    pub fn new(max_tasks: Option<i64>) -> Result<Arc<Self>, String> {
+        let limit = match max_tasks {
+            Some(m) => {
+                if m < 1 || m as u64 > MAX_ACTIVE_TASKS as u64 {
+                    return Err(format!(
+                        "TaskScope::run_limited max_tasks must be between 1 and {}, got {}",
+                        MAX_ACTIVE_TASKS, m
+                    ));
+                }
+                Some(m as usize)
+            }
+            None => None,
+        };
+        let parent_tok = current_cancel_token()
+            .map(|p| p.child())
+            .unwrap_or_else(SyleCancelToken::new);
+        Ok(Arc::new(Self {
+            token: parent_tok,
+            active: AtomicBool::new(true),
+            children: Mutex::new(Vec::new()),
+            first_error: Mutex::new(None),
+            in_flight: AtomicUsize::new(0),
+            max_tasks: limit,
+        }))
+    }
+
+    pub fn acquire_child_slot(&self) -> Result<(), String> {
+        if !self.active.load(Ordering::SeqCst) {
+            return Err("TaskScope expired: cannot spawn after scope exit".to_string());
+        }
+        if let Some(limit) = self.max_tasks {
+            let mut cur = self.in_flight.load(Ordering::SeqCst);
+            loop {
+                if cur >= limit {
+                    return Err(format!(
+                        "Resource limit exceeded: scope active task count reached limit ({})",
+                        limit
+                    ));
+                }
+                match self.in_flight.compare_exchange_weak(
+                    cur,
+                    cur + 1,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) {
+                    Ok(_) => return Ok(()),
+                    Err(obs) => cur = obs,
+                }
+            }
+        } else {
+            self.in_flight.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    pub fn release_child_slot(&self) {
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    pub fn record_error(&self, err: String) {
+        let mut g = self.first_error.lock().unwrap();
+        if g.is_none() {
+            *g = Some(err);
+        }
+        self.token.cancel();
+    }
+}
 
 #[derive(Debug)]
 struct ChannelState {
@@ -98,7 +319,24 @@ impl SyleChannel {
         }))
     }
 
-    pub fn send(&self, val: Value) -> Result<(), String> {
+    pub fn notify_all(&self) {
+        let _g = self.state.lock().unwrap();
+        self.not_empty.notify_all();
+        self.not_full.notify_all();
+    }
+
+    fn wait_cancelled(self: &Arc<Self>) -> bool {
+        if let Some(tok) = current_cancel_token() {
+            if tok.is_cancelled() {
+                return true;
+            }
+            tok.register_channel(self);
+            return tok.is_cancelled();
+        }
+        false
+    }
+
+    pub fn send(self: &Arc<Self>, val: Value) -> Result<(), String> {
         let mut st = self.state.lock().unwrap();
         loop {
             if st.closed {
@@ -109,11 +347,14 @@ impl SyleChannel {
                 self.not_empty.notify_one();
                 return Ok(());
             }
+            if self.wait_cancelled() {
+                return Err("Channel send cancelled".to_string());
+            }
             st = self.not_full.wait(st).unwrap();
         }
     }
 
-    pub fn send_result(&self, val: Value) -> Value {
+    pub fn send_result(self: &Arc<Self>, val: Value) -> Value {
         let mut st = self.state.lock().unwrap();
         loop {
             if st.closed {
@@ -123,6 +364,9 @@ impl SyleChannel {
                 st.queue.push_back(val);
                 self.not_empty.notify_one();
                 return make_ok(Value::Unit);
+            }
+            if self.wait_cancelled() {
+                return make_err("Cancelled");
             }
             st = self.not_full.wait(st).unwrap();
         }
@@ -141,7 +385,7 @@ impl SyleChannel {
         make_ok(Value::Unit)
     }
 
-    pub fn recv(&self) -> Result<Value, String> {
+    pub fn recv(self: &Arc<Self>) -> Result<Value, String> {
         let mut st = self.state.lock().unwrap();
         loop {
             if let Some(v) = st.queue.pop_front() {
@@ -151,11 +395,14 @@ impl SyleChannel {
             if st.closed {
                 return Err("Channel recv failed: channel is closed".to_string());
             }
+            if self.wait_cancelled() {
+                return Err("Channel recv cancelled".to_string());
+            }
             st = self.not_empty.wait(st).unwrap();
         }
     }
 
-    pub fn recv_result(&self) -> Value {
+    pub fn recv_result(self: &Arc<Self>) -> Value {
         let mut st = self.state.lock().unwrap();
         loop {
             if let Some(v) = st.queue.pop_front() {
@@ -164,6 +411,9 @@ impl SyleChannel {
             }
             if st.closed {
                 return make_err("Channel closed");
+            }
+            if self.wait_cancelled() {
+                return make_err("Cancelled");
             }
             st = self.not_empty.wait(st).unwrap();
         }
@@ -206,7 +456,7 @@ impl SyleChannel {
         self.state.lock().unwrap().cap.map(|c| c as i64)
     }
 
-    pub fn dispatch_method(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+    pub fn dispatch_method(self: &Arc<Self>, method: &str, args: &[Value]) -> Result<Value, String> {
         match method {
             "send" => {
                 self.send(args[0].clone())?;
@@ -261,6 +511,8 @@ pub enum Value {
     },
     Task(TaskHandle),
     Channel(ChannelHandle),
+    TaskScope(Arc<SyleTaskScope>),
+    CancelToken(Arc<SyleCancelToken>),
     /// Borrowed wrapper referencing an underlying value cleanly.
     Ref {
         mutable: bool,
@@ -407,6 +659,8 @@ impl Value {
             Value::Closure { fn_name, .. } => format!("<fn {}>", fn_name),
             Value::Task(_) => "<Task>".to_string(),
             Value::Channel(_) => "<Channel>".to_string(),
+            Value::TaskScope(_) => "<TaskScope>".to_string(),
+            Value::CancelToken(_) => "<CancellationToken>".to_string(),
             Value::Ref { inner, .. } => inner.lock().unwrap().display_str(),
         }
     }
@@ -436,6 +690,8 @@ impl Value {
             Value::Closure { .. } => "Function",
             Value::Task(_) => "Task",
             Value::Channel(_) => "Channel",
+            Value::TaskScope(_) => "TaskScope",
+            Value::CancelToken(_) => "CancellationToken",
             Value::Ref { .. } => "Reference",
         }
     }
@@ -663,6 +919,52 @@ pub fn call_builtin(
             }
             let cap = as_int(&deref(0))?;
             Ok(Value::Channel(SyleChannel::new_bounded(cap)?))
+        }
+        "CancellationToken::new" => {
+            if policy.denied.contains(&Capability::Concurrency) {
+                return Err(
+                    "Security error [E0403]: Capability `Concurrency` was explicitly denied by the runtime sandbox."
+                        .into(),
+                );
+            }
+            Ok(Value::CancelToken(SyleCancelToken::new()))
+        }
+        "Concurrency::active_tasks" => {
+            if policy.denied.contains(&Capability::Concurrency) {
+                return Err(
+                    "Security error [E0403]: Capability `Concurrency` was explicitly denied by the runtime sandbox."
+                        .into(),
+                );
+            }
+            Ok(Value::Int(active_task_count() as i64))
+        }
+        "Concurrency::max_tasks" => {
+            if policy.denied.contains(&Capability::Concurrency) {
+                return Err(
+                    "Security error [E0403]: Capability `Concurrency` was explicitly denied by the runtime sandbox."
+                        .into(),
+                );
+            }
+            Ok(Value::Int(MAX_ACTIVE_TASKS as i64))
+        }
+        "Concurrency::max_channel_capacity" => {
+            if policy.denied.contains(&Capability::Concurrency) {
+                return Err(
+                    "Security error [E0403]: Capability `Concurrency` was explicitly denied by the runtime sandbox."
+                        .into(),
+                );
+            }
+            Ok(Value::Int(MAX_CHANNEL_CAPACITY as i64))
+        }
+        "Concurrency::is_cancelled" => Ok(Value::Bool(
+            current_cancel_token().is_some_and(|t| t.is_cancelled()),
+        )),
+        "Concurrency::check_cancelled" => {
+            if current_cancel_token().is_some_and(|t| t.is_cancelled()) {
+                Ok(make_err("Cancelled"))
+            } else {
+                Ok(make_ok(Value::Unit))
+            }
         }
         "join" => match deref(0) {
             Value::Task(handle) => {
@@ -1101,7 +1403,9 @@ pub fn cmp_values_total(a: &Value, b: &Value) -> std::cmp::Ordering {
             Value::Closure { .. } => 12,
             Value::Task(_) => 13,
             Value::Channel(_) => 14,
-            Value::Ref { .. } => 15,
+            Value::TaskScope(_) => 15,
+            Value::CancelToken(_) => 16,
+            Value::Ref { .. } => 17,
         }
     }
     fn cmp_slices(xs: &[Value], ys: &[Value]) -> Ordering {

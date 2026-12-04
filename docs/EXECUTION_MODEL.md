@@ -29,57 +29,108 @@ interleaving between independent producers.
 
 ## 2. Task lifecycle (VM and native)
 
-A task is created by `spawn { ... }`:
+A task is created either by a bare `spawn { ... }` statement or by
+`scope.spawn(fn() { ... })` inside a `TaskScope`:
 
-1. Every captured non-Copy value is **moved** into the task. `Channel` handles and
-   Copy values are copied. Capturing a borrowed reference is `E0306`; moving a
-   borrowed value is `E0304`.
+1. Every captured non-Copy value is **moved** into the task. `Channel`,
+   `TaskScope` and `CancellationToken` handles and Copy values are copied.
+   Capturing a borrowed reference is `E0306`; moving a borrowed value is
+   `E0304`; using the binding after the move is `E0301`.
 2. The task function starts on a new OS thread. `spawn` returns `Task<T>` where
    `T` is the returned type.
 3. `await task` joins the thread and yields its result. The handle is consumed:
    awaiting the same task twice fails at runtime with
    `Task was already joined`.
 4. A failing task (assertion, trap, propagated error) fails the awaiting
-   `await`, not silently. An un-awaited task is **detached**: it runs to
-   completion and its result is discarded. Syle does not currently enforce
-   lexically scoped task groups; do not assume a detached task outlives the
-   process.
-5. Tasks are not cancellable. There is no cancellation API, so no cancellation
-   cleanup guarantee is claimed.
+   `await`, not silently.
+
+A bare `spawn` statement is **detached**: if it is never awaited, it runs to
+completion and its result is discarded, and it is not covered by any scope
+cleanup. Use a `TaskScope` when a task must not outlive the code that created it.
 
 Task creation requires the `Concurrency` capability at runtime when the policy
-denies it (`E0403`). Source files that call `spawn` or construct a channel must
-declare `Require capability Concurrency.` when the host requires declarations
-(see [`SECURITY.md`](SECURITY.md)).
+denies it (`E0403`). Source files that call `spawn`, construct a channel or use a
+task scope must declare `Require capability Concurrency.` when the host requires
+declarations (see [`SECURITY.md`](SECURITY.md)). A spawned task inherits the
+parent's cancel token and runtime policy; it cannot widen either.
 
 Capture validation is static: moved captures make later use of the same binding
 `E0301`, and a function may not return or capture a reference to its own locals.
 
+### 2.1 Structured task scopes
+
+```syle
+let outcome = TaskScope::run(fn(scope) {
+    let a = scope.spawn(fn() { return 15. }).
+    let b = scope.spawn(fn() { return 27. }).
+    return (await a) + (await b).
+}).
+```
+
+| Operation | Contract |
+| --- | --- |
+| `TaskScope::run(body)` | Runs `body` with a fresh scope. Before returning, **joins every child spawned in the scope, including children the body never awaited**. Returns `Result<T, String>` where `T` is the body result. |
+| `TaskScope::run_limited(n, body)` | Same, with at most `n` *concurrently running* children in this scope, `1 <= n <= 1024`. Exceeding the limit makes `spawn` fail explicitly; completed children release their slot. An out-of-range `n` returns `Err` without running the body. |
+| `scope.spawn(f) -> Task<T>` | Starts a child bound to the scope. Spawning after teardown has begun fails with `TaskScope expired`. |
+| `scope.cancel() -> Boolean` | Requests cooperative cancellation of the scope token; returns `true` only on the first request. |
+| `scope.token() -> CancellationToken` | The scope's token, e.g. to pass to helpers. |
+| `scope.active_tasks() -> Integer` | Children currently holdings a slot in this scope. |
+| Scope value | `TaskScope` cannot be returned from `TaskScope::run` (`E0306`); it is a scope-bound handle, not a first-class value to store. |
+
+Failure policy: the first failing child (or a failing body) records the first
+error, cancels the scope token, and the scope still joins all children before
+returning. If the body itself failed, its error is returned; otherwise a child
+error is returned. A scope therefore never returns successfully while a child it
+joined failed, and no child outlives `TaskScope::run`.
+
+### 2.2 Cooperative cancellation
+
+`CancellationToken::new()` creates a root token. `token.child()` creates a linked
+child that is cancelled when an ancestor is cancelled. `token.cancel()` returns
+`false` if the token was already cancelled and propagates to linked children.
+`token.is_cancelled()` observes the flag, `token.check()` yields
+`Result<Unit, String>` (`Err("Cancelled")` when set), and `token.run(f)` makes
+`f` the current token for the dynamic extent of the call.
+
+`Concurrency::is_cancelled()` and `Concurrency::check_cancelled()` observe the
+current task's token. Cancellation is **cooperative**: a task observes it at
+explicit check points and at blocking channel operations. It never stops an
+arbitrary host thread, cannot interrupt a CPU-bound loop or blocking I/O call,
+and makes no deadlock-freedom claim. Programs must poll long-running work.
+
+Blocking channel operations are cancellation points: a sender blocked on a full
+channel or a receiver blocked on an empty channel wakes when the current token
+is cancelled. `send`/`recv` then fail with a `Cancelled` message, and
+`send_result`/`recv_result` return `Err("Cancelled")`. Callers that must
+distinguish cancellation from a closed channel use the `_result` forms.
+
 ## 3. Channels
 
-`Channel::new()` creates an **unbounded**, multi-producer/multi-consumer queue.
+`Channel::new()` creates an **unbounded** queue; `Channel::bounded(n)` creates a
+queue with capacity `n` (`1 <= n <= 1_000_000`, otherwise construction fails).
+Both are multi-producer/multi-consumer.
 
 | Property | Contract |
 | --- | --- |
 | Element type | `Channel<T>`; `send` requires `T`, `recv` yields `T`. |
 | Ordering | FIFO. Messages from one producer are received in send order. The interleaving of different producers is unspecified. |
 | Ownership | `send(value)` moves a non-Copy value into the channel. `recv()` returns an owned value. |
-| Blocking | `recv()` blocks while the channel is empty. `send` never blocks (unbounded). A receiver can therefore block indefinitely if no producer sends; this is documented, not a deadlock-freedom guarantee. |
-| Closure | There is no `close` operation. Because every channel value holds both ends, a channel never reports closure; a consumer must be structured so that the expected number of messages is known. |
-| Capacity | Unbounded. Memory grows with queued messages; capacity limits are not enforced. |
+| `send` | Blocks while a bounded channel is full; returns `Unit` or a runtime error. Never drops a message. |
+| `try_send(value)` | Non-blocking. `Ok(Unit)` when queued, `Err("Channel full")`, `Err("Channel closed")`. |
+| `send_result(value)` | `Result<Unit, String>`; blocking form whose failure is a value (`"Cancelled"`, `"Channel closed"`). |
+| `recv` | Blocks while empty. Fails when the channel is closed and drained. |
+| `recv_result()` | `Result<T, String>`; same contract with a value-shaped error. |
+| `try_recv()` | `Result<Option<T>, String>`: `Ok(Some(v))` when a message was available, `Ok(None)` when empty, `Err("Channel closed")`. |
+| `close()` | Marks the channel closed and wakes all waiters; returns `true` only on the first call. Send fails afterwards; queued messages remain receivable, then `recv` fails. |
+| `is_closed()`, `len()`, `is_empty()`, `capacity()` | Observers; `capacity()` is `None` for unbounded channels. |
 | Copies | Copying a `Channel` value creates another handle to the same queue, so passing a channel to several tasks is intentional and safe. |
-| Backends | VM and native implement this contract. Under the WebAssembly single-threaded profile the queue is an in-memory buffer: `recv` on an empty channel **traps** instead of blocking. C99 rejects channel operations explicitly. |
+| Backends | VM and native implement this contract with real threads. Under the WebAssembly single-threaded profile channels are in-memory FIFO queues: `recv` on an empty channel **traps** instead of blocking, and blocking/backpressure cannot be observed, so concurrent programs are refused there. C99 rejects channel operations explicitly. |
 
-The VM and native runtime use `std::sync::mpsc`, which provides the FIFO and
-blocking guarantees above.
+Because a bounded `send` blocks, a full channel provides backpressure: the
+producer cannot run ahead of the consumer. Blocking rules out a claim of
+deadlock freedom; a program that never drains a full channel blocks forever.
 
-### 3.1 Not implemented
-
-Bounded channels, `try_send`, `try_recv`, explicit `close`, and backpressure are
-not part of the language yet. They are the next channel objective; see
-`docs/reviews/SYLA-004-ENGINEERING-REPORT.md` §7.
-
-## 4. Backend execution profiles
+## 4. Backend execution profiles## 4. Backend execution profiles
 
 | Backend | Sequential | Tasks / channels |
 | --- | --- | --- |
@@ -112,8 +163,10 @@ It now refuses them unless the restriction is chosen deliberately.
 | --- | --- | --- |
 | Call depth (VM) | 512 frames | `Stack overflow calling ...` |
 | VM instruction steps per function invocation | 50,000,000 | `Execution step limit exceeded` |
-| Channel capacity | unbounded (by design) | host memory exhaustion |
-| Task count | OS thread creation limits | spawn failure surfaces from the runtime |
+| Bounded channel capacity | 1,000,000 messages per channel | `Channel::bounded` fails above the limit |
+| Unbounded channel capacity | unbounded (by design) | host memory exhaustion |
+| Active tasks (process-wide) | 1,024 | spawn fails with a resource-limit error |
+| Children per scope (`run_limited`) | caller-chosen, 1–1,024 concurrently running | `spawn` returns a scope limit error |
 | WebAssembly empty receive | n/a | explicit `unreachable` trap |
 
 There is no garbage collector: ownership and deterministic drops remain the

@@ -330,7 +330,20 @@ fn wasm_uses_concurrency(ir: &syle_ir::IrModule) -> bool {
             syle_ir::IrInstr::Call {
                 callee: syle_ir::CallTarget::Named(name),
                 ..
-            } => matches!(name.as_str(), "channel" | "Channel::new" | "Channel::bounded"),
+            } => matches!(
+                name.as_str(),
+                "channel"
+                    | "Channel::new"
+                    | "Channel::bounded"
+                    | "TaskScope::run"
+                    | "TaskScope::run_limited"
+                    | "CancellationToken::new"
+                    | "Concurrency::active_tasks"
+                    | "Concurrency::max_tasks"
+                    | "Concurrency::max_channel_capacity"
+                    | "Concurrency::is_cancelled"
+                    | "Concurrency::check_cancelled"
+            ),
             _ => false,
         })
     })

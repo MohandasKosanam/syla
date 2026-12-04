@@ -3251,6 +3251,8 @@ fn type_expr_to_type(ty: &TypeExpr) -> Type {
             "Channel" => Type::Channel(Box::new(
                 generics.first().map(type_expr_to_type).unwrap_or(Type::Any),
             )),
+            "TaskScope" => Type::TaskScope,
+            "CancellationToken" => Type::CancellationToken,
             other => Type::Record {
                 name: other.to_string(),
                 type_args: generics.iter().map(type_expr_to_type).collect(),
@@ -3829,6 +3831,22 @@ fn lookup_builtin_method(receiver_ty: &Type, method: &str) -> Option<ResolvedTar
             "len" => mk("fn Channel.len(&self) -> Integer".into(), Type::Integer, false),
             "is_empty" => mk("fn Channel.is_empty(&self) -> Boolean".into(), Type::Boolean, false),
             "capacity" => mk("fn Channel.capacity(&self) -> Option<Integer>".into(), Type::Option(Box::new(Type::Integer)), false),
+            _ => None,
+        },
+        Type::TaskScope => match method {
+            "spawn" => mk("fn TaskScope.spawn(&self, worker: fn() -> T) -> Task<T>".into(), Type::Task(Box::new(Type::Any)), false),
+            "cancel" => mk("fn TaskScope.cancel(&self) -> Boolean".into(), Type::Boolean, false),
+            "is_cancelled" => mk("fn TaskScope.is_cancelled(&self) -> Boolean".into(), Type::Boolean, false),
+            "token" => mk("fn TaskScope.token(&self) -> CancellationToken".into(), Type::CancellationToken, false),
+            "active_tasks" => mk("fn TaskScope.active_tasks(&self) -> Integer".into(), Type::Integer, false),
+            _ => None,
+        },
+        Type::CancellationToken => match method {
+            "cancel" => mk("fn CancellationToken.cancel(&self) -> Boolean".into(), Type::Boolean, false),
+            "is_cancelled" => mk("fn CancellationToken.is_cancelled(&self) -> Boolean".into(), Type::Boolean, false),
+            "check" => mk("fn CancellationToken.check(&self) -> Result<Unit, String>".into(), Type::Result(Box::new(Type::Unit), Box::new(Type::String)), false),
+            "child" => mk("fn CancellationToken.child(&self) -> CancellationToken".into(), Type::CancellationToken, false),
+            "run" => mk("fn CancellationToken.run(&self, body: fn() -> T) -> T".into(), Type::Any, false),
             _ => None,
         },
         Type::Option(inner) => match method {

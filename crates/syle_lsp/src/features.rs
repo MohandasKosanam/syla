@@ -127,6 +127,20 @@ fn stdlib_namespace_items(ns: &str) -> Vec<(&'static str, &'static str, &'static
             ("new", "fn() -> Channel<T>", "Create unbounded typed channel [Concurrency]"),
             ("bounded", "fn(capacity: Integer) -> Channel<T>", "Create bounded typed channel with backpressure [Concurrency]"),
         ],
+        "TaskScope" => vec![
+            ("run", "fn(body: fn(TaskScope) -> R) -> Result<R, String>", "Run structured task scope that joins all child tasks [Concurrency]"),
+            ("run_limited", "fn(max_tasks: Integer, body: fn(TaskScope) -> R) -> Result<R, String>", "Run bounded structured task scope [Concurrency]"),
+        ],
+        "CancellationToken" => vec![
+            ("new", "fn() -> CancellationToken", "Create cooperative cancellation token [Concurrency]"),
+        ],
+        "Concurrency" => vec![
+            ("active_tasks", "fn() -> Integer", "Active spawned task count [Concurrency]"),
+            ("max_tasks", "fn() -> Integer", "Global concurrent task limit [Concurrency]"),
+            ("max_channel_capacity", "fn() -> Integer", "Maximum bounded channel capacity [Concurrency]"),
+            ("is_cancelled", "fn() -> Boolean", "Check whether current task token is cancelled"),
+            ("check_cancelled", "fn() -> Result<Unit, String>", "Return Err if current task token is cancelled"),
+        ],
         "Option" => vec![
             ("Some", "Some(value)", "Present Option variant"),
             ("None", "None", "Empty Option variant"),
@@ -536,6 +550,20 @@ fn push_member_completions(
             ("len", "fn(&self) -> Integer"),
             ("is_empty", "fn(&self) -> Boolean"),
             ("capacity", "fn(&self) -> Option<Integer>"),
+        ],
+        Some(Type::TaskScope) => &[
+            ("spawn", "fn(&self, worker: fn() -> T) -> Task<T>"),
+            ("cancel", "fn(&self) -> Boolean"),
+            ("is_cancelled", "fn(&self) -> Boolean"),
+            ("token", "fn(&self) -> CancellationToken"),
+            ("active_tasks", "fn(&self) -> Integer"),
+        ],
+        Some(Type::CancellationToken) => &[
+            ("cancel", "fn(&self) -> Boolean"),
+            ("is_cancelled", "fn(&self) -> Boolean"),
+            ("check", "fn(&self) -> Result<Unit, String>"),
+            ("child", "fn(&self) -> CancellationToken"),
+            ("run", "fn(&self, body: fn() -> T) -> T"),
         ],
         _ => &[],
     };

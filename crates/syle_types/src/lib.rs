@@ -70,6 +70,8 @@ pub enum Type {
     Result(Box<Type>, Box<Type>),
     Task(Box<Type>),
     Channel(Box<Type>),
+    TaskScope,
+    CancellationToken,
     Reference { mutable: bool, inner: Box<Type> },
     Record { name: String, type_args: Vec<Type> },
     Choice { name: String, type_args: Vec<Type> },
@@ -104,6 +106,8 @@ impl Type {
             | Type::Set(_)
             | Type::Task(_)
             | Type::Channel(_)
+            | Type::TaskScope
+            | Type::CancellationToken
             | Type::Record { .. }
             | Type::Choice { .. }
             | Type::TypeVar(_)
@@ -167,6 +171,8 @@ impl fmt::Display for Type {
             Type::Result(ok, err) => write!(f, "Result<{}, {}>", ok, err),
             Type::Task(inner) => write!(f, "Task<{}>", inner),
             Type::Channel(inner) => write!(f, "Channel<{}>", inner),
+            Type::TaskScope => f.write_str("TaskScope"),
+            Type::CancellationToken => f.write_str("CancellationToken"),
             Type::Reference { mutable, inner } => {
                 if *mutable {
                     write!(f, "&mut {}", inner)
@@ -302,6 +308,8 @@ impl TypeCtx {
             (Type::Option(x), Type::Option(y)) => Ok(Type::Option(Box::new(self.unify(x, y)?))),
             (Type::Task(x), Type::Task(y)) => Ok(Type::Task(Box::new(self.unify(x, y)?))),
             (Type::Channel(x), Type::Channel(y)) => Ok(Type::Channel(Box::new(self.unify(x, y)?))),
+            (Type::TaskScope, Type::TaskScope) => Ok(Type::TaskScope),
+            (Type::CancellationToken, Type::CancellationToken) => Ok(Type::CancellationToken),
             (Type::Map(k1, v1), Type::Map(k2, v2)) => {
                 let k = self.unify(k1, k2)?;
                 let v = self.unify(v1, v2)?;

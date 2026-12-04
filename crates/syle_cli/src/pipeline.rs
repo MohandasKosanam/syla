@@ -380,8 +380,17 @@ fn enforce_expr_capabilities(expr: &Expr, manifest: &SyleManifest, bag: &mut Dia
             let is_channel = match &callee.kind {
                 ExprKind::Ident(n) => n == "channel",
                 ExprKind::Path(p) => {
-                    let s = p.join("::");
-                    s == "Channel::new" || s == "Channel::bounded"
+                    matches!(
+                        p.join("::").as_str(),
+                        "Channel::new"
+                            | "Channel::bounded"
+                            | "TaskScope::run"
+                            | "TaskScope::run_limited"
+                            | "CancellationToken::new"
+                            | "Concurrency::active_tasks"
+                            | "Concurrency::max_tasks"
+                            | "Concurrency::max_channel_capacity"
+                    )
                 }
                 _ => false,
             };

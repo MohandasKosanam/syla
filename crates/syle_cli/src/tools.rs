@@ -787,7 +787,18 @@ fn collect_expr_caps(expr: &Expr, caps: &mut BTreeSet<Capability>) {
             if let Some(ref name) = full_name {
                 if let Some(cap) = syle_sema::lookup_builtin_function(name).and_then(|s| s.required_cap) {
                     caps.insert(cap);
-                } else if matches!(name.as_str(), "channel" | "Channel::new" | "Channel::bounded") {
+                } else if matches!(
+                    name.as_str(),
+                    "channel"
+                        | "Channel::new"
+                        | "Channel::bounded"
+                        | "TaskScope::run"
+                        | "TaskScope::run_limited"
+                        | "CancellationToken::new"
+                        | "Concurrency::active_tasks"
+                        | "Concurrency::max_tasks"
+                        | "Concurrency::max_channel_capacity"
+                ) {
                     caps.insert(Capability::Concurrency);
                 }
             }

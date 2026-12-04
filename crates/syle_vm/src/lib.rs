@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use syle_ast::{BinaryOp, UnaryOp};
 use syle_ir::{CallTarget, CastKind, IrConst, IrFunction, IrInstr, IrModule, Terminator};
 use syle_stdlib::{
-    RuntimePolicy, Value, call_builtin, compare_values, make_none, make_ok, make_some,
-    set_contains_val, set_insert_val, set_remove_val, set_to_list_val,
+    RuntimePolicy, SyleTaskScope, TaskHandle, Value, call_builtin, compare_values,
+    current_cancel_token, enter_cancel_token, make_err, make_none, make_ok, make_some,
+    set_contains_val, set_insert_val, set_remove_val, set_to_list_val, try_acquire_task_slot,
 };
 use syle_types::Capability;
 
@@ -398,11 +399,15 @@ impl Vm {
                         if self.policy.denied.contains(&Capability::Concurrency) {
                             return Err("Security error [E0403]: Capability `Concurrency` was explicitly denied.".into());
                         }
+                        let slot_guard = try_acquire_task_slot()?;
+                        let parent_tok = current_cancel_token();
                         let cap_vals: Vec<Value> =
                             captures.iter().map(|r| regs[*r].deep_clone()).collect();
                         let vm_clone = self.clone();
                         let fname = fn_name.clone();
                         let handle = std::thread::spawn(move || {
+                            let _task_slot = slot_guard;
+                            let _cancel_guard = enter_cancel_token(parent_tok);
                             let target = vm_clone
                                 .module
                                 .get_fn(&fname)
@@ -469,6 +474,64 @@ impl Vm {
     }
 
     fn dispatch_call(&self, name: &str, args: Vec<Value>, depth: usize) -> Result<Value, String> {
+        if matches!(name, "TaskScope::run" | "TaskScope::run_limited") {
+            if self.policy.denied.contains(&Capability::Concurrency) {
+                return Err(
+                    "Security error [E0403]: Capability `Concurrency` was explicitly denied."
+                        .to_string(),
+                );
+            }
+            let (limit, closure) = if name == "TaskScope::run_limited" {
+                let Value::Int(m) = args[0].deref_inner() else {
+                    return Err("`TaskScope::run_limited` expects Integer limit".into());
+                };
+                (Some(m), &args[1])
+            } else {
+                (None, &args[0])
+            };
+            let scope = match SyleTaskScope::new(limit) {
+                Ok(s) => s,
+                Err(e) => return Ok(make_err(e)),
+            };
+            let Value::Closure { fn_name, captures } = closure.deref_inner() else {
+                return Err(format!("`{}` requires a function argument", name));
+            };
+            let mut call_args = captures;
+            call_args.push(Value::TaskScope(scope.clone()));
+            let body_res = {
+                let _guard = enter_cancel_token(Some(scope.token.clone()));
+                self.dispatch_call(&fn_name, call_args, depth + 1)
+            };
+            if body_res.is_err() {
+                scope.token.cancel();
+            }
+            // Teardown begins here: the scope no longer accepts children, so a straggler
+            // child cannot push an orphan task after the join loop observes an empty batch.
+            scope.active.store(false, std::sync::atomic::Ordering::SeqCst);
+            loop {
+                let batch = std::mem::take(&mut *scope.children.lock().unwrap());
+                if batch.is_empty() {
+                    break;
+                }
+                for th in batch {
+                    let jh_opt = th.lock().unwrap().take();
+                    if let Some(jh) = jh_opt {
+                        match jh.join() {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(e)) => scope.record_error(e),
+                            Err(_) => scope.record_error("Spawned task panicked".to_string()),
+                        }
+                    }
+                }
+            }
+            if let Err(e) = body_res {
+                return Ok(make_err(e));
+            }
+            if let Some(child_err) = scope.first_error.lock().unwrap().take() {
+                return Ok(make_err(child_err));
+            }
+            return body_res.map(make_ok);
+        }
         if let Some(func) = self.module.get_fn(name) {
             return self.exec_fn(func, args, depth + 1);
         }
@@ -755,6 +818,82 @@ impl Vm {
                 _ => Err(format!("Unknown Set method `{}`", method)),
             },
             Value::Channel(ch) => ch.dispatch_method(method, &args),
+            Value::TaskScope(scope) => match method {
+                "spawn" => {
+                    if self.policy.denied.contains(&Capability::Concurrency) {
+                        return Err(
+                            "Security error [E0403]: Capability `Concurrency` was explicitly denied."
+                                .into(),
+                        );
+                    }
+                    scope.acquire_child_slot()?;
+                    let global_slot = match try_acquire_task_slot() {
+                        Ok(g) => g,
+                        Err(e) => {
+                            scope.release_child_slot();
+                            return Err(e);
+                        }
+                    };
+                    let Value::Closure { fn_name, captures } = args[0].deref_inner() else {
+                        scope.release_child_slot();
+                        return Err("`TaskScope.spawn` requires a function argument".into());
+                    };
+                    let cap_vals: Vec<Value> = captures.into_iter().map(|v| v.deep_clone()).collect();
+                    let vm_clone = self.clone();
+                    let sc = scope.clone();
+                    let jh = std::thread::spawn(move || {
+                        struct SlotGuard {
+                            sc: Arc<SyleTaskScope>,
+                            _g: syle_stdlib::ActiveTaskGuard,
+                        }
+                        impl Drop for SlotGuard {
+                            fn drop(&mut self) {
+                                self.sc.release_child_slot();
+                            }
+                        }
+                        let _slot = SlotGuard {
+                            sc: sc.clone(),
+                            _g: global_slot,
+                        };
+                        let _cg = enter_cancel_token(Some(sc.token.clone()));
+                        let res = vm_clone.dispatch_call(&fn_name, cap_vals, 0);
+                        if let Err(ref e) = res {
+                            sc.record_error(e.clone());
+                        }
+                        res
+                    });
+                    let th: TaskHandle = Arc::new(Mutex::new(Some(jh)));
+                    scope.children.lock().unwrap().push(th.clone());
+                    Ok(Value::Task(th))
+                }
+                "cancel" => Ok(Value::Bool(scope.token.cancel())),
+                "is_cancelled" => Ok(Value::Bool(scope.token.is_cancelled())),
+                "token" => Ok(Value::CancelToken(scope.token.clone())),
+                "active_tasks" => Ok(Value::Int(
+                    scope.in_flight.load(std::sync::atomic::Ordering::SeqCst) as i64,
+                )),
+                _ => Err(format!("Unknown TaskScope method `{}`", method)),
+            },
+            Value::CancelToken(tok) => match method {
+                "cancel" => Ok(Value::Bool(tok.cancel())),
+                "is_cancelled" => Ok(Value::Bool(tok.is_cancelled())),
+                "check" => {
+                    if tok.is_cancelled() {
+                        Ok(make_err("Cancelled"))
+                    } else {
+                        Ok(make_ok(Value::Unit))
+                    }
+                }
+                "child" => Ok(Value::CancelToken(tok.child())),
+                "run" => {
+                    let Value::Closure { fn_name, captures } = args[0].deref_inner() else {
+                        return Err("`CancellationToken.run` requires a function argument".into());
+                    };
+                    let _cg = enter_cancel_token(Some(tok.clone()));
+                    self.dispatch_call(&fn_name, captures, depth + 1)
+                }
+                _ => Err(format!("Unknown CancellationToken method `{}`", method)),
+            },
             Value::Variant {
                 choice,
                 variant,

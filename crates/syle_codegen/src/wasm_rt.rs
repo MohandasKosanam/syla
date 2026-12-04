@@ -19,6 +19,8 @@ pub const TAG_CLOSURE: i32 = 11;
 pub const TAG_SET: i32 = 12;
 pub const TAG_TASK: i32 = 13;
 pub const TAG_CHANNEL: i32 = 14;
+pub const TAG_TASK_SCOPE: i32 = 16;
+pub const TAG_CANCEL_TOKEN: i32 = 17;
 
 // BinaryOp codes passed to `$rt_binop`
 pub const OP_ADD: i32 = 0;
@@ -99,6 +101,7 @@ impl NamePool {
             "wasm32",   // 34
             "Channel closed", // 35
             "Channel full",   // 36
+            "Cancelled",      // 37
         ] {
             p.intern(s);
         }
@@ -158,6 +161,7 @@ pub const NAME_SET: i32 = 19;
 pub const NAME_WASM32: i32 = 34;
 pub const NAME_CH_CLOSED: i32 = 35;
 pub const NAME_CH_FULL: i32 = 36;
+pub const NAME_CANCELLED: i32 = 37;
 
 /// Function indices of runtime helpers inside the assembled `WasmModule`.
 pub struct RtIndices {
@@ -5775,6 +5779,217 @@ fn build_call_builtin(pool: &NamePool, rt: &RtIndices) -> WasmFunc {
         b.emit(WInstr::End);
     }
 
+    // CancellationToken::new
+    if let Some(&id) = pool.ids.get("CancellationToken::new") {
+        b.emit(WInstr::LocalGet(0));
+        b.emit(WInstr::I32Const(id));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        let thdr = b.local(ValType::I32);
+        b.emit(WInstr::I32Const(8));
+        b.emit(WInstr::Call(rt.alloc));
+        b.emit(WInstr::LocalTee(thdr));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::I32Store(0));
+        b.emit(WInstr::LocalGet(thdr));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::I32Store(4));
+        b.emit(WInstr::I32Const(TAG_CANCEL_TOKEN));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::LocalGet(thdr));
+        b.emit(WInstr::I64ExtendI32U);
+        b.emit(WInstr::I64Const(0));
+        b.emit(WInstr::Call(rt.new_val));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+
+    // Concurrency introspection & cancellation checks
+    if let Some(&id) = pool.ids.get("Concurrency::active_tasks") {
+        b.emit(WInstr::LocalGet(0));
+        b.emit(WInstr::I32Const(id));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I64Const(0));
+        b.emit(WInstr::Call(rt.new_int));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    if let Some(&id) = pool.ids.get("Concurrency::max_tasks") {
+        b.emit(WInstr::LocalGet(0));
+        b.emit(WInstr::I32Const(id));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I64Const(1024));
+        b.emit(WInstr::Call(rt.new_int));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    if let Some(&id) = pool.ids.get("Concurrency::max_channel_capacity") {
+        b.emit(WInstr::LocalGet(0));
+        b.emit(WInstr::I32Const(id));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I64Const(1_000_000));
+        b.emit(WInstr::Call(rt.new_int));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    for cname in ["Concurrency::is_cancelled", "Concurrency::check_cancelled"] {
+        if let Some(&id) = pool.ids.get(cname) {
+            b.emit(WInstr::LocalGet(0));
+            b.emit(WInstr::I32Const(id));
+            b.emit(WInstr::I32Eq);
+            b.emit(WInstr::If(BlockType::Void));
+            let cur = b.local(ValType::I32);
+            let is_c = b.local(ValType::I32);
+            b.emit(WInstr::I32Const(0));
+            b.emit(WInstr::LocalSet(is_c));
+            b.emit(WInstr::I32Const(8));
+            b.emit(WInstr::I32Load(0));
+            b.emit(WInstr::LocalSet(cur));
+            b.emit(WInstr::Block(BlockType::Void));
+            b.emit(WInstr::Loop(BlockType::Void));
+            b.emit(WInstr::LocalGet(cur));
+            b.emit(WInstr::I32Eqz);
+            b.emit(WInstr::BrIf(1));
+            b.emit(WInstr::LocalGet(cur));
+            b.emit(WInstr::I32Load(0));
+            b.emit(WInstr::I32Const(0));
+            b.emit(WInstr::I32Ne);
+            b.emit(WInstr::If(BlockType::Void));
+            b.emit(WInstr::I32Const(1));
+            b.emit(WInstr::LocalSet(is_c));
+            b.emit(WInstr::Br(2));
+            b.emit(WInstr::End);
+            b.emit(WInstr::LocalGet(cur));
+            b.emit(WInstr::I32Load(4));
+            b.emit(WInstr::LocalSet(cur));
+            b.emit(WInstr::Br(0));
+            b.emit(WInstr::End);
+            b.emit(WInstr::End);
+            if cname == "Concurrency::is_cancelled" {
+                b.emit(WInstr::LocalGet(is_c));
+                b.emit(WInstr::Call(rt.new_bool));
+                b.emit(WInstr::Return);
+            } else {
+                b.emit(WInstr::LocalGet(is_c));
+                b.emit(WInstr::If(BlockType::Void));
+                b.emit(WInstr::I32Const(NAME_CANCELLED));
+                b.emit(WInstr::Call(rt.str_from_name));
+                b.emit(WInstr::LocalSet(tmp_v));
+                emit_make_variant1_local(&mut b, rt, NAME_ERR, NAME_RESULT, tmp_v);
+                b.emit(WInstr::Return);
+                b.emit(WInstr::End);
+                b.emit(WInstr::Call(rt.new_unit));
+                b.emit(WInstr::LocalSet(tmp_v));
+                emit_make_variant1_local(&mut b, rt, NAME_OK, NAME_RESULT, tmp_v);
+                b.emit(WInstr::Return);
+            }
+            b.emit(WInstr::End);
+        }
+    }
+
+    // TaskScope::run / TaskScope::run_limited
+    for sname in ["TaskScope::run", "TaskScope::run_limited"] {
+        if let Some(&id) = pool.ids.get(sname) {
+            b.emit(WInstr::LocalGet(0));
+            b.emit(WInstr::I32Const(id));
+            b.emit(WInstr::I32Eq);
+            b.emit(WInstr::If(BlockType::Void));
+            let lim = b.local(ValType::I32);
+            let clos = b.local(ValType::I64);
+            let prev_tok = b.local(ValType::I32);
+            let thdr = b.local(ValType::I32);
+            let shdr = b.local(ValType::I32);
+            let s_val = b.local(ValType::I64);
+            let cbuf = b.local(ValType::I32);
+            let r_val = b.local(ValType::I64);
+            if sname == "TaskScope::run_limited" {
+                load_pa(&mut b, arg0);
+                b.emit(WInstr::LocalTee(tmp_v));
+                b.emit(WInstr::I64Const(1));
+                b.emit(WInstr::I64LtS);
+                b.emit(WInstr::LocalGet(tmp_v));
+                b.emit(WInstr::I64Const(1024));
+                b.emit(WInstr::I64GtS);
+                b.emit(WInstr::I32Or);
+                b.emit(WInstr::If(BlockType::Void));
+                b.emit(WInstr::Unreachable);
+                b.emit(WInstr::End);
+                b.emit(WInstr::LocalGet(tmp_v));
+                b.emit(WInstr::I32WrapI64);
+                b.emit(WInstr::LocalSet(lim));
+                b.emit(WInstr::LocalGet(arg1));
+                b.emit(WInstr::LocalSet(clos));
+            } else {
+                b.emit(WInstr::I32Const(0));
+                b.emit(WInstr::LocalSet(lim));
+                b.emit(WInstr::LocalGet(arg0));
+                b.emit(WInstr::LocalSet(clos));
+            }
+            b.emit(WInstr::I32Const(8));
+            b.emit(WInstr::I32Load(0));
+            b.emit(WInstr::LocalSet(prev_tok));
+            b.emit(WInstr::I32Const(8));
+            b.emit(WInstr::Call(rt.alloc));
+            b.emit(WInstr::LocalTee(thdr));
+            b.emit(WInstr::I32Const(0));
+            b.emit(WInstr::I32Store(0));
+            b.emit(WInstr::LocalGet(thdr));
+            b.emit(WInstr::LocalGet(prev_tok));
+            b.emit(WInstr::I32Store(4));
+            b.emit(WInstr::I32Const(8));
+            b.emit(WInstr::LocalGet(thdr));
+            b.emit(WInstr::I32Store(0));
+
+            b.emit(WInstr::I32Const(16));
+            b.emit(WInstr::Call(rt.alloc));
+            b.emit(WInstr::LocalTee(shdr));
+            b.emit(WInstr::LocalGet(thdr));
+            b.emit(WInstr::I32Store(0));
+            b.emit(WInstr::LocalGet(shdr));
+            b.emit(WInstr::I32Const(1));
+            b.emit(WInstr::I32Store(4));
+            b.emit(WInstr::LocalGet(shdr));
+            b.emit(WInstr::I32Const(0));
+            b.emit(WInstr::I32Store(8));
+            b.emit(WInstr::LocalGet(shdr));
+            b.emit(WInstr::LocalGet(lim));
+            b.emit(WInstr::I32Store(12));
+
+            b.emit(WInstr::I32Const(TAG_TASK_SCOPE));
+            b.emit(WInstr::I32Const(0));
+            b.emit(WInstr::LocalGet(shdr));
+            b.emit(WInstr::I64ExtendI32U);
+            b.emit(WInstr::I64Const(0));
+            b.emit(WInstr::Call(rt.new_val));
+            b.emit(WInstr::LocalSet(s_val));
+
+            b.emit(WInstr::I32Const(8));
+            b.emit(WInstr::Call(rt.alloc));
+            b.emit(WInstr::LocalTee(cbuf));
+            b.emit(WInstr::LocalGet(s_val));
+            b.emit(WInstr::I64Store(0));
+            b.emit(WInstr::LocalGet(clos));
+            b.emit(WInstr::LocalGet(cbuf));
+            b.emit(WInstr::I32Const(1));
+            b.emit(WInstr::Call(rt.call_closure));
+            b.emit(WInstr::LocalSet(r_val));
+
+            b.emit(WInstr::LocalGet(shdr));
+            b.emit(WInstr::I32Const(0));
+            b.emit(WInstr::I32Store(4));
+            b.emit(WInstr::I32Const(8));
+            b.emit(WInstr::LocalGet(prev_tok));
+            b.emit(WInstr::I32Store(0));
+
+            emit_make_variant1_local(&mut b, rt, NAME_OK, NAME_RESULT, r_val);
+            b.emit(WInstr::Return);
+            b.emit(WInstr::End);
+        }
+    }
+
     // join(task)
     if let Some(&id) = pool.ids.get("join") {
         b.emit(WInstr::LocalGet(0));
@@ -9867,6 +10082,249 @@ fn build_call_method(
         b.emit(WInstr::Return);
         b.emit(WInstr::End);
         emit_make_none(&mut b, rt);
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    b.emit(WInstr::End);
+
+    // TaskScope methods: spawn, cancel, is_cancelled, token, active_tasks
+    b.emit(WInstr::LocalGet(tag));
+    b.emit(WInstr::I32Const(TAG_TASK_SCOPE));
+    b.emit(WInstr::I32Eq);
+    b.emit(WInstr::If(BlockType::Void));
+    let shdr = b.local(ValType::I32);
+    let tok_p = b.local(ValType::I32);
+    let cur_p = b.local(ValType::I32);
+    let was_c = b.local(ValType::I32);
+    load_pa(&mut b, 0);
+    b.emit(WInstr::I32WrapI64);
+    b.emit(WInstr::LocalTee(shdr));
+    b.emit(WInstr::I32Load(0));
+    b.emit(WInstr::LocalSet(tok_p));
+
+    if mid("spawn") >= 0 {
+        b.emit(WInstr::LocalGet(1));
+        b.emit(WInstr::I32Const(mid("spawn")));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::LocalGet(shdr));
+        b.emit(WInstr::I32Load(4));
+        b.emit(WInstr::I32Eqz);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::Unreachable);
+        b.emit(WInstr::End);
+        b.emit(WInstr::LocalGet(arg0));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::Call(rt.call_closure));
+        b.emit(WInstr::Call(rt.new_task));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    if mid("cancel") >= 0 {
+        b.emit(WInstr::LocalGet(1));
+        b.emit(WInstr::I32Const(mid("cancel")));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::LocalGet(tok_p));
+        b.emit(WInstr::I32Load(0));
+        b.emit(WInstr::LocalSet(was_c));
+        b.emit(WInstr::LocalGet(tok_p));
+        b.emit(WInstr::I32Const(1));
+        b.emit(WInstr::I32Store(0));
+        b.emit(WInstr::LocalGet(was_c));
+        b.emit(WInstr::I32Eqz);
+        b.emit(WInstr::Call(rt.new_bool));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    if mid("is_cancelled") >= 0 {
+        b.emit(WInstr::LocalGet(1));
+        b.emit(WInstr::I32Const(mid("is_cancelled")));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::LocalSet(was_c));
+        b.emit(WInstr::LocalGet(tok_p));
+        b.emit(WInstr::LocalSet(cur_p));
+        b.emit(WInstr::Block(BlockType::Void));
+        b.emit(WInstr::Loop(BlockType::Void));
+        b.emit(WInstr::LocalGet(cur_p));
+        b.emit(WInstr::I32Eqz);
+        b.emit(WInstr::BrIf(1));
+        b.emit(WInstr::LocalGet(cur_p));
+        b.emit(WInstr::I32Load(0));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::I32Ne);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I32Const(1));
+        b.emit(WInstr::LocalSet(was_c));
+        b.emit(WInstr::Br(2));
+        b.emit(WInstr::End);
+        b.emit(WInstr::LocalGet(cur_p));
+        b.emit(WInstr::I32Load(4));
+        b.emit(WInstr::LocalSet(cur_p));
+        b.emit(WInstr::Br(0));
+        b.emit(WInstr::End);
+        b.emit(WInstr::End);
+        b.emit(WInstr::LocalGet(was_c));
+        b.emit(WInstr::Call(rt.new_bool));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    if mid("token") >= 0 {
+        b.emit(WInstr::LocalGet(1));
+        b.emit(WInstr::I32Const(mid("token")));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I32Const(TAG_CANCEL_TOKEN));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::LocalGet(tok_p));
+        b.emit(WInstr::I64ExtendI32U);
+        b.emit(WInstr::I64Const(0));
+        b.emit(WInstr::Call(rt.new_val));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    if mid("active_tasks") >= 0 {
+        b.emit(WInstr::LocalGet(1));
+        b.emit(WInstr::I32Const(mid("active_tasks")));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::LocalGet(shdr));
+        b.emit(WInstr::I32Load(8));
+        b.emit(WInstr::I64ExtendI32U);
+        b.emit(WInstr::Call(rt.new_int));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    b.emit(WInstr::End);
+
+    // CancellationToken methods: cancel, is_cancelled, check, child, run
+    b.emit(WInstr::LocalGet(tag));
+    b.emit(WInstr::I32Const(TAG_CANCEL_TOKEN));
+    b.emit(WInstr::I32Eq);
+    b.emit(WInstr::If(BlockType::Void));
+    let thdr = b.local(ValType::I32);
+    let tcur = b.local(ValType::I32);
+    let tc = b.local(ValType::I32);
+    let nhdr = b.local(ValType::I32);
+    let prev_t = b.local(ValType::I32);
+    let r_v = b.local(ValType::I64);
+    load_pa(&mut b, 0);
+    b.emit(WInstr::I32WrapI64);
+    b.emit(WInstr::LocalSet(thdr));
+
+    if mid("cancel") >= 0 {
+        b.emit(WInstr::LocalGet(1));
+        b.emit(WInstr::I32Const(mid("cancel")));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::LocalGet(thdr));
+        b.emit(WInstr::I32Load(0));
+        b.emit(WInstr::LocalSet(tc));
+        b.emit(WInstr::LocalGet(thdr));
+        b.emit(WInstr::I32Const(1));
+        b.emit(WInstr::I32Store(0));
+        b.emit(WInstr::LocalGet(tc));
+        b.emit(WInstr::I32Eqz);
+        b.emit(WInstr::Call(rt.new_bool));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    for cm in ["is_cancelled", "check"] {
+        if mid(cm) >= 0 {
+            b.emit(WInstr::LocalGet(1));
+            b.emit(WInstr::I32Const(mid(cm)));
+            b.emit(WInstr::I32Eq);
+            b.emit(WInstr::If(BlockType::Void));
+            b.emit(WInstr::I32Const(0));
+            b.emit(WInstr::LocalSet(tc));
+            b.emit(WInstr::LocalGet(thdr));
+            b.emit(WInstr::LocalSet(tcur));
+            b.emit(WInstr::Block(BlockType::Void));
+            b.emit(WInstr::Loop(BlockType::Void));
+            b.emit(WInstr::LocalGet(tcur));
+            b.emit(WInstr::I32Eqz);
+            b.emit(WInstr::BrIf(1));
+            b.emit(WInstr::LocalGet(tcur));
+            b.emit(WInstr::I32Load(0));
+            b.emit(WInstr::I32Const(0));
+            b.emit(WInstr::I32Ne);
+            b.emit(WInstr::If(BlockType::Void));
+            b.emit(WInstr::I32Const(1));
+            b.emit(WInstr::LocalSet(tc));
+            b.emit(WInstr::Br(2));
+            b.emit(WInstr::End);
+            b.emit(WInstr::LocalGet(tcur));
+            b.emit(WInstr::I32Load(4));
+            b.emit(WInstr::LocalSet(tcur));
+            b.emit(WInstr::Br(0));
+            b.emit(WInstr::End);
+            b.emit(WInstr::End);
+            if cm == "is_cancelled" {
+                b.emit(WInstr::LocalGet(tc));
+                b.emit(WInstr::Call(rt.new_bool));
+                b.emit(WInstr::Return);
+            } else {
+                b.emit(WInstr::LocalGet(tc));
+                b.emit(WInstr::If(BlockType::Void));
+                b.emit(WInstr::I32Const(NAME_CANCELLED));
+                b.emit(WInstr::Call(rt.str_from_name));
+                b.emit(WInstr::LocalSet(r_v));
+                emit_make_variant1_local(&mut b, rt, NAME_ERR, NAME_RESULT, r_v);
+                b.emit(WInstr::Return);
+                b.emit(WInstr::End);
+                b.emit(WInstr::Call(rt.new_unit));
+                b.emit(WInstr::LocalSet(r_v));
+                emit_make_variant1_local(&mut b, rt, NAME_OK, NAME_RESULT, r_v);
+                b.emit(WInstr::Return);
+            }
+            b.emit(WInstr::End);
+        }
+    }
+    if mid("child") >= 0 {
+        b.emit(WInstr::LocalGet(1));
+        b.emit(WInstr::I32Const(mid("child")));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I32Const(8));
+        b.emit(WInstr::Call(rt.alloc));
+        b.emit(WInstr::LocalTee(nhdr));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::I32Store(0));
+        b.emit(WInstr::LocalGet(nhdr));
+        b.emit(WInstr::LocalGet(thdr));
+        b.emit(WInstr::I32Store(4));
+        b.emit(WInstr::I32Const(TAG_CANCEL_TOKEN));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::LocalGet(nhdr));
+        b.emit(WInstr::I64ExtendI32U);
+        b.emit(WInstr::I64Const(0));
+        b.emit(WInstr::Call(rt.new_val));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
+    }
+    if mid("run") >= 0 {
+        b.emit(WInstr::LocalGet(1));
+        b.emit(WInstr::I32Const(mid("run")));
+        b.emit(WInstr::I32Eq);
+        b.emit(WInstr::If(BlockType::Void));
+        b.emit(WInstr::I32Const(8));
+        b.emit(WInstr::I32Load(0));
+        b.emit(WInstr::LocalSet(prev_t));
+        b.emit(WInstr::I32Const(8));
+        b.emit(WInstr::LocalGet(thdr));
+        b.emit(WInstr::I32Store(0));
+        b.emit(WInstr::LocalGet(arg0));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::Call(rt.call_closure));
+        b.emit(WInstr::LocalSet(r_v));
+        b.emit(WInstr::I32Const(8));
+        b.emit(WInstr::LocalGet(prev_t));
+        b.emit(WInstr::I32Store(0));
+        b.emit(WInstr::LocalGet(r_v));
         b.emit(WInstr::Return);
         b.emit(WInstr::End);
     }

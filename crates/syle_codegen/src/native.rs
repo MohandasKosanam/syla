@@ -542,7 +542,7 @@ fn emit_instr(out: &mut String, instr: &IrInstr) {
                 .collect();
             let _ = writeln!(
                 out,
-                "                {{ let caps = vec![{}]; let jh = std::thread::spawn(move || syle_dispatch({:?}, caps)); regs[{}] = SyleVal::Task(Arc::new(Mutex::new(Some(jh)))); }}",
+                "                {{ let caps = vec![{}]; let slot = syle_try_acquire_task_slot().unwrap_or_else(|e| syle_fail(&e)); let ptok = syle_current_cancel_token(); let jh = std::thread::spawn(move || {{ let _s = slot; let _cg = syle_enter_cancel_token(ptok); syle_catch_exec(|| syle_dispatch({:?}, caps)) }}); regs[{}] = SyleVal::Task(Arc::new(Mutex::new(Some(jh)))); }}",
                 arg_list.join(", "),
                 fn_name,
                 dst
@@ -578,11 +578,13 @@ fn emit_instr(out: &mut String, instr: &IrInstr) {
 }
 
 const NATIVE_PRELUDE: &str = r#"
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -660,12 +662,259 @@ unsafe fn syle_ffi_read_cstr(ptr: *const std::ffi::c_char) -> String {
     }
 }
 
+struct SyleScopedErr(String);
+
+static SYLE_INIT_PANIC_HOOK: Once = Once::new();
+
+thread_local! {
+    static SYLE_CAPTURE_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static SYLE_CURRENT_CANCEL: RefCell<Option<Arc<SyleCancelToken>>> = const { RefCell::new(None) };
+}
+
+fn syle_init_scoped_hook() {
+    SYLE_INIT_PANIC_HOOK.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if SYLE_CAPTURE_DEPTH.with(|c| c.get() == 0) {
+                prev(info);
+            }
+        }));
+    });
+}
+
+fn syle_catch_exec<F: FnOnce() -> SyleVal>(f: F) -> Result<SyleVal, String> {
+    syle_init_scoped_hook();
+    struct DepthGuard;
+    impl Drop for DepthGuard {
+        fn drop(&mut self) {
+            SYLE_CAPTURE_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
+        }
+    }
+    SYLE_CAPTURE_DEPTH.with(|c| c.set(c.get() + 1));
+    let _dg = DepthGuard;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => Ok(v),
+        Err(payload) => {
+            if let Some(e) = payload.downcast_ref::<SyleScopedErr>() {
+                Err(e.0.clone())
+            } else if let Some(s) = payload.downcast_ref::<&str>() {
+                Err((*s).to_string())
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                Err(s.clone())
+            } else {
+                Err("Spawned task panicked".to_string())
+            }
+        }
+    }
+}
+
 fn syle_fail(msg: &str) -> ! {
+    if SYLE_CAPTURE_DEPTH.with(|c| c.get() > 0) {
+        std::panic::panic_any(SyleScopedErr(msg.to_string()));
+    }
     eprintln!("{}", msg);
     std::process::exit(1);
 }
 
 const MAX_CHANNEL_CAPACITY: usize = 1_000_000;
+const MAX_ACTIVE_TASKS: usize = 1024;
+
+static SYLE_ACTIVE_TASKS: AtomicUsize = AtomicUsize::new(0);
+
+struct ActiveTaskGuard {
+    _private: (),
+}
+
+impl Drop for ActiveTaskGuard {
+    fn drop(&mut self) {
+        SYLE_ACTIVE_TASKS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn syle_try_acquire_task_slot() -> Result<ActiveTaskGuard, String> {
+    let mut cur = SYLE_ACTIVE_TASKS.load(Ordering::SeqCst);
+    loop {
+        if cur >= MAX_ACTIVE_TASKS {
+            return Err(format!(
+                "Resource limit exceeded: active task count reached MAX_ACTIVE_TASKS ({})",
+                MAX_ACTIVE_TASKS
+            ));
+        }
+        match SYLE_ACTIVE_TASKS.compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return Ok(ActiveTaskGuard { _private: () }),
+            Err(obs) => cur = obs,
+        }
+    }
+}
+
+fn syle_current_cancel_token() -> Option<Arc<SyleCancelToken>> {
+    SYLE_CURRENT_CANCEL.with(|c| c.borrow().clone())
+}
+
+struct CancelScopeGuard {
+    prev: Option<Arc<SyleCancelToken>>,
+}
+
+impl Drop for CancelScopeGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        SYLE_CURRENT_CANCEL.with(|c| {
+            *c.borrow_mut() = prev;
+        });
+    }
+}
+
+fn syle_enter_cancel_token(tok: Option<Arc<SyleCancelToken>>) -> CancelScopeGuard {
+    let prev = SYLE_CURRENT_CANCEL.with(|c| {
+        let mut g = c.borrow_mut();
+        let old = g.take();
+        *g = tok;
+        old
+    });
+    CancelScopeGuard { prev }
+}
+
+struct SyleCancelToken {
+    cancelled: AtomicBool,
+    waiters: Mutex<Vec<Weak<SyleChannel>>>,
+    children: Mutex<Vec<Weak<SyleCancelToken>>>,
+}
+
+impl SyleCancelToken {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cancelled: AtomicBool::new(false),
+            waiters: Mutex::new(Vec::new()),
+            children: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn child(self: &Arc<Self>) -> Arc<Self> {
+        let ch = Arc::new(Self {
+            cancelled: AtomicBool::new(self.is_cancelled()),
+            waiters: Mutex::new(Vec::new()),
+            children: Mutex::new(Vec::new()),
+        });
+        let mut kids = self.children.lock().unwrap();
+        kids.retain(|w| w.strong_count() > 0);
+        kids.push(Arc::downgrade(&ch));
+        if self.is_cancelled() {
+            ch.cancelled.store(true, Ordering::SeqCst);
+        }
+        ch
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn register_channel(&self, ch: &Arc<SyleChannel>) {
+        let mut w = self.waiters.lock().unwrap();
+        w.retain(|x| x.strong_count() > 0);
+        let ptr = Arc::as_ptr(ch);
+        if !w.iter().any(|x| x.as_ptr() == ptr) {
+            w.push(Arc::downgrade(ch));
+        }
+    }
+
+    fn cancel(&self) -> bool {
+        let was = self.cancelled.swap(true, Ordering::SeqCst);
+        let channels = {
+            let mut w = self.waiters.lock().unwrap();
+            let live: Vec<Arc<SyleChannel>> = w.iter().filter_map(|x| x.upgrade()).collect();
+            w.retain(|x| x.strong_count() > 0);
+            live
+        };
+        for ch in channels {
+            ch.notify_all();
+        }
+        let kids = {
+            let mut c = self.children.lock().unwrap();
+            let live: Vec<Arc<SyleCancelToken>> = c.iter().filter_map(|x| x.upgrade()).collect();
+            c.retain(|x| x.strong_count() > 0);
+            live
+        };
+        for child in kids {
+            child.cancel();
+        }
+        !was
+    }
+}
+
+type SyleTaskJoin = Arc<Mutex<Option<JoinHandle<Result<SyleVal, String>>>>>;
+
+struct SyleTaskScope {
+    token: Arc<SyleCancelToken>,
+    active: AtomicBool,
+    children: Mutex<Vec<SyleTaskJoin>>,
+    first_error: Mutex<Option<String>>,
+    in_flight: AtomicUsize,
+    max_tasks: Option<usize>,
+}
+
+impl SyleTaskScope {
+    fn new(max_tasks: Option<i64>) -> Result<Arc<Self>, String> {
+        let limit = match max_tasks {
+            Some(m) => {
+                if m < 1 || m as u64 > MAX_ACTIVE_TASKS as u64 {
+                    return Err(format!(
+                        "TaskScope::run_limited max_tasks must be between 1 and {}, got {}",
+                        MAX_ACTIVE_TASKS, m
+                    ));
+                }
+                Some(m as usize)
+            }
+            None => None,
+        };
+        let parent_tok = syle_current_cancel_token()
+            .map(|p| p.child())
+            .unwrap_or_else(SyleCancelToken::new);
+        Ok(Arc::new(Self {
+            token: parent_tok,
+            active: AtomicBool::new(true),
+            children: Mutex::new(Vec::new()),
+            first_error: Mutex::new(None),
+            in_flight: AtomicUsize::new(0),
+            max_tasks: limit,
+        }))
+    }
+
+    fn acquire_child_slot(&self) -> Result<(), String> {
+        if !self.active.load(Ordering::SeqCst) {
+            return Err("TaskScope expired: cannot spawn after scope exit".to_string());
+        }
+        if let Some(limit) = self.max_tasks {
+            let mut cur = self.in_flight.load(Ordering::SeqCst);
+            loop {
+                if cur >= limit {
+                    return Err(format!(
+                        "Resource limit exceeded: scope active task count reached limit ({})",
+                        limit
+                    ));
+                }
+                match self.in_flight.compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(_) => return Ok(()),
+                    Err(obs) => cur = obs,
+                }
+            }
+        } else {
+            self.in_flight.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn release_child_slot(&self) {
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn record_error(&self, err: String) {
+        let mut g = self.first_error.lock().unwrap();
+        if g.is_none() {
+            *g = Some(err);
+        }
+        self.token.cancel();
+    }
+}
 
 struct SyleChannelState {
     queue: VecDeque<SyleVal>,
@@ -711,10 +960,28 @@ impl SyleChannel {
         })
     }
 
-    fn send(&self, val: SyleVal) {
+    fn notify_all(&self) {
+        let _g = self.state.lock().unwrap();
+        self.not_empty.notify_all();
+        self.not_full.notify_all();
+    }
+
+    fn wait_cancelled(self: &Arc<Self>) -> bool {
+        if let Some(tok) = syle_current_cancel_token() {
+            if tok.is_cancelled() {
+                return true;
+            }
+            tok.register_channel(self);
+            return tok.is_cancelled();
+        }
+        false
+    }
+
+    fn send(self: &Arc<Self>, val: SyleVal) {
         let mut st = self.state.lock().unwrap();
         loop {
             if st.closed {
+                drop(st);
                 syle_fail("Channel send failed: channel is closed");
             }
             if st.cap.is_none_or(|c| st.queue.len() < c) {
@@ -722,11 +989,15 @@ impl SyleChannel {
                 self.not_empty.notify_one();
                 return;
             }
+            if self.wait_cancelled() {
+                drop(st);
+                syle_fail("Channel send cancelled");
+            }
             st = self.not_full.wait(st).unwrap();
         }
     }
 
-    fn send_result(&self, val: SyleVal) -> SyleVal {
+    fn send_result(self: &Arc<Self>, val: SyleVal) -> SyleVal {
         let mut st = self.state.lock().unwrap();
         loop {
             if st.closed {
@@ -736,6 +1007,9 @@ impl SyleChannel {
                 st.queue.push_back(val);
                 self.not_empty.notify_one();
                 return make_ok(SyleVal::Unit);
+            }
+            if self.wait_cancelled() {
+                return make_err("Cancelled".to_string());
             }
             st = self.not_full.wait(st).unwrap();
         }
@@ -754,7 +1028,7 @@ impl SyleChannel {
         make_ok(SyleVal::Unit)
     }
 
-    fn recv(&self) -> SyleVal {
+    fn recv(self: &Arc<Self>) -> SyleVal {
         let mut st = self.state.lock().unwrap();
         loop {
             if let Some(v) = st.queue.pop_front() {
@@ -762,13 +1036,18 @@ impl SyleChannel {
                 return v;
             }
             if st.closed {
+                drop(st);
                 syle_fail("Channel recv failed: channel is closed");
+            }
+            if self.wait_cancelled() {
+                drop(st);
+                syle_fail("Channel recv cancelled");
             }
             st = self.not_empty.wait(st).unwrap();
         }
     }
 
-    fn recv_result(&self) -> SyleVal {
+    fn recv_result(self: &Arc<Self>) -> SyleVal {
         let mut st = self.state.lock().unwrap();
         loop {
             if let Some(v) = st.queue.pop_front() {
@@ -777,6 +1056,9 @@ impl SyleChannel {
             }
             if st.closed {
                 return make_err("Channel closed".to_string());
+            }
+            if self.wait_cancelled() {
+                return make_err("Cancelled".to_string());
             }
             st = self.not_empty.wait(st).unwrap();
         }
@@ -835,8 +1117,10 @@ enum SyleVal {
     Record(String, Arc<Mutex<BTreeMap<String, SyleVal>>>),
     Variant(String, String, Vec<SyleVal>),
     Closure(String, Vec<SyleVal>),
-    Task(Arc<Mutex<Option<JoinHandle<SyleVal>>>>),
+    Task(SyleTaskJoin),
     Channel(Arc<SyleChannel>),
+    TaskScope(Arc<SyleTaskScope>),
+    CancelToken(Arc<SyleCancelToken>),
 }
 
 impl PartialEq for SyleVal {
@@ -888,6 +1172,8 @@ impl SyleVal {
             SyleVal::Closure(_, _) => "Function",
             SyleVal::Task(_) => "Task",
             SyleVal::Channel(_) => "Channel",
+            SyleVal::TaskScope(_) => "TaskScope",
+            SyleVal::CancelToken(_) => "CancellationToken",
         }
     }
 
@@ -989,6 +1275,8 @@ impl SyleVal {
             SyleVal::Closure(n, _) => format!("<fn {}>", n),
             SyleVal::Task(_) => "<Task>".to_string(),
             SyleVal::Channel(_) => "<Channel>".to_string(),
+            SyleVal::TaskScope(_) => "<TaskScope>".to_string(),
+            SyleVal::CancelToken(_) => "<CancellationToken>".to_string(),
         }
     }
 
@@ -1086,7 +1374,11 @@ impl SyleVal {
                     .unwrap()
                     .take()
                     .unwrap_or_else(|| syle_fail("Task was already joined"));
-                jh.join().unwrap_or_else(|_| syle_fail("Spawned task panicked"))
+                match jh.join() {
+                    Ok(Ok(v)) => v,
+                    Ok(Err(e)) => syle_fail(&e),
+                    Err(_) => syle_fail("Spawned task panicked"),
+                }
             }
             _ => syle_fail("`join` expects a Task value"),
         }
@@ -1128,6 +1420,8 @@ fn cmp_values_total(a: &SyleVal, b: &SyleVal) -> std::cmp::Ordering {
             SyleVal::Closure(_, _) => 12,
             SyleVal::Task(_) => 13,
             SyleVal::Channel(_) => 14,
+            SyleVal::TaskScope(_) => 15,
+            SyleVal::CancelToken(_) => 16,
         }
     }
     fn cmp_slices(xs: &[SyleVal], ys: &[SyleVal]) -> Ordering {
@@ -1721,6 +2015,66 @@ fn syle_method(recv: &SyleVal, method: &str, args: Vec<SyleVal>) -> SyleVal {
             },
             _ => syle_fail(&format!("Unknown Channel method `{}`", method)),
         },
+        SyleVal::TaskScope(scope) => match method {
+            "spawn" => {
+                scope.acquire_child_slot().unwrap_or_else(|e| syle_fail(&e));
+                let global_slot = match syle_try_acquire_task_slot() {
+                    Ok(g) => g,
+                    Err(e) => {
+                        scope.release_child_slot();
+                        syle_fail(&e);
+                    }
+                };
+                let clos = args[0].deep_clone();
+                let sc = scope.clone();
+                let jh = std::thread::spawn(move || {
+                    struct SlotGuard {
+                        sc: Arc<SyleTaskScope>,
+                        _g: ActiveTaskGuard,
+                    }
+                    impl Drop for SlotGuard {
+                        fn drop(&mut self) {
+                            self.sc.release_child_slot();
+                        }
+                    }
+                    let _slot = SlotGuard {
+                        sc: sc.clone(),
+                        _g: global_slot,
+                    };
+                    let _cg = syle_enter_cancel_token(Some(sc.token.clone()));
+                    let res = syle_catch_exec(|| syle_call_dynamic(&clos, vec![]));
+                    if let Err(ref e) = res {
+                        sc.record_error(e.clone());
+                    }
+                    res
+                });
+                let th: SyleTaskJoin = Arc::new(Mutex::new(Some(jh)));
+                scope.children.lock().unwrap().push(th.clone());
+                SyleVal::Task(th)
+            }
+            "cancel" => SyleVal::Bool(scope.token.cancel()),
+            "is_cancelled" => SyleVal::Bool(scope.token.is_cancelled()),
+            "token" => SyleVal::CancelToken(scope.token.clone()),
+            "active_tasks" => SyleVal::Int(scope.in_flight.load(Ordering::SeqCst) as i64),
+            _ => syle_fail(&format!("Unknown TaskScope method `{}`", method)),
+        },
+        SyleVal::CancelToken(tok) => match method {
+            "cancel" => SyleVal::Bool(tok.cancel()),
+            "is_cancelled" => SyleVal::Bool(tok.is_cancelled()),
+            "check" => {
+                if tok.is_cancelled() {
+                    make_err("Cancelled".to_string())
+                } else {
+                    make_ok(SyleVal::Unit)
+                }
+            }
+            "child" => SyleVal::CancelToken(tok.child()),
+            "run" => {
+                let _cg = syle_enter_cancel_token(Some(tok.clone()));
+                syle_call_dynamic(&args[0], vec![])
+            }
+            _ => syle_fail(&format!("Unknown CancellationToken method `{}`", method)),
+        },
         other => syle_fail(&format!("Type `{}` has no method `{}`", other.type_name(), method)),
     }
 }
@@ -1761,6 +2115,67 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
         "type_of" => SyleVal::Str(args[0].type_name().to_string()),
         "channel" | "Channel::new" => SyleVal::Channel(SyleChannel::new_unbounded()),
         "Channel::bounded" => SyleVal::Channel(SyleChannel::new_bounded(as_int(&args[0]))),
+        "CancellationToken::new" => SyleVal::CancelToken(SyleCancelToken::new()),
+        "Concurrency::active_tasks" => SyleVal::Int(SYLE_ACTIVE_TASKS.load(Ordering::SeqCst) as i64),
+        "Concurrency::max_tasks" => SyleVal::Int(MAX_ACTIVE_TASKS as i64),
+        "Concurrency::max_channel_capacity" => SyleVal::Int(MAX_CHANNEL_CAPACITY as i64),
+        "Concurrency::is_cancelled" => SyleVal::Bool(
+            syle_current_cancel_token().is_some_and(|t| t.is_cancelled()),
+        ),
+        "Concurrency::check_cancelled" => {
+            if syle_current_cancel_token().is_some_and(|t| t.is_cancelled()) {
+                make_err("Cancelled".to_string())
+            } else {
+                make_ok(SyleVal::Unit)
+            }
+        }
+        "TaskScope::run" | "TaskScope::run_limited" => {
+            let (limit, clos) = if name == "TaskScope::run_limited" {
+                (Some(as_int(&args[0])), &args[1])
+            } else {
+                (None, &args[0])
+            };
+            let scope = match SyleTaskScope::new(limit) {
+                Ok(s) => s,
+                Err(e) => return make_err(e),
+            };
+            let body_res = {
+                let _cg = syle_enter_cancel_token(Some(scope.token.clone()));
+                syle_catch_exec(|| syle_call_dynamic(clos, vec![SyleVal::TaskScope(scope.clone())]))
+            };
+            if body_res.is_err() {
+                scope.token.cancel();
+            }
+            // Teardown begins here: no child may be spawned once the scope stops accepting
+            // children, so the join loop below cannot leave an orphan task behind.
+            scope.active.store(false, Ordering::SeqCst);
+            loop {
+                let batch = std::mem::take(&mut *scope.children.lock().unwrap());
+                if batch.is_empty() {
+                    break;
+                }
+                for th in batch {
+                    let jh_opt = th.lock().unwrap().take();
+                    if let Some(jh) = jh_opt {
+                        match jh.join() {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(e)) => scope.record_error(e),
+                            Err(_) => scope.record_error("Spawned task panicked".to_string()),
+                        }
+                    }
+                }
+            }
+            match body_res {
+                Err(e) => make_err(e),
+                Ok(v) => {
+                    if let Some(child_err) = scope.first_error.lock().unwrap().take() {
+                        make_err(child_err)
+                    } else {
+                        make_ok(v)
+                    }
+                }
+            }
+        }
         "join" => args[0].await_task(),
 
         // std::math
