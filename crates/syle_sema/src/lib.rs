@@ -705,6 +705,18 @@ impl SemanticAnalyzer {
 
         // std::fs (capability-gated!)
         add_fn(funcs, "fs::read_file", vec![("path", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::FileRead));
+        // Binary file access: reads arbitrary bytes (including NUL and invalid
+        // UTF-8) and never decodes them as text.
+        add_fn(funcs, "fs::read_bytes", vec![("path", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Bytes), Box::new(Type::String)), Some(Capability::FileRead));
+        add_fn(funcs, "fs::write_bytes", vec![("path", OwnershipMode::Borrow, Type::String), ("content", OwnershipMode::Borrow, Type::Bytes)], Type::Result(Box::new(Type::Unit), Box::new(Type::String)), Some(Capability::FileWrite));
+        // Binary-data standard library. Text <-> bytes conversion is explicit and
+        // fallible in the decoding direction; no silent replacement occurs.
+        add_fn(funcs, "bytes::from_text", vec![("text", OwnershipMode::Borrow, Type::String)], Type::Bytes, None);
+        add_fn(funcs, "bytes::to_text", vec![("data", OwnershipMode::Borrow, Type::Bytes)], Type::Result(Box::new(Type::String), Box::new(Type::String)), None);
+        add_fn(funcs, "bytes::hex", vec![("data", OwnershipMode::Borrow, Type::Bytes)], Type::String, None);
+        add_fn(funcs, "bytes::from_hex", vec![("hex", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Bytes), Box::new(Type::String)), None);
+        add_fn(funcs, "bytes::to_list", vec![("data", OwnershipMode::Borrow, Type::Bytes)], Type::List(Box::new(Type::Integer)), None);
+        add_fn(funcs, "bytes::from_list", vec![("values", OwnershipMode::Borrow, Type::List(Box::new(Type::Integer)))], Type::Result(Box::new(Type::Bytes), Box::new(Type::String)), None);
         add_fn(funcs, "fs::write_file", vec![("path", OwnershipMode::Borrow, Type::String), ("content", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Unit), Box::new(Type::String)), Some(Capability::FileWrite));
         add_fn(funcs, "fs::exists", vec![("path", OwnershipMode::Borrow, Type::String)], Type::Boolean, Some(Capability::FileRead));
         add_fn(funcs, "fs::remove_file", vec![("path", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::Unit), Box::new(Type::String)), Some(Capability::FileWrite));
@@ -1332,6 +1344,7 @@ impl SemanticAnalyzer {
                     "Boolean" => Type::Boolean,
                     "Character" => Type::Character,
                     "String" => Type::String,
+                    "Bytes" => Type::Bytes,
                     "Unit" => Type::Unit,
                     "Any" => Type::Any,
                     "List" => {
@@ -3653,6 +3666,47 @@ impl SemanticAnalyzer {
                     Type::Error
                 }
             },
+            Type::Bytes => match method {
+                "len" => {
+                    self.expect_method_arity("Bytes", method, 0, arg_types.len(), span);
+                    Type::Integer
+                }
+                "is_empty" => {
+                    self.expect_method_arity("Bytes", method, 0, arg_types.len(), span);
+                    Type::Boolean
+                }
+                "get" => {
+                    if self.expect_method_arity("Bytes", method, 1, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::Integer, args[0].span, "byte index");
+                    }
+                    Type::Option(Box::new(Type::Integer))
+                }
+                "slice" => {
+                    if self.expect_method_arity("Bytes", method, 2, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::Integer, args[0].span, "slice start");
+                        self.expect_type(&arg_types[1], &Type::Integer, args[1].span, "slice end");
+                    }
+                    Type::Result(Box::new(Type::Bytes), Box::new(Type::String))
+                }
+                "concat" => {
+                    if self.expect_method_arity("Bytes", method, 1, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::Bytes, args[0].span, "bytes argument");
+                    }
+                    Type::Bytes
+                }
+                "to_text" => {
+                    self.expect_method_arity("Bytes", method, 0, arg_types.len(), span);
+                    Type::Result(Box::new(Type::String), Box::new(Type::String))
+                }
+                "hex" => {
+                    self.expect_method_arity("Bytes", method, 0, arg_types.len(), span);
+                    Type::String
+                }
+                _ => {
+                    self.error("E0211", "Unknown Bytes method", format!("`Bytes` has no method `{}`.", method), span, None);
+                    Type::Error
+                }
+            },
             Type::List(elem) => match method {
                 "len" => Type::Integer,
                 "is_empty" => Type::Boolean,
@@ -3855,6 +3909,14 @@ impl SemanticAnalyzer {
                     syle_types::BuiltinMethodResult::ResultOptionElementString => {
                         Type::Result(Box::new(Type::Option(elem)), Box::new(Type::String))
                     }
+                    syle_types::BuiltinMethodResult::BytesResult => Type::Bytes,
+                    syle_types::BuiltinMethodResult::ResultBytesString => {
+                        Type::Result(Box::new(Type::Bytes), Box::new(Type::String))
+                    }
+                    syle_types::BuiltinMethodResult::ResultStringString => {
+                        Type::Result(Box::new(Type::String), Box::new(Type::String))
+                    }
+                    syle_types::BuiltinMethodResult::StringResult => Type::String,
                 }
             }
             Type::TaskScope => match method {

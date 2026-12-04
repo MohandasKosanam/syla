@@ -1,0 +1,36 @@
+Edition 2026.
+
+// SYLA-005B application 23: binary data manipulation with Bytes.
+//
+// Demonstrates that `Bytes` preserves NUL and high bytes, supports slicing,
+// concatenation, hex encoding, and explicit fallible UTF-8 decoding.
+
+fn sum_checksum(data: Bytes) -> Integer {
+    Let mutable acc be 0.
+    Let items be bytes::to_list(data).
+    For i from 0 to items.len() - 1 inclusive do:
+        Set acc to acc + items.get(i).unwrap().
+    End.
+    Return acc.
+}
+
+Let payload be bytes::from_list([65, 0, 66, 128, 255]).unwrap().
+
+Yield payload.len().
+Yield payload.hex().
+Yield sum_checksum(Clone payload).
+
+Let head be (Borrow payload).slice(0, 2).unwrap().
+Let tail be (Borrow payload).slice(2, 5).unwrap().
+Yield head.hex().
+Yield tail.hex().
+
+Let joined be head.concat(tail).
+Yield joined == Clone payload.
+
+// Explicit fallible decoding: invalid bytes must not be silently replaced.
+Let bad be bytes::from_list([255, 254]).unwrap().
+Match bytes::to_text(bad):
+    case Ok(_) => Yield 0
+    case Err(_) => Yield 1
+End.

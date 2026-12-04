@@ -1,0 +1,28 @@
+Edition 2026.
+
+// SYLA-005B application 24: binary file I/O preserves arbitrary bytes.
+
+Require capability FileRead, FileWrite.
+
+Let data be bytes::from_list([0, 1, 2, 127, 128, 255, 0, 42]).unwrap().
+
+fs::write_bytes("/tmp/syla_bin_roundtrip.bin", data).
+
+Let read be fs::read_bytes("/tmp/syla_bin_roundtrip.bin").unwrap().
+
+Yield read.len().
+Yield read.hex().
+Yield read == data.
+
+// Verify empty file round-trips too.
+fs::write_bytes("/tmp/syla_bin_empty.bin", bytes::from_text("")).
+Let empty be fs::read_bytes("/tmp/syla_bin_empty.bin").unwrap().
+Yield empty.len().
+Yield empty.is_empty().
+
+// Text-decoding failure is explicit, not silent.
+Let bad be bytes::from_list([255, 254]).unwrap().
+Match bytes::to_text(bad):
+    case Ok(_) => Yield 0
+    case Err(_) => Yield 1
+End.

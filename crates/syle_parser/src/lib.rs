@@ -3965,7 +3965,7 @@ fn is_lowercase_keyword_token(tok: &Token) -> bool {
 fn is_english_type_word(word: &str) -> bool {
     matches!(
         word.to_ascii_lowercase().as_str(),
-        "integer" | "int" | "float" | "number" | "boolean" | "bool" | "string" | "text" | "character" | "char" | "list" | "map" | "set" | "option" | "result" | "nothing" | "unit"
+        "integer" | "int" | "float" | "number" | "boolean" | "bool" | "string" | "text" | "character" | "char" | "bytes" | "byte" | "list" | "map" | "set" | "option" | "result" | "nothing" | "unit"
     )
 }
 
@@ -3976,6 +3976,7 @@ fn normalize_type_name(word: &str) -> String {
         "boolean" | "bool" => "Boolean".to_string(),
         "string" | "text" => "String".to_string(),
         "character" | "char" => "Character".to_string(),
+        "bytes" | "byte" => "Bytes".to_string(),
         "nothing" | "unit" => "Unit".to_string(),
         "list" => "List".to_string(),
         "map" => "Map".to_string(),

@@ -1,0 +1,9 @@
+objective	result	evidence
+Bytes type (VM+native)	IMPLEMENTED_AND_VERIFIED	apps 23,24; binary tests
+fs read_bytes/write_bytes	IMPLEMENTED_AND_VERIFIED	app 24
+bytes::* builtins	IMPLEMENTED_AND_VERIFIED	vm+native parity
+C99/WASM explicit rejection	IMPLEMENTED_PARTIALLY_VERIFIED	runtime Unsupported builtin
+Foreign spans	DEFERRED	FfiType extension pending
+Opaque handles	DEFERRED	Handle type pending
+Backend parity (VM/native)	IMPLEMENTED_AND_VERIFIED	apps 23,24 on both
+LSP metadata	IMPLEMENTED_AND_VERIFIED	shared BYTES_METHODS

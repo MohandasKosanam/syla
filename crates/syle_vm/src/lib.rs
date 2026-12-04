@@ -595,6 +595,45 @@ impl Vm {
                 "split_once" => call_builtin("text::split_once", vec![Value::String(s), args[0].clone()], &self.policy),
                 _ => Err(format!("Unknown String method `{}`", method)),
             },
+            Value::Bytes(b) => match method {
+                "len" => Ok(Value::Int(b.len() as i64)),
+                "is_empty" => Ok(Value::Bool(b.is_empty())),
+                "get" => {
+                    let Value::Int(idx) = args[0].deref_inner() else {
+                        return Err("`bytes.get` expects an Integer index".into());
+                    };
+                    if idx >= 0 && (idx as usize) < b.len() {
+                        Ok(make_some(Value::Int(b[idx as usize] as i64)))
+                    } else {
+                        Ok(make_none())
+                    }
+                }
+                "slice" => {
+                    let Value::Int(s) = args[0].deref_inner() else {
+                        return Err("`bytes.slice` expects Integer start".into());
+                    };
+                    let Value::Int(e) = args[1].deref_inner() else {
+                        return Err("`bytes.slice` expects Integer end".into());
+                    };
+                    let s = s.max(0) as usize;
+                    let e = e.max(0) as usize;
+                    if s > b.len() || e > b.len() || s > e {
+                        return Err(format!("invalid byte slice bounds {}..{} for length {}", s, e, b.len()));
+                    }
+                    Ok(make_ok(Value::Bytes(b[s..e].to_vec())))
+                }
+                "concat" => {
+                    let Value::Bytes(other) = args[0].deref_inner() else {
+                        return Err("`bytes.concat` expects Bytes".into());
+                    };
+                    let mut out = b.clone();
+                    out.extend_from_slice(&other);
+                    Ok(Value::Bytes(out))
+                }
+                "to_text" => call_builtin("bytes::to_text", vec![Value::Bytes(b.clone())], &self.policy),
+                "hex" => call_builtin("bytes::hex", vec![Value::Bytes(b.clone())], &self.policy),
+                _ => Err(format!("Unknown Bytes method `{}`", method)),
+            },
             Value::List(l) => match method {
                 "len" => Ok(Value::Int(l.lock().unwrap().len() as i64)),
                 "is_empty" => Ok(Value::Bool(l.lock().unwrap().is_empty())),

@@ -491,6 +491,8 @@ pub enum Value {
     Bool(bool),
     Char(char),
     String(String),
+    /// A binary byte sequence. Preserves NUL, high bytes, and invalid UTF-8.
+    Bytes(Vec<u8>),
     Unit,
     List(Arc<Mutex<Vec<Value>>>),
     Map(Arc<Mutex<BTreeMap<String, Value>>>),
@@ -534,6 +536,7 @@ impl PartialEq for Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Char(a), Value::Char(b)) => a == b,
             (Value::String(a), Value::String(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => a == b,
             (Value::Unit, Value::Unit) => true,
             (Value::Tuple(a), Value::Tuple(b)) => a == b,
             (Value::List(a), Value::List(b)) => Arc::ptr_eq(a, b) || *a.lock().unwrap() == *b.lock().unwrap(),
@@ -615,6 +618,7 @@ impl Value {
             Value::Bool(b) => b.to_string(),
             Value::Char(c) => c.to_string(),
             Value::String(s) => s.clone(),
+            Value::Bytes(b) => format!("<Bytes {}>", b.len()),
             Value::Unit => "nothing".to_string(),
             Value::List(items) => {
                 let guard = items.lock().unwrap();
@@ -680,6 +684,7 @@ impl Value {
             Value::Bool(_) => "Boolean",
             Value::Char(_) => "Character",
             Value::String(_) => "String",
+            Value::Bytes(_) => "Bytes",
             Value::Unit => "Unit",
             Value::List(_) => "List",
             Value::Map(_) => "Map",
@@ -1137,6 +1142,88 @@ pub fn call_builtin(
                 Err(e) => make_err(e.to_string()),
             })
         }
+        "fs::read_bytes" => {
+            policy.check(Capability::FileRead)?;
+            let path = as_str(&deref(0))?;
+            Ok(match std::fs::read(&path) {
+                Ok(bytes) => make_ok(Value::Bytes(bytes)),
+                Err(e) => make_err(e.to_string()),
+            })
+        }
+        "fs::write_bytes" => {
+            policy.check(Capability::FileWrite)?;
+            let path = as_str(&deref(0))?;
+            let Value::Bytes(content) = deref(1) else {
+                return Err("`fs::write_bytes` expects Bytes content".into());
+            };
+            Ok(match std::fs::write(&path, &content) {
+                Ok(()) => make_ok(Value::Unit),
+                Err(e) => make_err(e.to_string()),
+            })
+        }
+
+        // std::bytes
+        "bytes::from_text" => {
+            let text = as_str(&deref(0))?;
+            Ok(Value::Bytes(text.into_bytes()))
+        }
+        "bytes::to_text" => {
+            let Value::Bytes(data) = deref(0) else {
+                return Err("`bytes::to_text` expects Bytes".into());
+            };
+            Ok(match String::from_utf8(data) {
+                Ok(s) => make_ok(Value::String(s)),
+                Err(e) => make_err(format!("invalid UTF-8: {}", e)),
+            })
+        }
+        "bytes::hex" => {
+            let Value::Bytes(data) = deref(0) else {
+                return Err("`bytes::hex` expects Bytes".into());
+            };
+            const HEX: &[u8] = b"0123456789abcdef";
+            let mut out = String::with_capacity(data.len() * 2);
+            for b in &data {
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+            Ok(Value::String(out))
+        }
+        "bytes::from_hex" => {
+            let hex = as_str(&deref(0))?;
+            let hex = hex.trim();
+            if hex.len() % 2 != 0 {
+                return Ok(make_err("odd hex length".to_string()));
+            }
+            let mut out = Vec::with_capacity(hex.len() / 2);
+            for chunk in hex.as_bytes().chunks(2) {
+                let s = std::str::from_utf8(chunk).map_err(|_| "invalid hex".to_string())?;
+                let b = u8::from_str_radix(s, 16).map_err(|_| "invalid hex".to_string())?;
+                out.push(b);
+            }
+            Ok(make_ok(Value::Bytes(out)))
+        }
+        "bytes::to_list" => {
+            let Value::Bytes(data) = deref(0) else {
+                return Err("`bytes::to_list` expects Bytes".into());
+            };
+            Ok(Value::List(Arc::new(Mutex::new(
+                data.iter().map(|b| Value::Int(*b as i64)).collect(),
+            ))))
+        }
+        "bytes::from_list" => {
+            let Value::List(l) = deref(0) else {
+                return Err("`bytes::from_list` expects a List".into());
+            };
+            let mut out = Vec::new();
+            for v in l.lock().unwrap().iter() {
+                let n = as_int(&v.deref_inner())?;
+                if !(0..=255).contains(&n) {
+                    return Ok(make_err(format!("byte out of range: {}", n)));
+                }
+                out.push(n as u8);
+            }
+            Ok(make_ok(Value::Bytes(out)))
+        }
         "fs::exists" => {
             policy.check(Capability::FileRead)?;
             let path = as_str(&deref(0))?;
@@ -1406,6 +1493,7 @@ pub fn cmp_values_total(a: &Value, b: &Value) -> std::cmp::Ordering {
             Value::TaskScope(_) => 15,
             Value::CancelToken(_) => 16,
             Value::Ref { .. } => 17,
+            Value::Bytes(_) => 18,
         }
     }
     fn cmp_slices(xs: &[Value], ys: &[Value]) -> Ordering {
@@ -1498,6 +1586,7 @@ pub fn cmp_values_total(a: &Value, b: &Value) -> std::cmp::Ordering {
         (Value::Closure { fn_name: f1, captures: c1 }, Value::Closure { fn_name: f2, captures: c2 }) => {
             f1.cmp(f2).then_with(|| cmp_slices(c1, c2))
         }
+        (Value::Bytes(x), Value::Bytes(y)) => x.cmp(y),
         _ => tag_rank(&da).cmp(&tag_rank(&db)),
     }
 }

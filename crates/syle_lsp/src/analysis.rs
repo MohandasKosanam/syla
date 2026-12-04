@@ -3791,6 +3791,16 @@ fn lookup_builtin_method(receiver_ty: &Type, method: &str) -> Option<ResolvedTar
             ),
             _ => None,
         },
+        Type::Bytes => match method {
+            "len" => mk("fn Bytes.len(&self) -> Integer".into(), Type::Integer, false),
+            "is_empty" => mk("fn Bytes.is_empty(&self) -> Boolean".into(), Type::Boolean, false),
+            "get" => mk("fn Bytes.get(&self, index: Integer) -> Option<Integer>".into(), Type::Option(Box::new(Type::Integer)), false),
+            "slice" => mk("fn Bytes.slice(&self, start: Integer, end: Integer) -> Result<Bytes, String>".into(), Type::Result(Box::new(Type::Bytes), Box::new(Type::String)), false),
+            "concat" => mk("fn Bytes.concat(&self, other: Bytes) -> Bytes".into(), Type::Bytes, false),
+            "to_text" => mk("fn Bytes.to_text(&self) -> Result<String, String>".into(), Type::Result(Box::new(Type::String), Box::new(Type::String)), false),
+            "hex" => mk("fn Bytes.hex(&self) -> String".into(), Type::String, false),
+            _ => None,
+        },
         Type::List(elem) => match method {
             "len" => mk("fn List.len(&self) -> Integer".into(), Type::Integer, false),
             "is_empty" => mk("fn List.is_empty(&self) -> Boolean".into(), Type::Boolean, false),
@@ -3852,6 +3862,14 @@ fn lookup_builtin_method(receiver_ty: &Type, method: &str) -> Option<ResolvedTar
                         Box::new(Type::Option(elem.clone())),
                         Box::new(Type::String),
                     ),
+                    syle_types::BuiltinMethodResult::BytesResult => Type::Bytes,
+                    syle_types::BuiltinMethodResult::ResultBytesString => {
+                        Type::Result(Box::new(Type::Bytes), Box::new(Type::String))
+                    }
+                    syle_types::BuiltinMethodResult::ResultStringString => {
+                        Type::Result(Box::new(Type::String), Box::new(Type::String))
+                    }
+                    syle_types::BuiltinMethodResult::StringResult => Type::String,
                 };
                 mk(
                     syle_types::channel_method_signature(spec, elem),

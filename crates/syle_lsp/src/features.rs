@@ -347,6 +347,22 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
         }
     }
 
+    // Bytes methods come from the same authoritative table as the compiler.
+    for method in syle_types::BYTES_METHODS {
+        if (word_prefix.is_empty()
+            || method.name.to_ascii_lowercase().starts_with(&lower_prefix))
+            && seen.insert(method.name.to_string())
+        {
+            items.push(completion_item(
+                method.name,
+                2,
+                "Bytes method",
+                None,
+                false,
+            ));
+        }
+    }
+
     for builtin in [
         "Set::new()", "Channel::new()", "Channel::bounded", "Some", "None", "Ok", "Err", "len",
         "to_string", "parse_int", "parse_float", "range", "type_of", "TaskScope::run",

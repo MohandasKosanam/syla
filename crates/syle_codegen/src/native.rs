@@ -1109,6 +1109,7 @@ enum SyleVal {
     Bool(bool),
     Char(char),
     Str(String),
+    Bytes(Vec<u8>),
     Unit,
     List(Arc<Mutex<Vec<SyleVal>>>),
     Map(Arc<Mutex<BTreeMap<String, SyleVal>>>),
@@ -1131,6 +1132,7 @@ impl PartialEq for SyleVal {
             (SyleVal::Bool(a), SyleVal::Bool(b)) => a == b,
             (SyleVal::Char(a), SyleVal::Char(b)) => a == b,
             (SyleVal::Str(a), SyleVal::Str(b)) => a == b,
+            (SyleVal::Bytes(a), SyleVal::Bytes(b)) => a == b,
             (SyleVal::Unit, SyleVal::Unit) => true,
             (SyleVal::Tuple(a), SyleVal::Tuple(b)) => a == b,
             (SyleVal::List(a), SyleVal::List(b)) => Arc::ptr_eq(a, b) || *a.lock().unwrap() == *b.lock().unwrap(),
@@ -1162,6 +1164,7 @@ impl SyleVal {
             SyleVal::Bool(_) => "Boolean",
             SyleVal::Char(_) => "Character",
             SyleVal::Str(_) => "String",
+            SyleVal::Bytes(_) => "Bytes",
             SyleVal::Unit => "Unit",
             SyleVal::List(_) => "List",
             SyleVal::Map(_) => "Map",
@@ -1174,6 +1177,7 @@ impl SyleVal {
             SyleVal::Channel(_) => "Channel",
             SyleVal::TaskScope(_) => "TaskScope",
             SyleVal::CancelToken(_) => "CancellationToken",
+            SyleVal::Bytes(_) => "Bytes",
         }
     }
 
@@ -1233,6 +1237,7 @@ impl SyleVal {
             SyleVal::Bool(b) => b.to_string(),
             SyleVal::Char(c) => c.to_string(),
             SyleVal::Str(s) => s.clone(),
+            SyleVal::Bytes(b) => format!("<Bytes {}>", b.len()),
             SyleVal::Unit => "nothing".to_string(),
             SyleVal::List(l) => {
                 let items: Vec<String> = l.lock().unwrap().iter().map(|v| v.debug_item_str()).collect();
@@ -1277,6 +1282,7 @@ impl SyleVal {
             SyleVal::Channel(_) => "<Channel>".to_string(),
             SyleVal::TaskScope(_) => "<TaskScope>".to_string(),
             SyleVal::CancelToken(_) => "<CancellationToken>".to_string(),
+            SyleVal::Bytes(b) => format!("<Bytes {}>", b.len()),
         }
     }
 
@@ -1422,6 +1428,7 @@ fn cmp_values_total(a: &SyleVal, b: &SyleVal) -> std::cmp::Ordering {
             SyleVal::Channel(_) => 14,
             SyleVal::TaskScope(_) => 15,
             SyleVal::CancelToken(_) => 16,
+            SyleVal::Bytes(_) => 17,
         }
     }
     fn cmp_slices(xs: &[SyleVal], ys: &[SyleVal]) -> Ordering {
@@ -1489,6 +1496,7 @@ fn cmp_values_total(a: &SyleVal, b: &SyleVal) -> std::cmp::Ordering {
         (SyleVal::Closure(f1, c1), SyleVal::Closure(f2, c2)) => {
             f1.cmp(f2).then_with(|| cmp_slices(c1, c2))
         }
+        (SyleVal::Bytes(x), SyleVal::Bytes(y)) => x.cmp(y),
         _ => tag_rank(a).cmp(&tag_rank(b)),
     }
 }
@@ -1754,6 +1762,38 @@ fn syle_method(recv: &SyleVal, method: &str, args: Vec<SyleVal>) -> SyleVal {
             "index_of" => syle_builtin("text::index_of", vec![SyleVal::Str(s.clone()), args[0].clone()]),
             "split_once" => syle_builtin("text::split_once", vec![SyleVal::Str(s.clone()), args[0].clone()]),
             _ => syle_fail(&format!("Unknown String method `{}`", method)),
+        },
+        SyleVal::Bytes(b) => match method {
+            "len" => SyleVal::Int(b.len() as i64),
+            "is_empty" => SyleVal::Bool(b.is_empty()),
+            "get" => {
+                let idx = as_int(&args[0]);
+                if idx >= 0 && (idx as usize) < b.len() {
+                    make_some(SyleVal::Int(b[idx as usize] as i64))
+                } else {
+                    make_none()
+                }
+            }
+            "slice" => {
+                let s = as_int(&args[0]).max(0) as usize;
+                let e = as_int(&args[1]).max(0) as usize;
+                if s > b.len() || e > b.len() || s > e {
+                    syle_fail(&format!("invalid byte slice bounds {}..{} for length {}", s, e, b.len()))
+                } else {
+                    SyleVal::Bytes(b[s..e].to_vec())
+                }
+            }
+            "concat" => {
+                let SyleVal::Bytes(other) = &args[0] else {
+                    return syle_fail("`bytes.concat` expects Bytes");
+                };
+                let mut out = b.clone();
+                out.extend_from_slice(other);
+                SyleVal::Bytes(out)
+            }
+            "to_text" => syle_builtin("bytes::to_text", vec![SyleVal::Bytes(b.clone())]),
+            "hex" => syle_builtin("bytes::hex", vec![SyleVal::Bytes(b.clone())]),
+            _ => syle_fail(&format!("Unknown Bytes method `{}`", method)),
         },
         SyleVal::List(l) => match method {
             "len" => SyleVal::Int(l.lock().unwrap().len() as i64),
@@ -2325,6 +2365,99 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
             Ok(()) => make_ok(SyleVal::Unit),
             Err(e) => make_err(e.to_string()),
         },
+        "fs::read_bytes" => match std::fs::read(as_str(&args[0])) {
+            Ok(b) => make_ok(SyleVal::Bytes(b)),
+            Err(e) => make_err(e.to_string()),
+        },
+        "fs::write_bytes" => {
+            let SyleVal::Bytes(content) = &args[1] else {
+                syle_fail("`fs::write_bytes` expects Bytes content");
+                return SyleVal::Unit; // unreachable-ish
+            };
+            match std::fs::write(as_str(&args[0]), content) {
+                Ok(()) => make_ok(SyleVal::Unit),
+                Err(e) => make_err(e.to_string()),
+            }
+        }
+        "bytes::from_text" => SyleVal::Bytes(as_str(&args[0]).into_bytes()),
+        "bytes::to_text" => match String::from_utf8(match &args[0] {
+            SyleVal::Bytes(b) => b.clone(),
+            _ => Vec::new(),
+        }) {
+            Ok(s) => make_ok(SyleVal::Str(s)),
+            Err(e) => make_err(format!("invalid UTF-8: {}", e)),
+        },
+        "bytes::hex" => {
+            let data = match &args[0] {
+                SyleVal::Bytes(b) => b.clone(),
+                _ => Vec::new(),
+            };
+            const HEX: &[u8] = b"0123456789abcdef";
+            let mut out = String::with_capacity(data.len() * 2);
+            for b in &data {
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+            SyleVal::Str(out)
+        }
+        "bytes::from_hex" => {
+            let hex = as_str(&args[0]);
+            let hex = hex.trim();
+            if hex.len() % 2 != 0 {
+                make_err("odd hex length".to_string())
+            } else {
+                let mut out = Vec::with_capacity(hex.len() / 2);
+                let mut ok = true;
+                for chunk in hex.as_bytes().chunks(2) {
+                    if let Ok(s) = std::str::from_utf8(chunk) {
+                        if let Ok(b) = u8::from_str_radix(s, 16) {
+                            out.push(b);
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    make_ok(SyleVal::Bytes(out))
+                } else {
+                    make_err("invalid hex".to_string())
+                }
+            }
+        }
+        "bytes::to_list" => {
+            let data = match &args[0] {
+                SyleVal::Bytes(b) => b.clone(),
+                _ => Vec::new(),
+            };
+            SyleVal::List(Arc::new(Mutex::new(
+                data.iter().map(|b| SyleVal::Int(*b as i64)).collect(),
+            )))
+        }
+        "bytes::from_list" => {
+            let SyleVal::List(l) = &args[0] else {
+                syle_fail("`bytes::from_list` expects a List");
+                return SyleVal::Unit; // unreachable
+            };
+            let mut out = Vec::new();
+            let mut err: Option<String> = None;
+            for v in l.lock().unwrap().iter() {
+                let n = as_int(v);
+                if !(0..=255).contains(&n) {
+                    err = Some(format!("byte out of range: {}", n));
+                    break;
+                }
+                out.push(n as u8);
+            }
+            if let Some(e) = err {
+                make_err(e)
+            } else {
+                make_ok(SyleVal::Bytes(out))
+            }
+        }
         "fs::exists" => SyleVal::Bool(std::path::Path::new(&as_str(&args[0])).exists()),
         "fs::remove_file" => match std::fs::remove_file(as_str(&args[0])) {
             Ok(()) => make_ok(SyleVal::Unit),

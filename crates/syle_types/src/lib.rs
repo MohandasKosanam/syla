@@ -61,6 +61,9 @@ pub enum Type {
     Boolean,
     Character,
     String,
+    /// A binary byte sequence. Distinct from `String`: it carries arbitrary
+    /// bytes (including NUL and invalid UTF-8) and is not text.
+    Bytes,
     Unit,
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
@@ -101,6 +104,7 @@ impl Type {
             Type::Result(ok, err) => ok.is_copy() && err.is_copy(),
             Type::Function { .. } => true,
             Type::String
+            | Type::Bytes
             | Type::List(_)
             | Type::Map(_, _)
             | Type::Set(_)
@@ -159,6 +163,7 @@ impl fmt::Display for Type {
             Type::Boolean => f.write_str("Boolean"),
             Type::Character => f.write_str("Character"),
             Type::String => f.write_str("String"),
+            Type::Bytes => f.write_str("Bytes"),
             Type::Unit => f.write_str("Unit"),
             Type::List(inner) => write!(f, "List<{}>", inner),
             Type::Map(k, v) => write!(f, "Map<{}, {}>", k, v),
@@ -214,6 +219,10 @@ pub enum BuiltinMethodResult {
     ResultUnitString,
     ResultElementString,
     ResultOptionElementString,
+    BytesResult,
+    ResultBytesString,
+    ResultStringString,
+    StringResult,
 }
 
 /// One authoritative builtin method description.
@@ -266,8 +275,56 @@ pub fn channel_method_signature(method: &BuiltinMethod, elem: &Type) -> String {
         BuiltinMethodResult::ResultOptionElementString => {
             format!("Result<Option<{}>, String>", elem)
         }
+        BuiltinMethodResult::BytesResult => "Bytes".to_string(),
+        BuiltinMethodResult::ResultBytesString => "Result<Bytes, String>".to_string(),
+        BuiltinMethodResult::ResultStringString => "Result<String, String>".to_string(),
+        BuiltinMethodResult::StringResult => "String".to_string(),
     };
     format!("fn Channel.{}(&self{}) -> {}", method.name, params, ret)
+}
+
+/// Authoritative `Bytes` method table (SYLA-005B Phase M).
+///
+/// `syle_sema` types these calls from this table and `syle_lsp` renders hover
+/// and completion from it, so the compiler and the editor cannot disagree.
+pub const BYTES_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod { name: "len", arity: 0, result: BuiltinMethodResult::Integer, param: None },
+    BuiltinMethod { name: "is_empty", arity: 0, result: BuiltinMethodResult::Boolean, param: None },
+    BuiltinMethod { name: "get", arity: 1, result: BuiltinMethodResult::OptionInteger, param: Some("index") },
+    BuiltinMethod { name: "slice", arity: 2, result: BuiltinMethodResult::ResultBytesString, param: Some("start") },
+    BuiltinMethod { name: "concat", arity: 1, result: BuiltinMethodResult::BytesResult, param: Some("other") },
+    BuiltinMethod { name: "to_text", arity: 0, result: BuiltinMethodResult::ResultStringString, param: None },
+    BuiltinMethod { name: "hex", arity: 0, result: BuiltinMethodResult::StringResult, param: None },
+];
+
+/// Looks up an authoritative `Bytes` method description.
+pub fn bytes_method(name: &str) -> Option<&'static BuiltinMethod> {
+    BYTES_METHODS.iter().find(|m| m.name == name)
+}
+
+/// Renders the typed signature of a `Bytes` method for hover/completion text.
+pub fn bytes_method_signature(method: &BuiltinMethod) -> String {
+    let params = match method.name {
+        "get" => ", index: Integer".to_string(),
+        "slice" => ", start: Integer, end: Integer".to_string(),
+        "concat" => ", other: Bytes".to_string(),
+        _ => String::new(),
+    };
+    let ret = match method.result {
+        BuiltinMethodResult::Unit => "Unit".to_string(),
+        BuiltinMethodResult::Boolean => "Boolean".to_string(),
+        BuiltinMethodResult::Integer => "Integer".to_string(),
+        BuiltinMethodResult::OptionInteger => "Option<Integer>".to_string(),
+        BuiltinMethodResult::ResultUnitString => "Result<Unit, String>".to_string(),
+        BuiltinMethodResult::BytesResult => "Bytes".to_string(),
+        BuiltinMethodResult::ResultBytesString => "Result<Bytes, String>".to_string(),
+        BuiltinMethodResult::ResultStringString => "Result<String, String>".to_string(),
+        BuiltinMethodResult::StringResult => "String".to_string(),
+        BuiltinMethodResult::Element => "T".to_string(),
+        BuiltinMethodResult::ResultElementString => "Result<T, String>".to_string(),
+        BuiltinMethodResult::ResultOptionElementString => "Result<Option<T>, String>".to_string(),
+    };
+    format!("fn Bytes.{}(&self{}) -> {}", method.name, params, ret)
 }
 
 /// Record field and metadata stored in the type environment.
@@ -371,6 +428,7 @@ impl TypeCtx {
             (Type::Boolean, Type::Boolean) => Ok(Type::Boolean),
             (Type::Character, Type::Character) => Ok(Type::Character),
             (Type::String, Type::String) => Ok(Type::String),
+            (Type::Bytes, Type::Bytes) => Ok(Type::Bytes),
             (Type::Unit, Type::Unit) => Ok(Type::Unit),
             (Type::GenericParam(x), Type::GenericParam(y)) if x == y => Ok(a),
             (Type::List(x), Type::List(y)) => Ok(Type::List(Box::new(self.unify(x, y)?))),
