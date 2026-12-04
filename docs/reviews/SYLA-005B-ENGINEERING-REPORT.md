@@ -14,6 +14,17 @@ blockers.
 - cargo test: 255 passed, 0 failed, 0 ignored
 - cargo build --release --bin syle: exit 0
 
+## C99 Bytes implementation (SYLA-005B.1)
+
+Implemented length-aware binary runtime representation in C99 backend:
+- `SYLE_T_BYTES` tag, `SyleBytes` struct (len/cap/data).
+- Constructor, equality (memcmp), checked indexing, slicing (Result-wrapped),
+  concatenation, hex, fallible UTF-8 to_text, from_text, from_hex, to_list,
+  from_list (range validation), fs::read_bytes, fs::write_bytes.
+- Embedded NUL and values 0-255 preserved.
+
+Verified: apps 23 and 24 produce identical output on VM, native and C99.
+
 ## Classification
 
-Overall: `SYLA_BINARY_INTEROPERABILITY_PARTIALLY_VERIFIED`.
+Overall: `SYLA_BINARY_INTEROPERABILITY_PARTIALLY_VERIFIED` (C99 now parity; WASM/FFI/handles remain).

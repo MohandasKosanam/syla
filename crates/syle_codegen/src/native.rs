@@ -1780,7 +1780,7 @@ fn syle_method(recv: &SyleVal, method: &str, args: Vec<SyleVal>) -> SyleVal {
                 if s > b.len() || e > b.len() || s > e {
                     syle_fail(&format!("invalid byte slice bounds {}..{} for length {}", s, e, b.len()))
                 } else {
-                    SyleVal::Bytes(b[s..e].to_vec())
+                    make_ok(SyleVal::Bytes(b[s..e].to_vec()))
                 }
             }
             "concat" => {

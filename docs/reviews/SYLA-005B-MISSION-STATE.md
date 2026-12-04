@@ -8,7 +8,8 @@ Overall classification: `SYLA_BINARY_INTEROPERABILITY_PARTIALLY_VERIFIED`.
 - Type system + parser + sema: complete.
 - VM + native runtime: complete and parity-verified (apps 23, 24).
 - LSP: complete (shared metadata).
-- C99/WASM: Bytes builtins rejected explicitly at runtime (no silent approx).
+- C99: Bytes fully implemented and parity-verified (apps 23, 24).
+- WASM: Bytes builtins rejected explicitly at runtime (no silent approx).
 - Foreign spans: deferred (see master mission).
 - Opaque handles: deferred (see master mission).
 - Applications: 24 total (23, 24 new).
