@@ -182,10 +182,10 @@ comment-only lines, over tracked files (`git ls-files`).
 
 | Category | Baseline `d8ee344` | Now | Δ |
 | --- | ---: | ---: | ---: |
-| Rust production (`crates/*/src`) | 49,145 | 49,590 | +445 |
-| Rust integration tests (`crates/*/tests`) | 8,846 | 9,802 | +956 |
+| Rust production (`crates/*/src`) | 49,233 | 49,590 | +357 |
+| Rust integration tests (`crates/*/tests`) | 8,758 | 9,802 | +1,044 |
 | Rust total | 57,991 | 59,392 | +1,401 |
-| `.syla` sources (53 → 55 files) | 4,275 | 4,365 | +90 |
+| `.syla` sources (53 → 55 files) | 4,306 | 4,365 | +59 |
 | JavaScript/TypeScript/HTML/CSS (5 files) | 921 | 921 | 0 |
 | TOML configuration (16 files) | 196 | 196 | 0 |
 | Shell/installer scripts (2 files) | 102 | 102 | 0 |
@@ -193,8 +193,8 @@ comment-only lines, over tracked files (`git ls-files`).
 
 **Reconciliation with SYLA-004B's numbers.** The earlier report stated 58,043 Rust
 code lines + 4,179 `.syla` = 62,222, and 66,760 for a broader scope. Re-measuring
-the committed baseline with the rule above gives 57,991 Rust and 4,275 `.syla`
-(62,266 combined, within 44 lines / 0.07% of 62,222); the residual is comment-line
+the committed baseline with the rule above gives 57,991 Rust and 4,306 `.syla`
+(62,297 combined, within 75 lines / 0.12% of 62,222); the residual is comment-line
 classification. The 66,760 figure additionally included tooling, scripts and
 configuration without a stated rule and is not reproducible category by category,
 which is why this report uses explicit categories. Markdown, logs and generated
