@@ -177,28 +177,34 @@ JavaScript adapter uses the host Node.js already required by existing WASM tests
 
 ## 6. Codebase statistics
 
-Rule used consistently below: physical lines minus blank lines and
-comment-only lines, over tracked files (`git ls-files`).
+Rule: code lines = physical lines minus blank lines and comment-only lines
+(`//`, `/* … */`, `*`, and `#` for `.syla`/TOML/shell), measured over the tracked
+tree (`git ls-files` at `9e8ab19`). Markdown, verification logs and generated
+artifacts are excluded from programming-language totals.
 
-| Category | Baseline `d8ee344` | Now | Δ |
+| Category | Baseline `d8ee344` | Now (`9e8ab19`) | Δ |
 | --- | ---: | ---: | ---: |
-| Rust production (`crates/*/src`) | 49,233 | 49,590 | +357 |
-| Rust integration tests (`crates/*/tests`) | 8,758 | 9,802 | +1,044 |
-| Rust total | 57,991 | 59,392 | +1,401 |
-| `.syla` sources (53 → 55 files) | 4,306 | 4,365 | +59 |
-| JavaScript/TypeScript/HTML/CSS (5 files) | 921 | 921 | 0 |
+| Rust production (`crates/*/src`, 32 files) | 49,452 | 49,813 | +361 |
+| Rust integration tests (`crates/*/tests`, 28 files) | 8,950 | 10,022 | +1,072 |
+| Rust total (60 files, 64,552 physical) | 58,402 | 59,835 | +1,433 |
+| `.syla` sources (55 → 57 files, 5,266 physical) | 4,365 | 4,424 | +59 |
+| JavaScript/TypeScript/HTML/CSS (5 files) | 931 | 931 | 0 |
 | TOML configuration (16 files) | 196 | 196 | 0 |
 | Shell/installer scripts (2 files) | 102 | 102 | 0 |
-| Markdown (36 files, documentation) | 4,295 physical | ~6,300 physical | records added |
+| **Languages + configuration total** | **63,996** | **65,488** | **+1,492** |
+| Markdown (41 files, documentation) | 4,099 physical | 4,908 physical | records added |
+
+Tracked files: 205 → 221.
 
 **Reconciliation with SYLA-004B's numbers.** The earlier report stated 58,043 Rust
 code lines + 4,179 `.syla` = 62,222, and 66,760 for a broader scope. Re-measuring
-the committed baseline with the rule above gives 57,991 Rust and 4,306 `.syla`
-(62,297 combined, within 75 lines / 0.12% of 62,222); the residual is comment-line
-classification. The 66,760 figure additionally included tooling, scripts and
-configuration without a stated rule and is not reproducible category by category,
-which is why this report uses explicit categories. Markdown, logs and generated
-artifacts are excluded from programming-language totals.
+the committed baseline with the rule above gives 58,402 Rust and 4,365 `.syla`
+(62,767 combined, +545 / 0.87% over 62,222). The difference is the earlier rule
+also excluded Rust lines beginning with `#` — attributes such as `#[test]` and
+`#[derive]` — which this report counts as code. The 66,760 figure additionally
+included tooling, scripts and configuration without a stated rule and is not
+reproducible category by category, which is why this report uses explicit
+categories.
 
 Largest production files (unchanged by this mission except `syle_sema`):
 
