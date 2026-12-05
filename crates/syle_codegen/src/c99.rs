@@ -967,6 +967,7 @@ static SyleVal syle_float(double f) { SyleVal v; v.tag = SYLE_T_FLOAT; v.u.f = f
 static SyleVal syle_bool(bool b) { SyleVal v; v.tag = SYLE_T_BOOL; v.u.b = b; return v; }
 static SyleVal syle_char(uint32_t c) { SyleVal v; v.tag = SYLE_T_CHAR; v.u.ch = c; return v; }
 static size_t syle_utf8_count_n(const char *s, size_t len);
+static uint32_t syle_utf8_decode(const unsigned char *p, size_t *len);
 
 static SyleText *syle_text_new(const char *data, size_t len) {
     SyleText *t = (SyleText *)syle_xalloc(sizeof(SyleText));
@@ -1710,6 +1711,150 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
         SyleVal tup = syle_new_tuple(pair, 2);
         return syle_new_variant("Option", "Some", &tup, 1);
     }
+    if (strcmp(name, "text::join") == 0) {
+        if (args[0].tag != SYLE_T_LIST) syle_fail("`text::join` expects a List");
+        const SyleText *sep = syle_as_text(args[1]);
+        SyleList *l = args[0].u.list;
+        size_t cap = l->len ? l->len : 1;
+        const char **part = (const char **)syle_xalloc(sizeof(char *) * cap);
+        size_t *plen = (size_t *)syle_xalloc(sizeof(size_t) * cap);
+        char **owned = (char **)syle_xalloc(sizeof(char *) * cap);
+        size_t tot = l->len > 0 ? sep->len * (l->len - 1) : 0;
+        for (size_t i = 0; i < l->len; i++) {
+            owned[i] = NULL;
+            /* Text elements keep their length, so an embedded U+0000 is data;
+               every other element is rendered exactly as display would render it. */
+            if (l->items[i].tag == SYLE_T_STR) {
+                part[i] = l->items[i].u.text->data;
+                plen[i] = l->items[i].u.text->len;
+            } else {
+                owned[i] = syle_display(l->items[i]);
+                part[i] = owned[i];
+                plen[i] = strlen(owned[i]);
+            }
+            tot += plen[i];
+        }
+        char *buf = (char *)syle_xalloc(tot + 1);
+        size_t pos = 0;
+        for (size_t i = 0; i < l->len; i++) {
+            if (i > 0) { memcpy(buf + pos, sep->data, sep->len); pos += sep->len; }
+            memcpy(buf + pos, part[i], plen[i]); pos += plen[i];
+            if (owned[i]) free(owned[i]);
+        }
+        buf[pos] = 0;
+        SyleVal joined = syle_text_val(buf, pos);
+        free(buf); free(part); free(plen); free(owned);
+        return joined;
+    }
+    if (strcmp(name, "text::replace") == 0) {
+        const SyleText *s = syle_as_text(args[0]);
+        const SyleText *from = syle_as_text(args[1]);
+        const SyleText *to = syle_as_text(args[2]);
+        if (from->len == 0) {
+            /* Rust `str::replace("", x)` inserts the replacement at every
+               scalar-value boundary, including both ends. */
+            size_t nchars = syle_utf8_count_n(s->data, s->len);
+            size_t tot = nchars * to->len + s->len;
+            char *buf = (char *)syle_xalloc(tot + 1);
+            size_t pos = 0, i = 0;
+            memcpy(buf + pos, to->data, to->len); pos += to->len;
+            while (i < s->len) {
+                size_t adv = 1;
+                while (i + adv < s->len && ((unsigned char)s->data[i + adv] & 0xC0) == 0x80) adv++;
+                memcpy(buf + pos, s->data + i, adv); pos += adv;
+                i += adv;
+                memcpy(buf + pos, to->data, to->len); pos += to->len;
+            }
+            buf[pos] = 0;
+            SyleVal out = syle_text_val(buf, pos); free(buf); return out;
+        }
+        size_t count = 0, i = 0;
+        while (i + from->len <= s->len) {
+            if (memcmp(s->data + i, from->data, from->len) == 0) { count++; i += from->len; }
+            else i++;
+        }
+        size_t tot = s->len - count * from->len + count * to->len;
+        char *buf = (char *)syle_xalloc(tot + 1);
+        size_t pos = 0; i = 0;
+        while (i < s->len) {
+            if (from->len <= s->len - i && memcmp(s->data + i, from->data, from->len) == 0) {
+                memcpy(buf + pos, to->data, to->len); pos += to->len;
+                i += from->len;
+            } else {
+                buf[pos++] = s->data[i++];
+            }
+        }
+        buf[pos] = 0;
+        SyleVal out = syle_text_val(buf, pos); free(buf); return out;
+    }
+    if (strcmp(name, "text::chars") == 0) {
+        const SyleText *s = syle_as_text(args[0]);
+        SyleVal out = syle_new_list(s->len ? s->len : 1);
+        size_t i = 0;
+        while (i < s->len) {
+            size_t adv = 1;
+            uint32_t cp = syle_utf8_decode((const unsigned char *)s->data + i, &adv);
+            if (adv == 0) adv = 1;
+            syle_list_push(out, syle_char(cp));
+            i += adv;
+        }
+        return out;
+    }
+    if (strcmp(name, "text::substring") == 0) {
+        const SyleText *s = syle_as_text(args[0]);
+        int64_t raw_lo = syle_as_int(args[1]), raw_hi = syle_as_int(args[2]);
+        if (raw_lo < 0) raw_lo = 0;
+        if (raw_hi < 0) raw_hi = 0;
+        size_t nchars = syle_utf8_count_n(s->data, s->len);
+        size_t lo = (size_t)raw_lo > nchars ? nchars : (size_t)raw_lo;
+        size_t hi = (size_t)raw_hi > nchars ? nchars : (size_t)raw_hi;
+        if (hi < lo) hi = lo;
+        size_t idx = 0, bi = 0, byte_lo = s->len, byte_hi = s->len;
+        while (bi < s->len) {
+            if (idx == lo) byte_lo = bi;
+            if (idx == hi) { byte_hi = bi; break; }
+            bi++;
+            while (bi < s->len && ((unsigned char)s->data[bi] & 0xC0) == 0x80) bi++;
+            idx++;
+        }
+        if (idx == lo) byte_lo = bi;
+        return syle_text_val(s->data + byte_lo, byte_hi - byte_lo);
+    }
+    if (strcmp(name, "text::split") == 0) {
+        /* Mirrors Rust `str::split(&sep)`, which the VM and native backends use:
+           every occurrence of a non-empty separator splits, adjacent separators
+           and separators at either end produce empty pieces, and an empty
+           separator yields the leading empty piece, each Unicode scalar value,
+           then the trailing empty piece. Length-aware throughout, so an
+           embedded U+0000 is data rather than a terminator. */
+        const SyleText *s = syle_as_text(args[0]);
+        const SyleText *sep = syle_as_text(args[1]);
+        SyleVal out = syle_new_list(4);
+        if (sep->len == 0) {
+            syle_list_push(out, syle_text_val(s->data, 0));
+            size_t i = 0;
+            while (i < s->len) {
+                size_t clen = 1;
+                while (i + clen < s->len && ((unsigned char)s->data[i + clen] & 0xC0) == 0x80) clen++;
+                syle_list_push(out, syle_text_val(s->data + i, clen));
+                i += clen;
+            }
+            syle_list_push(out, syle_text_val(s->data, 0));
+            return out;
+        }
+        size_t start = 0, i = 0;
+        while (i + sep->len <= s->len) {
+            if (memcmp(s->data + i, sep->data, sep->len) == 0) {
+                syle_list_push(out, syle_text_val(s->data + start, i - start));
+                i += sep->len;
+                start = i;
+            } else {
+                i++;
+            }
+        }
+        syle_list_push(out, syle_text_val(s->data + start, s->len - start));
+        return out;
+    }
     if (strcmp(name, "bytes::from_text") == 0)
         return syle_bytes_new((const unsigned char *)syle_as_str(args[0]), syle_as_str_len(args[0]));
     if (strcmp(name, "bytes::to_text") == 0) {
@@ -1967,6 +2112,11 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
         if (strcmp(method, "is_empty") == 0) return syle_bool(t->len == 0);
         if (strcmp(method, "contains") == 0)
             return syle_bool(syle_text_find(t, args[0].u.text, NULL));
+        if (strcmp(method, "replace") == 0) {
+            /* `"a".replace(from, to)` is the method form of `text::replace`. */
+            SyleVal repl[3] = { recv, args[0], args[1] };
+            return syle_builtin("text::replace", repl, 3);
+        }
         if (strcmp(method, "starts_with") == 0) {
             const SyleText *n = args[0].u.text;
             return syle_bool(n->len <= t->len && memcmp(s, n->data, n->len) == 0);

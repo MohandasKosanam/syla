@@ -5,6 +5,7 @@ mod manifest;
 mod pipeline;
 mod pkg;
 mod playground;
+mod timing;
 mod tools;
 
 use std::io::{self, BufRead, Write};
@@ -245,6 +246,7 @@ fn cmd_run(args: &[String]) -> i32 {
             return 1;
         }
     };
+    timing::emit("run", &unit.timings);
     if unit.diagnostics.has_errors() {
         eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
         return 1;
@@ -301,6 +303,7 @@ fn cmd_check(args: &[String]) -> i32 {
             return 1;
         }
     };
+    timing::emit("check", &unit.timings);
     if json_mode {
         println!("{}", unit.diagnostics.render_all_json(&unit.source_map));
         return if unit.diagnostics.has_errors() { 1 } else { 0 };
@@ -462,6 +465,7 @@ fn cmd_build(args: &[String]) -> i32 {
             return 1;
         }
     };
+    timing::emit("build", &unit.timings);
     if unit.diagnostics.has_errors() {
         eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
         return 1;

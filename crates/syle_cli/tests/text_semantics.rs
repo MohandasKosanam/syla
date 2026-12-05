@@ -361,3 +361,167 @@ fn yielded_text_preserves_embedded_nul_on_all_backends() {
     assert!(w.status.success(), "WASM execution failed");
     assert_eq!(w.stdout, expected, "WASM yield diverges");
 }
+
+/// C99 text operations must match the other backends, not merely exist.
+///
+/// `text::split`, `text::join`, `text::replace`, `text::chars` and
+/// `text::substring` were absent from the C99 backend, so one benchmark could
+/// not run there at all. Expectations below are written out from the language
+/// semantics (split at every separator occurrence, empty pieces preserved, an
+/// empty separator splitting between scalar values) rather than read back from
+/// any backend.
+const TEXT_OPS_SPEC: &str = r#"Edition 2026.
+
+Let s be "a,,b,".
+Let parts be text::split(s, ",").
+Yield parts.len().
+Yield text::join(parts, "|").
+Yield text::join(text::split("abc", ""), "-").
+Yield text::join(text::split("xy::z::", "::"), "/").
+Yield "banana".replace("an", "AN").
+Yield "abc".replace("", "-").
+Yield "aXbXc".replace("X", "").
+Let cs be text::chars("hö!").
+Yield cs.len().
+Yield cs[1] == 'ö'.
+Yield cs[0] == 'h'.
+Yield text::substring("héllo", 1, 3).
+Yield text::substring("abc", 0, 99).
+Yield text::substring("abc", 2, 1).
+Yield text::substring("abc", -5, 2).
+
+Let n be bytes::to_text(bytes::from_list([72, 0, 105]).unwrap()).unwrap().
+Let np be text::split(n, " ").
+Yield np.len().
+Yield bytes::from_text(np[0]).hex().
+Yield bytes::from_text(text::join([Clone n, Clone n], "|")).hex().
+"#;
+
+fn expected_text_ops_output() -> Vec<String> {
+    vec![
+        // "a,,b," splits into four pieces: "a", "", "b", "".
+        "4".to_string(),
+        "a||b|".to_string(),
+        // An empty separator yields "", "a", "b", "c", "".
+        "-a-b-c-".to_string(),
+        "xy/z/".to_string(),
+        "bANANa".to_string(),
+        "-a-b-c-".to_string(),
+        "abc".to_string(),
+        // h, ö, ! are three scalar values; ö is the second one.
+        "3".to_string(),
+        "true".to_string(),
+        "true".to_string(),
+        "él".to_string(),
+        "abc".to_string(),
+        // end < start clamps to an empty slice at the end position.
+        String::new(),
+        "ab".to_string(),
+        // No separator present: one piece, containing the embedded NUL.
+        "1".to_string(),
+        "480069".to_string(),
+        // Joining preserves the embedded NUL in both elements.
+        "4800697c480069".to_string(),
+    ]
+}
+
+#[test]
+fn text_operations_dispatch_matches_expectations_on_vm_and_native() {
+    let dir = temp_dir("syle_text_ops_nat");
+    let prog = dir.join("text_ops.syla");
+    fs::write(&prog, TEXT_OPS_SPEC).expect("write spec");
+    let expected = expected_text_ops_output();
+    assert_eq!(run_vm(&prog), expected, "VM diverges from expectations");
+    assert_eq!(
+        run_native(&prog, &dir, "text_ops"),
+        expected,
+        "native backend diverges from expectations"
+    );
+}
+
+#[test]
+fn text_operations_dispatch_matches_expectations_on_c99_when_cc_present() {
+    if !c99_available() {
+        return;
+    }
+    let dir = temp_dir("syle_text_ops_c99");
+    let prog = dir.join("text_ops.syla");
+    fs::write(&prog, TEXT_OPS_SPEC).expect("write spec");
+    assert_eq!(
+        run_c99(&prog, &dir, "text_ops"),
+        expected_text_ops_output(),
+        "C99 backend diverges from expectations"
+    );
+}
+
+/// The WASM runtime implements `text::split`/`text::join` only; those two are
+/// verified against the same independent expectations as the other backends.
+const TEXT_OPS_WASM_SPEC: &str = r#"Edition 2026.
+
+Let s be "a,,b,".
+Let parts be text::split(s, ",").
+Yield parts.len().
+Yield text::join(parts, "|").
+Yield text::join(text::split("abc", ""), "-").
+Yield text::join(text::split("xy::z::", "::"), "/").
+Let n be bytes::to_text(bytes::from_list([72, 0, 105]).unwrap()).unwrap().
+Let np be text::split(n, " ").
+Yield np.len().
+Yield bytes::from_text(np[0]).hex().
+"#;
+
+#[test]
+fn text_split_and_join_match_expectations_on_wasm() {
+    let dir = temp_dir("syle_text_ops_wasm");
+    let prog = dir.join("text_ops_wasm.syla");
+    fs::write(&prog, TEXT_OPS_WASM_SPEC).expect("write spec");
+    let wasm = build_wasm(&prog, &dir, "text_ops_wasm");
+    let expected: Vec<String> = vec![
+        "4".to_string(),
+        "a||b|".to_string(),
+        "-a-b-c-".to_string(),
+        "xy/z/".to_string(),
+        "1".to_string(),
+        "480069".to_string(),
+    ];
+    assert_eq!(
+        run_wasm(&wasm, &dir),
+        expected,
+        "WASM backend diverges from expectations"
+    );
+}
+
+/// A text operation the WASM runtime does not implement must fail loudly.
+///
+/// It previously fell through to the runtime's `Unit` fallback, so
+/// `"banana".replace("an", "AN")` yielded `nothing`, `text::chars("ab").len()`
+/// yielded `0` and `text::substring("abcd", 1, 3)` yielded `nothing`: fabricated
+/// success values for operations typed `String` and `List<Character>`. The
+/// contract is an explicit trap, so this test fails if the fallback is restored.
+#[test]
+fn unimplemented_wasm_text_operations_trap_instead_of_fabricating_values() {
+    let dir = temp_dir("syle_text_ops_wasm_trap");
+    let cases = [
+        ("replace", "Yield \"banana\".replace(\"an\", \"AN\")."),
+        ("chars", "Yield text::chars(\"ab\").len()."),
+        ("substring", "Yield text::substring(\"abcd\", 1, 3)."),
+    ];
+    for (name, body) in cases {
+        let prog = dir.join(format!("trap_{}.syla", name));
+        fs::write(&prog, format!("Edition 2026.\n{}\n", body)).expect("write spec");
+        let wasm = build_wasm(&prog, &dir, &format!("trap_{}", name));
+        let host = dir.join("host.js");
+        fs::write(&host, wasm_host_js()).expect("write host.js");
+        let out = Command::new("node")
+            .arg(&host)
+            .arg(&wasm)
+            .output()
+            .expect("spawn node");
+        assert!(
+            !out.status.success(),
+            "WASM `{}` succeeded although the runtime has no implementation; it must trap. stdout=`{}`",
+            name,
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}

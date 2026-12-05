@@ -6696,6 +6696,78 @@ fn build_call_builtin(pool: &NamePool, rt: &RtIndices) -> WasmFunc {
         b.emit(WInstr::I32Const(8));
         b.emit(WInstr::Call(rt.new_list));
         b.emit(WInstr::LocalSet(list));
+        // Empty separator: Rust `str::split("")` yields the leading empty piece,
+        // each Unicode scalar value, then the trailing empty piece. Without this
+        // branch the loop below never matches and the whole string is returned as
+        // a single piece, which is a silent divergence from the other backends.
+        b.emit(WInstr::LocalGet(sl));
+        b.emit(WInstr::I32Eqz);
+        b.emit(WInstr::If(BlockType::Void));
+        let adv = b.local(ValType::I32);
+        b.emit(WInstr::LocalGet(list));
+        b.emit(WInstr::LocalGet(p));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::Call(rt.new_str_copy));
+        b.emit(WInstr::Call(rt.list_push));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::LocalSet(tmp_i));
+        b.emit(WInstr::Block(BlockType::Void));
+        b.emit(WInstr::Loop(BlockType::Void));
+        b.emit(WInstr::LocalGet(tmp_i));
+        b.emit(WInstr::LocalGet(l));
+        b.emit(WInstr::I32GeU);
+        b.emit(WInstr::BrIf(1));
+        b.emit(WInstr::I32Const(1));
+        b.emit(WInstr::LocalSet(adv));
+        b.emit(WInstr::Block(BlockType::Void));
+        b.emit(WInstr::Loop(BlockType::Void));
+        // Stop when the next byte is not a continuation byte (`0b10xxxxxx`).
+        b.emit(WInstr::LocalGet(tmp_i));
+        b.emit(WInstr::LocalGet(adv));
+        b.emit(WInstr::I32Add);
+        b.emit(WInstr::LocalGet(l));
+        b.emit(WInstr::I32GeU);
+        b.emit(WInstr::BrIf(1));
+        b.emit(WInstr::LocalGet(p));
+        b.emit(WInstr::LocalGet(tmp_i));
+        b.emit(WInstr::I32Add);
+        b.emit(WInstr::LocalGet(adv));
+        b.emit(WInstr::I32Add);
+        b.emit(WInstr::I32Load8U(0));
+        b.emit(WInstr::I32Const(0xC0));
+        b.emit(WInstr::I32And);
+        b.emit(WInstr::I32Const(0x80));
+        b.emit(WInstr::I32Ne);
+        b.emit(WInstr::BrIf(1));
+        b.emit(WInstr::LocalGet(adv));
+        b.emit(WInstr::I32Const(1));
+        b.emit(WInstr::I32Add);
+        b.emit(WInstr::LocalSet(adv));
+        b.emit(WInstr::Br(0));
+        b.emit(WInstr::End);
+        b.emit(WInstr::End);
+        b.emit(WInstr::LocalGet(list));
+        b.emit(WInstr::LocalGet(p));
+        b.emit(WInstr::LocalGet(tmp_i));
+        b.emit(WInstr::I32Add);
+        b.emit(WInstr::LocalGet(adv));
+        b.emit(WInstr::Call(rt.new_str_copy));
+        b.emit(WInstr::Call(rt.list_push));
+        b.emit(WInstr::LocalGet(tmp_i));
+        b.emit(WInstr::LocalGet(adv));
+        b.emit(WInstr::I32Add);
+        b.emit(WInstr::LocalSet(tmp_i));
+        b.emit(WInstr::Br(0));
+        b.emit(WInstr::End);
+        b.emit(WInstr::End);
+        b.emit(WInstr::LocalGet(list));
+        b.emit(WInstr::LocalGet(p));
+        b.emit(WInstr::I32Const(0));
+        b.emit(WInstr::Call(rt.new_str_copy));
+        b.emit(WInstr::Call(rt.list_push));
+        b.emit(WInstr::LocalGet(list));
+        b.emit(WInstr::Return);
+        b.emit(WInstr::End);
         b.emit(WInstr::I32Const(0));
         b.emit(WInstr::LocalSet(start));
         b.emit(WInstr::I32Const(0));
@@ -8883,7 +8955,11 @@ fn build_call_builtin(pool: &NamePool, rt: &RtIndices) -> WasmFunc {
         }
     }
 
-    b.emit(WInstr::Call(rt.new_unit));
+    // A builtin with no branch above has no wasm32 implementation. Trap rather
+    // than return `Unit`: the declared result is usually `String`, `List` or
+    // `Result`, so a `Unit` fallback would fabricate a plausible-looking wrong
+    // value instead of failing (AGENTS.md no-placeholder policy).
+    b.emit(WInstr::Unreachable);
     b.build("__rt_call_builtin", None, Some(ValType::I64))
 }
 
@@ -11336,7 +11412,8 @@ fn build_call_method(
     }
     b.emit(WInstr::End);
 
-    b.emit(WInstr::Call(rt.new_unit));
+    // Same contract as `__rt_call_builtin`: an unimplemented method traps.
+    b.emit(WInstr::Unreachable);
     b.build("__rt_call_method", None, Some(ValType::I64))
 }
 

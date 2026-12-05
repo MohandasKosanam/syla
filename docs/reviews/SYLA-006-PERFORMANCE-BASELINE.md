@@ -76,3 +76,100 @@ run_n check_08 10 "$S" check examples/08_self_hosting_mini_eval.syla
 run_n run_08 10 "$S" run examples/08_self_hosting_mini_eval.syla
 "$S" bench examples/08_self_hosting_mini_eval.syla -n 5
 ```
+
+## 6. Phase instrumentation (added 2026-12-05)
+
+The pipeline now records a `PhaseTimings` value on every compilation
+(`crates/syle_cli/src/timing.rs`, field `CompilationUnit::timings`). Measurement
+is always on — two clock reads per phase boundary — and reporting is opt-in via
+`SYLE_TIMINGS=1`, so an instrumented run is the same binary and the same code
+path as a normal run.
+
+Phases: `lex`, `parse`, `modules` (dependency resolution + local module loading +
+manifest edition check), `sema`, `safety` (ownership/borrow verification),
+`lower` (AST → IR), `optimize` (IR passes), plus `overhead` (setup the phases do
+not cover) and `total`.
+
+```
+$ SYLE_TIMINGS=1 syle check examples/08_self_hosting_mini_eval.syla
+[timings] check lex=0.108ms parse=0.331ms modules=0.246ms sema=0.877ms safety=0.305ms lower=0.165ms optimize=0.125ms overhead=0.032ms total=2.188ms
+```
+
+### 6.1 Baseline phase distribution (release compiler, 4 benchmarks)
+
+`syle bench benchmarks -n 5 --timings`, optimized (`OptLevel::Standard`) build:
+
+| Benchmark | lex | parse | modules | sema | safety | lower | optimize | overhead | total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fib_recursive` | 0.022 | 0.044 | 0.236 | 0.219 | 0.025 | 0.024 | 0.107 | 0.006 | 0.684 |
+| `json_pipeline` | 0.076 | 0.081 | 0.375 | 0.336 | 0.065 | 0.041 | 0.083 | 0.007 | 1.063 |
+| `prime_sieve` | 0.048 | 0.107 | 0.150 | 0.149 | 0.095 | 0.026 | 0.088 | 0.005 | 0.667 |
+| `selfhost_lex_parse` | 0.105 | 0.104 | 0.196 | 0.229 | 0.083 | 0.036 | 0.114 | 0.008 | 0.876 |
+| **total (4)** | 0.251 | 0.336 | 0.957 | 0.933 | 0.268 | 0.127 | 0.393 | 0.025 | 3.289 |
+
+Reading: for these single-file programs the frontend is sub-millisecond and
+**process startup dominates** (102.9 ms measured in §1). Within the frontend,
+`modules` and `sema` are the largest phases; `lower` and `optimize` are small.
+This is the number to improve if frontend work is ever justified by evidence:
+there is no observable speedup available in `lex`/`parse` at this scale.
+
+## 7. Separated build vs execution (new harness, 2026-12-05)
+
+`syle bench` now measures artifact build time and artifact execution time
+separately, adds ISO C99 to the comparison, and records generated artifact sizes.
+Build time is one measurement including the backend toolchain (`rustc`, host C
+compiler). Run time is the mean of `N` executions of the produced artifact; the
+VM figure is in-process execution of the IR module, so it excludes process
+startup while native/C99/WASM figures include it.
+
+`syle bench benchmarks -n 5`:
+
+| Benchmark | VM run | Native -O0 | Native -O2 | C99 -O2 | WASM node | Parity |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `fib_recursive` | 154.525 | 677.795 | 407.068 | 278.387 | 148.043 | `46368` |
+| `json_pipeline` | 0.873 | 300.632 | 158.850 | N/A | 116.613 | `4950` |
+| `prime_sieve` | 2.757 | 346.045 | 113.199 | 79.113 | 124.738 | `303` |
+| `selfhost_lex_parse` | 1.516 | 426.051 | 222.051 | N/A | 118.614 | `11450` |
+
+| Benchmark | VM IR (opt) | Native -O0 build | Native -O2 build | C99 -O2 build | WASM emit | wasm bytes | c99 exe | native exe |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fib_recursive` | 1.780 | 1593.585 | 3255.753 | 1878.219 | 1.431 | 11893 | 214528 | 212480 |
+| `json_pipeline` | 1.837 | 1964.336 | 6569.561 | 3183.167 | 1.065 | 12283 | 229888 | 622080 |
+| `prime_sieve` | 1.574 | 1938.266 | 6913.064 | 3001.195 | 1.218 | 12404 | 229888 | 634880 |
+| `selfhost_lex_parse` | 1.641 | 1900.389 | 6731.517 | 3201.960 | 1.591 | 13369 | 230912 | 639488 |
+
+Totals: frontend (`VM IR (opt)`) is 1.6–1.8 ms; the backend toolchain costs
+1.6–6.9 s. **Compilation time is ~99.9% backend toolchain, so frontend
+micro-optimization cannot move end-to-end build time.** Any future build-time
+claim must be made against these numbers.
+
+### 7.1 C99 gaps found by the harness
+
+Two benchmarks cannot run on C99 because the backend explicitly refuses the
+construct (recorded as `N/A` with the backend's own message, never as a number):
+
+- `json_pipeline`: `Unsupported builtin in C99 backend: json::stringify`
+- `selfhost_lex_parse`: `Unsupported builtin in C99 backend: text::lines`
+
+`fib_recursive` and `prime_sieve` do run on C99 and are the fastest backend on
+`prime_sieve` (79.1 ms vs 113.2 ms native `-O2`), which is why the gaps are worth
+closing rather than hiding.
+
+### 7.2 Finding: native function-call overhead dominates recursive code
+
+`fib_recursive` runs 154.5 ms on the VM (in-process) but 407.1 ms as a native
+`-O2` process. Subtracting the ~103 ms startup baseline, native execution is
+~304 ms against the VM's 154.5 ms: the native backend is *slower than the
+interpreter* on call-heavy code. The cause is visible in the generated Rust:
+every Syle call goes through `syle_dispatch("<name>", Vec<SyleVal>)`, which
+allocates a `Vec` per call and resolves the callee by string comparison. This is
+a measured, attributable cost — the target for the next optimization increment.
+
+## 8. Status of the §4 gaps
+
+| Gap | Status |
+| --- | --- |
+| Phase instrumentation | **Closed.** `SYLE_TIMINGS`, always recorded, table above. |
+| Build vs execution separated in `syle bench` | **Closed.** Two tables; method stated in the report header. |
+| C99 absent from the harness | **Closed.** C99 column plus explicit limitation notes. |
+| Memory usage not measured | **Open.** Needs allocator instrumentation; no number is claimed. |

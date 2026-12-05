@@ -141,3 +141,66 @@ ownership and cleanup, reproducible benchmark baselines, compiler optimization
 and IR verification, VM/native maturity, architectural modularization, advanced
 execution capabilities, standard library and language usability improvements,
 developer tooling, security qualification and self-hosting preparation.
+
+## Increment 2026-12-05: professional performance instrumentation
+
+- `crates/syle_cli/src/timing.rs` records `PhaseTimings` (lex, parse, modules,
+  sema, safety, lower, optimize, overhead, total) for every compilation. Always
+  measured, reported when `SYLE_TIMINGS` is set; `check`, `run` and `build` print
+  one `[timings]` line on stderr. Same binary and code path in both modes.
+- `CompilationUnit::timings` exposes the values to the harness and the LSP.
+- `syle bench` rewritten to measure **build time and run time separately**, add
+  an ISO C99 (`-O2`) column, report generated artifact sizes, print phase
+  timings (`--timings`) and name every limitation instead of aborting the suite.
+- C99 backend limitation or missing-host-tool is reported as `N/A` with the
+  backend's own message; an output mismatch or crash still fails the run, so a
+  wrong answer can never look like a fast one.
+- Numbers and methodology recorded in `SYLA-006-PERFORMANCE-BASELINE.md` §6–§8.
+  §4 gaps 1–3 are closed; memory usage remains unmeasured and is not claimed.
+
+## Increment 2026-12-05: C99 text coverage and WASM honesty
+
+Defects found by making the benchmark harness exercise C99 and by writing
+cross-backend expectations for the text API:
+
+1. C99 was missing `text::split`, `text::join`, `text::replace`, `text::chars`,
+   `text::substring` and the `String.replace` method, so `examples/08` could not
+   run on C99 at all (`Unsupported builtin in C99 backend: text::split`). All six
+   are now implemented length-aware (embedded U+0000 preserved by `join`, and
+   `split`/`replace` follow the same empty-separator semantics as the VM).
+2. **WASM fabricated values for unimplemented operations.** `__rt_call_builtin`
+   and `__rt_call_method` ended in a `new_unit()` fallback, so an operation with
+   no wasm32 implementation returned `Unit` where the declared type was `String`
+   or `List`: `"banana".replace("an", "AN")` yielded `nothing`,
+   `text::chars("ab").len()` yielded `0`, `text::substring("abcd", 1, 3)` yielded
+   `nothing`. Both fallbacks now trap. This is a policy violation that was found
+   and removed, not a new feature.
+3. **WASM `text::split` with an empty separator** returned the whole string as a
+   single piece instead of `["", each scalar value, ""]`. Fixed with an explicit
+   empty-separator branch that advances by UTF-8 scalar value.
+
+Tests (`crates/syle_cli/tests/text_semantics.rs`, now 8 tests):
+
+- `text_operations_dispatch_matches_expectations_on_vm_and_native` — 17
+  independently derived observations.
+- `..._on_c99_when_cc_present` — same observations through the host C compiler.
+- `text_split_and_join_match_expectations_on_wasm` — the WASM-supported subset.
+- `unimplemented_wasm_text_operations_trap_instead_of_fabricating_values` —
+  fails if the `Unit` fallback is restored.
+- Plus the earlier length-aware `Text` tests (unchanged, still passing).
+
+Evidence: workspace `SYLE_REQUIRE_CC=1 cargo test --workspace --locked` =
+**278 passed, 0 failed, 0 ignored, 60 binaries, exit 0**; C99 and WASM programs
+executed; parity compared on all four backends; `syle bench benchmarks -n 5`
+produces identical output strings on VM, native `-O0`, native `-O2`, C99 and WASM
+for every benchmark those backends support.
+
+Recorded WASM limitation (unchanged capability, now honest): `text::replace`,
+`text::chars` and `text::substring` have no wasm32 implementation and trap.
+
+## Measured optimization target (next increment)
+
+`fib_recursive`: VM 154.5 ms in-process, native `-O2` 407.1 ms process (≈304 ms
+after the 103 ms startup baseline). Every Syle call in the native backend becomes
+`syle_dispatch("<name>", Vec<SyleVal>)`: one `Vec` allocation plus a string
+comparison per call. Direct static dispatch for named calls is the measured fix.

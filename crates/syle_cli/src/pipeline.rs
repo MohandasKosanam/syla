@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use crate::manifest::SyleManifest;
 use crate::pkg;
+use crate::timing::{PhaseTimings, Timer};
 use syle_ast::*;
 use syle_diagnostics::{Diagnostic, DiagnosticBag, SourceMap};
 use syle_ir::{IrModule, lower};
@@ -20,6 +21,9 @@ pub struct CompilationUnit {
     pub program: Program,
     pub ir: Option<IrModule>,
     pub diagnostics: DiagnosticBag,
+    /// Per-phase wall-clock durations for this compilation. Always recorded;
+    /// reported only when `SYLE_TIMINGS` is set (see `crate::timing`).
+    pub timings: PhaseTimings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +75,8 @@ fn compile_with_base(
     manifest: Option<&SyleManifest>,
     opt: OptLevel,
 ) -> CompilationUnit {
+    let total_timer = Timer::start();
+    let mut timings = PhaseTimings::default();
     let mut sm = SourceMap::new();
     let mut bag = DiagnosticBag::new();
     let fid = sm.add_file(name, source);
@@ -88,11 +94,16 @@ fn compile_with_base(
             .with_help("Rename the file extension from `.syl` to `.syla`."),
         );
     }
+    let lex_timer = Timer::start();
     let (toks, lex_diags, comments) = tokenize_with_comments(fid, source);
+    timings.lex = lex_timer.stop();
     bag.extend(lex_diags);
+    let parse_timer = Timer::start();
     let parsed = parse_with_comments(&toks, comments);
+    timings.parse = parse_timer.stop();
     bag.extend(parsed.diagnostics);
 
+    let modules_timer = Timer::start();
     let mut program = parsed.program;
     let mut dep_search_paths = Vec::new();
     let mut dep_roots = BTreeMap::new();
@@ -179,46 +190,62 @@ fn compile_with_base(
     if let Some(m) = manifest {
         enforce_manifest_edition(&mut program, m, &mut bag);
     }
+    timings.modules = modules_timer.stop();
 
     if bag.has_errors() {
+        timings.total = total_timer.stop();
         return CompilationUnit {
             source_map: sm,
             tokens: toks,
             program,
             ir: None,
             diagnostics: bag,
+            timings,
         };
     }
 
+    let sema_timer = Timer::start();
     let checked = analyze(&program);
+    timings.sema = sema_timer.stop();
     bag.extend(checked.diagnostics.clone());
     if let Some(m) = manifest {
         enforce_manifest_capabilities(&checked.program, m, &mut bag);
     }
     if bag.has_errors() {
+        timings.total = total_timer.stop();
         return CompilationUnit {
             source_map: sm,
             tokens: toks,
             program,
             ir: None,
             diagnostics: bag,
+            timings,
         };
     }
 
+    let safety_timer = Timer::start();
     let safety = verify(&checked);
+    timings.safety = safety_timer.stop();
     bag.extend(safety.diagnostics);
     if bag.has_errors() {
+        timings.total = total_timer.stop();
         return CompilationUnit {
             source_map: sm,
             tokens: toks,
             program,
             ir: None,
             diagnostics: bag,
+            timings,
         };
     }
 
+    let lower_timer = Timer::start();
     let mut ir = lower(&checked);
+    timings.lower = lower_timer.stop();
+    let optimize_timer = Timer::start();
     optimize(&mut ir, opt);
+    timings.optimize = optimize_timer.stop();
+    timings.total = total_timer.stop();
 
     CompilationUnit {
         source_map: sm,
@@ -226,6 +253,7 @@ fn compile_with_base(
         program,
         ir: Some(ir),
         diagnostics: bag,
+        timings,
     }
 }
 
