@@ -59,7 +59,18 @@ fn emit_extern_dispatch_arm(out: &mut String, sig: &syle_ir::IrExternFn) {
         "Unit" | "()" => "()",
         _ => "i64",
     };
-    let param_tys: Vec<&str> = sig.params.iter().map(|p| rust_param_ty(p)).collect();
+    // Logical-to-physical ABI expansion: one `Bytes` parameter becomes a
+    // borrowed pointer plus its length, so the callee cannot read past the end
+    // and ownership stays with SYLA.
+    let mut param_tys: Vec<&str> = Vec::new();
+    for p in &sig.params {
+        if p == "Bytes" {
+            param_tys.push("*const u8");
+            param_tys.push("usize");
+        } else {
+            param_tys.push(rust_param_ty(p));
+        }
+    }
     let ret_ty = rust_ret_ty(&sig.ret);
     let _ = writeln!(out, "        {:?} => {{", sig.name);
     let _ = writeln!(
@@ -98,6 +109,14 @@ fn emit_extern_dispatch_arm(out: &mut String, sig: &syle_ir::IrExternFn) {
                 );
                 let _ = writeln!(out, "            let {} = _cs{}.as_ptr();", var, idx);
                 let _ = writeln!(out, "            _cstrs.push(_cs{});", idx);
+            }
+            "Bytes" => {
+                let _ = writeln!(out, "            let _bytes{} = as_bytes(&args[{}]);", idx, idx);
+                let _ = writeln!(out, "            let _a{}_ptr = _bytes{}.as_ptr();", idx, idx);
+                let _ = writeln!(out, "            let _a{}_len = _bytes{}.len();", idx, idx);
+                call_args.push(format!("_a{}_ptr", idx));
+                call_args.push(format!("_a{}_len", idx));
+                continue;
             }
             _ => {
                 let _ = writeln!(out, "            let {} = as_int(&args[{}]);", var, idx);
@@ -1711,6 +1730,13 @@ fn as_str(v: &SyleVal) -> String {
     match v {
         SyleVal::Str(s) => s.clone(),
         other => syle_fail(&format!("Expected String, found `{}`", other.type_name())),
+    }
+}
+
+fn as_bytes(v: &SyleVal) -> &Vec<u8> {
+    match v {
+        SyleVal::Bytes(b) => b,
+        other => syle_fail(&format!("Expected Bytes, found `{}`", other.type_name())),
     }
 }
 

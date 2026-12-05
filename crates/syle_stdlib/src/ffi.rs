@@ -255,6 +255,16 @@ pub fn call_c_extern(
             args.len()
         ));
     }
+    // A `Bytes` parameter is one logical argument that expands to a borrowed
+    // pointer plus a length. The VM dispatcher is arity-compositional and cannot
+    // perform that expansion, so it refuses explicitly instead of passing the
+    // buffer's address as an integer word.
+    if param_types.iter().any(|p| p == "Bytes") {
+        return Err(format!(
+            "FFI function `{}` takes a borrowed `Bytes` span, which the VM dispatcher does not support; build with `--target native`",
+            sym_name
+        ));
+    }
     let sym = load_symbol(lib, sym_name)?;
     let ret = FfiType::parse(ret_type, true)?;
     let mut kinds = Vec::with_capacity(param_types.len());

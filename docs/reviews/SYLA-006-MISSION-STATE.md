@@ -82,14 +82,62 @@ Applications:
 - Error message text differs between backends (the VM includes numeric details
   for invalid UTF-8 and slice bounds). `Ok`/`Err` classification is identical
   and covered by tests.
-- C99 `Text` is NUL-terminated, so `bytes::to_text` of bytes containing U+0000
-  truncates at the NUL; VM/native/WASM preserve the NUL. This is a C99 string
-  representation limit, documented rather than approximated.
+- ~~C99 `Text` is NUL-terminated, so `bytes::to_text` of bytes containing
+  U+0000 truncates at the NUL.~~ **Resolved 2026-12-05:** C99 `Text` is now a
+  length-aware `SyleText { size_t len; char *data; }`. `len` is authoritative
+  and may include U+0000; `data` stays NUL-terminated at `len` so the C ABI can
+  borrow it without copying. Construction, length, equality, ordering,
+  concatenation, `bytes::from_text`/`to_text`, method dispatch
+  (`len`/`contains`/`starts_with`/`ends_with`/`upper`/`lower`/`repeat`/`trim`),
+  `text::len`/`text::contains`/`text::split_once` and `Yield` are length-aware.
+  Verified by `crates/syle_cli/tests/text_semantics.rs` on VM, native, C99 and
+  WASM.
+- Passing a `Text` containing U+0000 to a C function remains an explicit error:
+  a `const char*` ABI cannot carry an embedded NUL, so the FFI boundary rejects
+  it with a diagnostic instead of truncating (explicit marshalling).
+
+## Increment 2026-12-05: C99 length-aware Text
+
+- Representation: `SyleText { size_t len; char *data; }`, `SyleVal.u.text`.
+- All `strlen`/`strcmp`/`strstr` text paths replaced with length/explicit bounds
+  (`syle_text_eq`, `syle_text_cmp`, `syle_text_find`, `syle_utf8_count_n`).
+- `Yield` writes `len` bytes with `fwrite`, so embedded U+0000 is preserved.
+- New suite `crates/syle_cli/tests/text_semantics.rs`: 4 tests, 18 independent
+  observations, plus raw-byte `Yield` comparison across VM/native/C99/WASM.
+
+## Increment 2026-12-05: borrowed pointer-length foreign spans
+
+- Sema accepts `Bytes` as a foreign parameter (rejects it as a return with
+  `E0414`, because a return would transfer ownership) and the supported-type
+  diagnostic now names the span expansion.
+- Native codegen performs logical-to-physical ABI expansion: one logical `Bytes`
+  argument becomes `*const u8` + `usize`. The buffer stays in the caller's
+  `Vec<u8>` for the whole call, so the span is read-only and lifetime-bounded by
+  construction; the callee receives an explicit length.
+- `borrow data: Bytes` in the foreign declaration makes the borrow explicit at
+  the call site and lets the same buffer be passed repeatedly without a move.
+- The VM FFI dispatcher refuses span parameters with an explicit diagnostic
+  instead of passing the address as an integer word. C99 and WASM do not support
+  foreign calls.
+- New suite `crates/syle_cli/tests/ffi_span.rs`: builds a real C shared library
+  with the host compiler, builds and executes a native program against it,
+  checks independently computed results (`508`, `5`, `1`, `0`, `0`, `0`), asserts
+  the VM refusal, and asserts `E0414` for a `Bytes` return.
+
+## Performance baseline
+
+`docs/reviews/SYLA-006-PERFORMANCE-BASELINE.md` records the first reproducible
+numbers before optimization: startup, `check`, VM run, `syle bench` across VM /
+native -O0 / native -O2 / WASM, and artifact sizes. It also lists the gaps that
+block speedup claims (no phase instrumentation, build vs execution time mixed in
+`syle bench`, no memory measurement, C99 absent from the harness).
 
 ## Next objectives
 
-Foreign pointer-length spans, opaque foreign-resource handles with ownership and
-cleanup, broader interoperability, reproducible benchmarks, compiler optimization
+Phase-level compiler timing instrumentation (lex/parse/sema/ownership/IR/opt/
+codegen), separating build from execution in `syle bench`, adding C99 to the
+harness, then mutable caller-owned output buffers, opaque foreign-resource handles with
+ownership and cleanup, reproducible benchmark baselines, compiler optimization
 and IR verification, VM/native maturity, architectural modularization, advanced
 execution capabilities, standard library and language usability improvements,
 developer tooling, security qualification and self-hosting preparation.

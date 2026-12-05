@@ -27,12 +27,21 @@ capability-gated functions that exchange supported values.
 | `Boolean` | `bool` (1 byte) | in/out | by value | n/a |
 | `Text` / `String` | `const char*` NUL-terminated UTF-8 | in | borrowed for the call; SYLA keeps ownership of the `CString` until return | foreign code must not receive null from SYLA |
 | `Text` / `String` | `const char*` | out | copied into SYLA-owned `String` before return | null is read as `""` |
+| `Bytes` | `const unsigned char*`, `size_t` | in | borrowed read-only for the call; SYLA keeps ownership and the buffer outlives the call | pointer is never null for a non-empty buffer; length is exact, never NUL-derived |
 | `Unit` | `void` | out only | n/a | n/a |
+
+A `Bytes` parameter is one logical argument that expands to two physical
+arguments (`const unsigned char*`, `size_t`). The callee receives a bounded
+read-only view and cannot justify reading past the supplied length; SYLA retains
+ownership, so no allocation or release crosses the boundary. `Bytes` is accepted
+as a parameter only: a `Bytes` return would transfer ownership, so it is rejected
+with `E0414`. Declare the span `borrow` (`fn span_sum(borrow data: Bytes)`) to make
+borrowing explicit at the call site.
 
 Anything else — `List`, `Map`, `Set`, `Option`, `Result`, `Record`, `Choice`,
 `Character`, `Task`, `Channel`, references — is rejected with `E0414`, because it
-has no defined C representation. Byte buffers, opaque resource handles and struct
-layout are **not implemented** (see §6).
+has no defined C representation. Opaque resource handles and struct layout are
+**not implemented** (see §6).
 
 ## 3. Calling conventions and validation
 
@@ -43,7 +52,14 @@ layout are **not implemented** (see §6).
   is a runtime error (`FFI argument type mismatch`), never a silent cast, except
   the documented `Integer` → `Float` promotion for a `Float` parameter.
 - `Text` arguments are converted to `CString`; an embedded NUL byte fails with an
-  explicit diagnostic rather than truncating the string.
+  explicit diagnostic rather than truncating the string. This is the only place a
+  length-aware `Text` is narrowed: the C ABI's `const char*` cannot carry an
+  embedded NUL, so the boundary rejects it instead of lying about the contents.
+- `Bytes` span expansion is implemented on the native target. The VM FFI
+  dispatcher is arity-compositional and refuses a `Bytes` parameter explicitly
+  ("... which the VM dispatcher does not support; build with `--target native`")
+  rather than passing the buffer address as an integer word. The C99 and WASM
+  targets do not support foreign calls at all.
 - Symbol resolution happens once per library and symbol; a missing symbol or
   library is a diagnostic naming the library and symbol.
 
@@ -76,8 +92,8 @@ library executes a SYLA closure with unaudited capabilities.
 
 | Capability | Status | Reason |
 | --- | --- | --- |
-| Byte-buffer / span FFI types | DEFERRED | No `Bytes` type exists in the language; adding one requires VM, native, C99, WASM and safety support, which is a separate type-system milestone rather than an interoperability patch. |
-| Opaque resource handles, allocation-ownership transfer | DEFERRED | Same reason as above, plus no foreign lifetime tracking exists; asserting release semantics without ownership tracking would be an unsound claim. |
+| Byte-buffer / span FFI types | IMPLEMENTED (native), REJECTED (VM) | A `borrow`ed `Bytes` parameter expands to `(const unsigned char*, size_t)` on the native target and is executed against a real C fixture. The VM dispatcher refuses it explicitly; C99 and WASM do not support foreign calls. |
+| Opaque resource handles, allocation-ownership transfer | DEFERRED | `Bytes` spans are borrowed only; no foreign handle type, lifetime token or release protocol exists yet. Asserting handle release semantics without ownership tracking would be an unsound claim. |
 | Struct layout exchange | DEFERRED | Depends on a stable aggregate ABI representation; no such representation is defined. |
 | Static linking of foreign libraries | DEFERRED | The `native` backend emits Rust and delegates linking to `rustc`; `native-c` emits C99 and delegates to the host C compiler. Neither exposes a controlled link-line interface today. |
 | C++ object ABI, templates, exception propagation | EXPERIMENTAL | Only C-ABI adapters are supported; C++ exceptions must be caught inside the adapter. Cross-boundary exception propagation is not attempted. |
@@ -88,6 +104,7 @@ library executes a SYLA closure with unaudited capabilities.
 ## 7. Honest claim
 
 SYLA is not universally interoperable. It has one validated C ABI path with
-scalar and text exchange, a capability-gated CPython JSON bridge, and verifiable
-WebAssembly modules loadable from JavaScript. Every other integration is either
-deferred with the reason above or experimental with the stated restriction.
+scalar, text and borrowed-binary-span exchange (native target), a capability-gated
+CPython JSON bridge, and verifiable WebAssembly modules loadable from JavaScript.
+Every other integration is either deferred with the reason above or experimental
+with the stated restriction.

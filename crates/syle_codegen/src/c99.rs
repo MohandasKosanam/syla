@@ -909,6 +909,7 @@ typedef struct SyleVariant SyleVariant;
 typedef struct SyleClosure SyleClosure;
 typedef struct SyleTask SyleTask;
 typedef struct SyleBytes SyleBytes;
+typedef struct SyleText SyleText;
 
 struct SyleVal {
     SyleTag tag;
@@ -917,7 +918,7 @@ struct SyleVal {
         double f;
         bool b;
         uint32_t ch;
-        char *str;
+        SyleText *text;
         SyleList *list;
         SyleMap *map;
         SyleRecord *rec;
@@ -936,6 +937,9 @@ struct SyleVariant { char *choice; char *variant; size_t len; SyleVal *payload; 
 struct SyleClosure { char *fn_name; size_t len; SyleVal *captures; };
 struct SyleTask { SyleVal result; };
 struct SyleBytes { size_t len, cap; unsigned char *data; };
+/* Text is length-aware: `len` is authoritative and may include U+0000 bytes.
+   `data` is always NUL-terminated at `len` so the C ABI can borrow it directly. */
+struct SyleText { size_t len; char *data; };
 
 static SyleVal syle_dispatch(const char *name, const SyleVal *args, size_t nargs);
 
@@ -962,7 +966,46 @@ static SyleVal syle_int(int64_t i) { SyleVal v; v.tag = SYLE_T_INT; v.u.i = i; r
 static SyleVal syle_float(double f) { SyleVal v; v.tag = SYLE_T_FLOAT; v.u.f = f; return v; }
 static SyleVal syle_bool(bool b) { SyleVal v; v.tag = SYLE_T_BOOL; v.u.b = b; return v; }
 static SyleVal syle_char(uint32_t c) { SyleVal v; v.tag = SYLE_T_CHAR; v.u.ch = c; return v; }
-static SyleVal syle_str(const char *s) { SyleVal v; v.tag = SYLE_T_STR; v.u.str = syle_strdup(s); return v; }
+static size_t syle_utf8_count_n(const char *s, size_t len);
+
+static SyleText *syle_text_new(const char *data, size_t len) {
+    SyleText *t = (SyleText *)syle_xalloc(sizeof(SyleText));
+    t->len = len;
+    t->data = (char *)syle_xalloc(len + 1);
+    if (len && data) memcpy(t->data, data, len);
+    t->data[len] = '\0';
+    return t;
+}
+static SyleVal syle_text_val(const char *data, size_t len) {
+    SyleVal v; v.tag = SYLE_T_STR; v.u.text = syle_text_new(data, len); return v;
+}
+static SyleVal syle_str(const char *s) { return syle_text_val(s, s ? strlen(s) : 0); }
+static SyleText *syle_as_text(SyleVal v) {
+    if (v.tag != SYLE_T_STR) syle_fail("Expected Text");
+    return v.u.text;
+}
+static bool syle_text_eq(SyleVal a, SyleVal b) {
+    return a.u.text->len == b.u.text->len
+        && memcmp(a.u.text->data, b.u.text->data, a.u.text->len) == 0;
+}
+static int syle_text_cmp(SyleVal a, SyleVal b) {
+    size_t n = a.u.text->len < b.u.text->len ? a.u.text->len : b.u.text->len;
+    int c = n ? memcmp(a.u.text->data, b.u.text->data, n) : 0;
+    if (c != 0) return c < 0 ? -1 : 1;
+    if (a.u.text->len == b.u.text->len) return 0;
+    return a.u.text->len < b.u.text->len ? -1 : 1;
+}
+static bool syle_text_find(const SyleText *hay, const SyleText *needle, size_t *at) {
+    if (needle->len == 0) { if (at) *at = 0; return true; }
+    if (needle->len > hay->len) return false;
+    for (size_t i = 0; i + needle->len <= hay->len; i++) {
+        if (memcmp(hay->data + i, needle->data, needle->len) == 0) {
+            if (at) *at = i;
+            return true;
+        }
+    }
+    return false;
+}
 static SyleVal syle_bytes_new(const unsigned char *data, size_t len) {
     SyleVal v; v.tag = SYLE_T_BYTES;
     SyleBytes *b = (SyleBytes *)syle_xalloc(sizeof(SyleBytes));
@@ -1022,7 +1065,11 @@ static double syle_as_float(SyleVal v) {
 
 static const char *syle_as_str(SyleVal v) {
     if (v.tag != SYLE_T_STR) syle_fail("Expected String");
-    return v.u.str;
+    return v.u.text->data;
+}
+static size_t syle_as_str_len(SyleVal v) {
+    if (v.tag != SYLE_T_STR) syle_fail("Expected String");
+    return v.u.text->len;
 }
 
 static char *syle_display(SyleVal v) {
@@ -1045,7 +1092,7 @@ static char *syle_display(SyleVal v) {
             else { cbuf[0] = '?'; cbuf[1] = 0; }
             return syle_strdup(cbuf);
         }
-        case SYLE_T_STR: return syle_strdup(v.u.str);
+        case SYLE_T_STR: return syle_strdup(v.u.text->data);
         case SYLE_T_BYTES: snprintf(buf, sizeof(buf), "<Bytes %zu>", v.u.bytes->len); return syle_strdup(buf);
         case SYLE_T_UNIT: return syle_strdup("nothing");
         case SYLE_T_LIST:
@@ -1299,7 +1346,7 @@ static SyleVal syle_clone(SyleVal v) {
         for (size_t i = 0; i < v.u.list->len; i++) syle_list_push(out, syle_clone(v.u.list->items[i]));
         return out;
     }
-    if (v.tag == SYLE_T_STR) return syle_str(v.u.str);
+    if (v.tag == SYLE_T_STR) return syle_text_val(v.u.text->data, v.u.text->len);
     if (v.tag == SYLE_T_BYTES) return syle_bytes_new(v.u.bytes->data, v.u.bytes->len);
     return v;
 }
@@ -1311,7 +1358,7 @@ static bool syle_val_eq(SyleVal a, SyleVal b) {
         case SYLE_T_FLOAT: return a.u.f == b.u.f;
         case SYLE_T_BOOL: return a.u.b == b.u.b;
         case SYLE_T_CHAR: return a.u.ch == b.u.ch;
-        case SYLE_T_STR: return strcmp(a.u.str, b.u.str) == 0;
+        case SYLE_T_STR: return syle_text_eq(a, b);
         case SYLE_T_BYTES:
             if (a.u.bytes->len != b.u.bytes->len) return false;
             return memcmp(a.u.bytes->data, b.u.bytes->data, a.u.bytes->len) == 0;
@@ -1373,11 +1420,12 @@ static bool syle_val_eq(SyleVal a, SyleVal b) {
 
 static SyleVal syle_binop(SyleBinOp op, SyleVal l, SyleVal r) {
     if (op == SYLE_OP_ADD && l.tag == SYLE_T_STR && r.tag == SYLE_T_STR) {
-        size_t nl = strlen(l.u.str) + strlen(r.u.str) + 1;
-        char *buf = (char *)syle_xalloc(nl);
-        strcpy(buf, l.u.str);
-        strcat(buf, r.u.str);
-        SyleVal v; v.tag = SYLE_T_STR; v.u.str = buf; return v;
+        size_t ll = l.u.text->len, rl = r.u.text->len;
+        char *buf = (char *)syle_xalloc(ll + rl + 1);
+        memcpy(buf, l.u.text->data, ll);
+        memcpy(buf + ll, r.u.text->data, rl);
+        buf[ll + rl] = '\0';
+        SyleVal v; v.tag = SYLE_T_STR; v.u.text = syle_text_new(buf, ll + rl); free(buf); return v;
     }
     if (l.tag == SYLE_T_INT && r.tag == SYLE_T_INT) {
         int64_t a = l.u.i, b = r.u.i;
@@ -1440,7 +1488,7 @@ static SyleVal syle_binop(SyleBinOp op, SyleVal l, SyleVal r) {
         if (op == SYLE_OP_GE) return syle_bool(a >= b);
     }
     if (l.tag == SYLE_T_STR && r.tag == SYLE_T_STR) {
-        int cmp = strcmp(l.u.str, r.u.str);
+        int cmp = syle_text_cmp(l, r);
         if (op == SYLE_OP_EQ) return syle_bool(cmp == 0);
         if (op == SYLE_OP_NE) return syle_bool(cmp != 0);
         if (op == SYLE_OP_LT) return syle_bool(cmp < 0);
@@ -1482,7 +1530,7 @@ static SyleVal syle_cast(SyleVal v, SyleTag target) {
         if (v.tag == SYLE_T_BOOL) return syle_int(v.u.b ? 1 : 0);
         if (v.tag == SYLE_T_CHAR) return syle_int((int64_t)v.u.ch);
         if (v.tag == SYLE_T_STR) {
-            const char *s = v.u.str;
+            const char *s = v.u.text->data;
             while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
             if (*s == 0) syle_fail("Invalid integer conversion");
             char *endp = NULL;
@@ -1497,7 +1545,7 @@ static SyleVal syle_cast(SyleVal v, SyleTag target) {
         if (v.tag == SYLE_T_FLOAT) return v;
         if (v.tag == SYLE_T_INT) return syle_float((double)v.u.i);
         if (v.tag == SYLE_T_STR) {
-            const char *s = v.u.str;
+            const char *s = v.u.text->data;
             while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
             if (*s == 0) syle_fail("Invalid float conversion");
             char *endp = NULL;
@@ -1532,6 +1580,12 @@ static SyleVal syle_cast(SyleVal v, SyleTag target) {
 }
 
 static void syle_yield(SyleVal v) {
+    if (v.tag == SYLE_T_STR) {
+        /* Write exactly `len` bytes so embedded U+0000 survives, like the VM. */
+        if (v.u.text->len) fwrite(v.u.text->data, 1, v.u.text->len, stdout);
+        fputc('\n', stdout);
+        return;
+    }
     char *s = syle_display(v);
     printf("%s\n", s);
     free(s);
@@ -1541,7 +1595,7 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
     if (strcmp(name, "len") == 0) {
         if (args[0].tag == SYLE_T_LIST || args[0].tag == SYLE_T_SET || args[0].tag == SYLE_T_TUPLE)
             return syle_int((int64_t)args[0].u.list->len);
-        if (args[0].tag == SYLE_T_STR) return syle_int((int64_t)strlen(args[0].u.str));
+        if (args[0].tag == SYLE_T_STR) return syle_int((int64_t)syle_utf8_count_n(args[0].u.text->data, args[0].u.text->len));
         if (args[0].tag == SYLE_T_MAP) return syle_int((int64_t)args[0].u.map->len);
     }
     if (strcmp(name, "str") == 0 || strcmp(name, "to_string") == 0) return syle_cast(args[0], SYLE_T_STR);
@@ -1639,31 +1693,32 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
     if (strcmp(name, "math::pow") == 0) return syle_float(pow(syle_as_float(args[0]), syle_as_float(args[1])));
     if (strcmp(name, "math::min") == 0) { int64_t a = syle_as_int(args[0]), b = syle_as_int(args[1]); return syle_int(a < b ? a : b); }
     if (strcmp(name, "math::max") == 0) { int64_t a = syle_as_int(args[0]), b = syle_as_int(args[1]); return syle_int(a > b ? a : b); }
-    if (strcmp(name, "text::len") == 0) return syle_int((int64_t)strlen(syle_as_str(args[0])));
-    if (strcmp(name, "text::contains") == 0) return syle_bool(strstr(syle_as_str(args[0]), syle_as_str(args[1])) != NULL);
+    if (strcmp(name, "text::len") == 0)
+        return syle_int((int64_t)syle_utf8_count_n(syle_as_str(args[0]), syle_as_str_len(args[0])));
+    if (strcmp(name, "text::contains") == 0)
+        return syle_bool(syle_text_find(syle_as_text(args[0]), syle_as_text(args[1]), NULL));
     if (strcmp(name, "text::split_once") == 0) {
-        const char *s = syle_as_str(args[0]);
-        const char *sep = syle_as_str(args[1]);
-        const char *pos = strstr(s, sep);
-        if (!pos) return syle_new_variant("Option", "None", NULL, 0);
-        size_t l1 = (size_t)(pos - s), seplen = strlen(sep), l2 = strlen(pos + seplen);
-        char *a = (char *)syle_xalloc(l1 + 1), *b = (char *)syle_xalloc(l2 + 1);
-        memcpy(a, s, l1); a[l1] = 0; memcpy(b, pos + seplen, l2 + 1);
-        SyleVal pair[2] = { syle_str(a), syle_str(b) };
+        const SyleText *hay = syle_as_text(args[0]);
+        const SyleText *sep = syle_as_text(args[1]);
+        size_t at;
+        if (!syle_text_find(hay, sep, &at)) return syle_new_variant("Option", "None", NULL, 0);
+        size_t l1 = at, l2 = hay->len - at - sep->len;
+        SyleVal pair[2] = {
+            syle_text_val(hay->data, l1),
+            syle_text_val(hay->data + at + sep->len, l2)
+        };
         SyleVal tup = syle_new_tuple(pair, 2);
-        free(a); free(b);
         return syle_new_variant("Option", "Some", &tup, 1);
     }
-    if (strcmp(name, "bytes::from_text") == 0) return syle_bytes_new((const unsigned char *)syle_as_str(args[0]), strlen(syle_as_str(args[0])));
+    if (strcmp(name, "bytes::from_text") == 0)
+        return syle_bytes_new((const unsigned char *)syle_as_str(args[0]), syle_as_str_len(args[0]));
     if (strcmp(name, "bytes::to_text") == 0) {
         SyleBytes *b = args[0].u.bytes;
         if (!syle_utf8_valid(b->data, b->len)) {
             SyleVal e = syle_str("invalid UTF-8");
             return syle_new_variant("Result", "Err", &e, 1);
         }
-        char *out = (char *)syle_xalloc(b->len + 1);
-        memcpy(out, b->data, b->len); out[b->len] = 0;
-        SyleVal s = syle_str(out); free(out);
+        SyleVal s = syle_text_val((const char *)b->data, b->len);
         return syle_new_variant("Result", "Ok", &s, 1);
     }
     if (strcmp(name, "bytes::hex") == 0) {
@@ -1672,7 +1727,7 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
         char *out = (char *)syle_xalloc(b->len * 2 + 1);
         for (size_t i = 0; i < b->len; i++) { out[i*2] = hx[b->data[i] >> 4]; out[i*2+1] = hx[b->data[i] & 0x0f]; }
         out[b->len*2] = 0;
-        SyleVal v; v.tag = SYLE_T_STR; v.u.str = out; return v;
+        SyleVal v = syle_text_val(out, b->len * 2); free(out); return v;
     }
     if (strcmp(name, "bytes::from_hex") == 0) {
         const char *hex = syle_as_str(args[0]);
@@ -1839,11 +1894,14 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
 }
 
 /* Number of Unicode scalar values in a UTF-8 string. */
-static size_t syle_utf8_count(const char *s) {
+static size_t syle_utf8_count_n(const char *s, size_t len) {
     size_t n = 0;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
-        if ((*p & 0xC0) != 0x80) n++;
+    for (size_t i = 0; i < len; i++)
+        if (((unsigned char)s[i] & 0xC0) != 0x80) n++;
     return n;
+}
+static size_t syle_utf8_count(const char *s) {
+    return syle_utf8_count_n(s, s ? strlen(s) : 0);
 }
 
 static uint32_t syle_utf8_decode(const unsigned char *p, size_t *len) {
@@ -1874,9 +1932,9 @@ static int syle_is_space(uint32_t c) {
 
 /* Upper/lower differ for non-ASCII text, which needs Unicode tables; reject
    rather than silently computing a different case mapping. */
-static void syle_ascii_case_guard(const char *s, const char *method) {
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if (*p >= 0x80) {
+static void syle_ascii_case_guard(const SyleText *t, const char *method) {
+    for (size_t i = 0; i < t->len; i++) {
+        if ((unsigned char)t->data[i] >= 0x80) {
             size_t nl = strlen("C99 backend supports `...` only for ASCII text") + strlen(method) + 1;
             char *msg = (char *)syle_xalloc(nl);
             snprintf(msg, nl, "C99 backend supports `%s` only for ASCII text", method);
@@ -1903,25 +1961,26 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
         return out;
     }
     if (recv.tag == SYLE_T_STR) {
-        const char *s = recv.u.str;
-        if (strcmp(method, "len") == 0) return syle_int((int64_t)syle_utf8_count(s));
-        if (strcmp(method, "is_empty") == 0) return syle_bool(s[0] == '\0');
+        const SyleText *t = recv.u.text;
+        const char *s = t->data;
+        if (strcmp(method, "len") == 0) return syle_int((int64_t)syle_utf8_count_n(s, t->len));
+        if (strcmp(method, "is_empty") == 0) return syle_bool(t->len == 0);
         if (strcmp(method, "contains") == 0)
-            return syle_bool(strstr(s, args[0].u.str) != NULL);
+            return syle_bool(syle_text_find(t, args[0].u.text, NULL));
         if (strcmp(method, "starts_with") == 0) {
-            size_t n = strlen(args[0].u.str);
-            return syle_bool(strncmp(s, args[0].u.str, n) == 0);
+            const SyleText *n = args[0].u.text;
+            return syle_bool(n->len <= t->len && memcmp(s, n->data, n->len) == 0);
         }
         if (strcmp(method, "ends_with") == 0) {
-            size_t n = strlen(args[0].u.str), total = strlen(s);
-            if (n > total) return syle_bool(0);
-            return syle_bool(strcmp(s + total - n, args[0].u.str) == 0);
+            const SyleText *n = args[0].u.text;
+            return syle_bool(n->len <= t->len
+                && memcmp(s + (t->len - n->len), n->data, n->len) == 0);
         }
         if (strcmp(method, "upper") == 0 || strcmp(method, "uppercase") == 0
             || strcmp(method, "lower") == 0 || strcmp(method, "lowercase") == 0) {
             int up = method[0] == 'u';
-            syle_ascii_case_guard(s, method);
-            size_t n = strlen(s);
+            syle_ascii_case_guard(t, method);
+            size_t n = t->len;
             char *out = (char *)syle_xalloc(n + 1);
             for (size_t i = 0; i < n; i++) {
                 char c = s[i];
@@ -1929,21 +1988,21 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
                 else out[i] = (char)((c >= 'A' && c <= 'Z') ? c + 32 : c);
             }
             out[n] = '\0';
-            SyleVal v; v.tag = SYLE_T_STR; v.u.str = out; return v;
+            SyleVal v = syle_text_val(out, n); free(out); return v;
         }
         if (strcmp(method, "repeat") == 0) {
             int64_t times = args[0].u.i;
             if (times < 0) syle_fail("Runtime error: negative repeat count");
-            size_t n = strlen(s), total = n * (size_t)times;
+            size_t n = t->len, total = n * (size_t)times;
             char *out = (char *)syle_xalloc(total + 1);
             size_t at = 0;
             for (int64_t i = 0; i < times; i++) { memcpy(out + at, s, n); at += n; }
             out[total] = '\0';
-            SyleVal v; v.tag = SYLE_T_STR; v.u.str = out; return v;
+            SyleVal v = syle_text_val(out, total); free(out); return v;
         }
         if (strcmp(method, "trim") == 0) {
             const unsigned char *start = (const unsigned char *)s;
-            const unsigned char *end = start + strlen(s);
+            const unsigned char *end = start + t->len;
             size_t step;
             while (start < end && syle_is_space(syle_utf8_decode(start, &step))) start += step;
             while (end > start) {
@@ -1955,10 +2014,7 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
                 end = prev;
             }
             size_t len = (size_t)(end - start);
-            char *out = (char *)syle_xalloc(len + 1);
-            memcpy(out, start, len);
-            out[len] = '\0';
-            SyleVal v; v.tag = SYLE_T_STR; v.u.str = out; return v;
+            SyleVal v = syle_text_val((const char *)start, len); return v;
         }
     }
     if (recv.tag == SYLE_T_BYTES) {
@@ -1998,16 +2054,14 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
                 out[i*2+1] = hx[b->data[i] & 0x0f];
             }
             out[b->len*2] = 0;
-            SyleVal v; v.tag = SYLE_T_STR; v.u.str = out; return v;
+            SyleVal v = syle_text_val(out, b->len * 2); free(out); return v;
         }
         if (strcmp(method, "to_text") == 0) {
             if (!syle_utf8_valid(b->data, b->len)) {
                 SyleVal e = syle_str("invalid UTF-8");
                 return syle_new_variant("Result", "Err", &e, 1);
             }
-            char *out = (char *)syle_xalloc(b->len + 1);
-            memcpy(out, b->data, b->len); out[b->len] = 0;
-            SyleVal s = syle_str(out); free(out);
+            SyleVal s = syle_text_val((const char *)b->data, b->len);
             return syle_new_variant("Result", "Ok", &s, 1);
         }
     }
@@ -2128,8 +2182,10 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
         }
     }
     if (recv.tag == SYLE_T_STR) {
-        if (strcmp(method, "len") == 0) return syle_int((int64_t)strlen(recv.u.str));
-        if (strcmp(method, "contains") == 0) return syle_bool(strstr(recv.u.str, syle_as_str(args[0])) != NULL);
+        if (strcmp(method, "len") == 0)
+            return syle_int((int64_t)syle_utf8_count_n(recv.u.text->data, recv.u.text->len));
+        if (strcmp(method, "contains") == 0)
+            return syle_bool(syle_text_find(recv.u.text, args[0].u.text, NULL));
         if (strcmp(method, "split_once") == 0) {
             SyleVal ba[2] = { recv, args[0] };
             return syle_builtin("text::split_once", ba, 2);

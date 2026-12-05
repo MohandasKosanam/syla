@@ -1164,7 +1164,7 @@ impl SemanticAnalyzer {
         span: Span,
     ) {
         const SUPPORTED: &str =
-            "`Integer`, `Float`, `Boolean`, `Text`/`String` (and `Unit` as a return type)";
+            "`Integer`, `Float`, `Boolean`, `Text`/`String`, borrowed `Bytes` as a pointer-length span `(const uint8_t*, size_t)` (and `Unit` as a return type)";
         if !abi.eq_ignore_ascii_case("C") {
             self.error(
                 "E0413",
@@ -1209,12 +1209,17 @@ impl SemanticAnalyzer {
                 Type::Integer | Type::Float | Type::Boolean | Type::String | Type::Error
             )
         };
+        // `Bytes` is accepted as a parameter only. One logical argument expands
+        // to two physical arguments (`const unsigned char*`, `size_t`) and the
+        // buffer stays owned by SYLA for the whole call, so the foreign side
+        // receives a bounded read-only view with no ownership transfer.
+        let abi_param_ok = |ty: &Type| abi_ok(ty) || matches!(ty, Type::Bytes);
         for p in params {
             let Some(ty_expr) = p.ty.as_ref() else {
                 continue;
             };
             let ty = self.resolve_type_expr(ty_expr, &[]);
-            if !abi_ok(&ty) {
+            if !abi_param_ok(&ty) {
                 self.error(
                     "E0414",
                     "Unsupported foreign ABI type",
