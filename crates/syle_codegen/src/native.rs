@@ -1778,7 +1778,9 @@ fn syle_method(recv: &SyleVal, method: &str, args: Vec<SyleVal>) -> SyleVal {
                 let s = as_int(&args[0]).max(0) as usize;
                 let e = as_int(&args[1]).max(0) as usize;
                 if s > b.len() || e > b.len() || s > e {
-                    syle_fail(&format!("invalid byte slice bounds {}..{} for length {}", s, e, b.len()))
+                    // `Bytes.slice` is typed `Result<Bytes, String>`: invalid
+                    // bounds are a recoverable Err, not a process abort.
+                    make_err(format!("invalid byte slice bounds {}..{} for length {}", s, e, b.len()))
                 } else {
                     make_ok(SyleVal::Bytes(b[s..e].to_vec()))
                 }
@@ -2409,17 +2411,16 @@ fn syle_builtin(name: &str, args: Vec<SyleVal>) -> SyleVal {
                 let mut out = Vec::with_capacity(hex.len() / 2);
                 let mut ok = true;
                 for chunk in hex.as_bytes().chunks(2) {
-                    if let Ok(s) = std::str::from_utf8(chunk) {
-                        if let Ok(b) = u8::from_str_radix(s, 16) {
-                            out.push(b);
-                        } else {
-                            ok = false;
-                            break;
+                    if chunk.iter().all(|c| c.is_ascii_hexdigit()) {
+                        if let Ok(s) = std::str::from_utf8(chunk) {
+                            if let Ok(b) = u8::from_str_radix(s, 16) {
+                                out.push(b);
+                                continue;
+                            }
                         }
-                    } else {
-                        ok = false;
-                        break;
                     }
+                    ok = false;
+                    break;
                 }
                 if ok {
                     make_ok(SyleVal::Bytes(out))

@@ -1196,6 +1196,11 @@ pub fn call_builtin(
             }
             let mut out = Vec::with_capacity(hex.len() / 2);
             for chunk in hex.as_bytes().chunks(2) {
+                // Reject sign prefixes and any non-hex digit instead of letting
+                // integer parsing silently accept things like "+1" or "-1".
+                if !chunk.iter().all(|c| c.is_ascii_hexdigit()) {
+                    return Ok(make_err("invalid hex".to_string()));
+                }
                 let s = std::str::from_utf8(chunk).map_err(|_| "invalid hex".to_string())?;
                 let b = u8::from_str_radix(s, 16).map_err(|_| "invalid hex".to_string())?;
                 out.push(b);

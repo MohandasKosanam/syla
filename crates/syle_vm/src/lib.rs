@@ -618,7 +618,12 @@ impl Vm {
                     let s = s.max(0) as usize;
                     let e = e.max(0) as usize;
                     if s > b.len() || e > b.len() || s > e {
-                        return Err(format!("invalid byte slice bounds {}..{} for length {}", s, e, b.len()));
+                        // `Bytes.slice` is typed `Result<Bytes, String>`: invalid
+                        // bounds are a recoverable Err, not a VM abort.
+                        return Ok(make_err(format!(
+                            "invalid byte slice bounds {}..{} for length {}",
+                            s, e, b.len()
+                        )));
                     }
                     Ok(make_ok(Value::Bytes(b[s..e].to_vec())))
                 }

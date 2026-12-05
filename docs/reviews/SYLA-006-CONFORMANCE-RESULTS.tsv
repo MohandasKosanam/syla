@@ -1,7 +1,11 @@
 objective	result	evidence
-C99 Bytes	IMPLEMENTED_AND_VERIFIED	apps 23,24 VM+native+C99 match
-Native slice parity	FIXED_AND_VERIFIED	app 23 native matches
-WASM Bytes	DEFERRED	TAG_BYTES + runtime pending
-Foreign spans	DEFERRED	FFI arity expansion pending
-Opaque handles	DEFERRED	Handle type pending
-Full gate	PASSED	255 tests, clippy clean, release build
+C99 Bytes	IMPLEMENTED_AND_VERIFIED	apps 23,24 VM+native+C99 executed match
+Native slice parity	IMPLEMENTED_AND_VERIFIED	Bytes.slice returns Err on invalid bounds; app 23 native matches
+WASM Bytes	IMPLEMENTED_AND_VERIFIED	app 23 + 49-observation spec match VM on node-executed wasm
+WASM UTF-8 validation	IMPLEMENTED_AND_VERIFIED	overlong/surrogate/truncated/bare-continuation cases return Err
+WASM Bytes file IO	EXPLICIT_UNSUPPORTED	no wasm32 host import; returns Err, app 24 not applicable
+VM bytes::from_hex	FIXED_AND_VERIFIED	invalid digit returns Err; no process abort
+C99 from_hex/UTF-8/display/clone	FIXED_AND_VERIFIED	spec parity on executed C99
+Foreign spans	DEFERRED	not started in this correction
+Opaque handles	DEFERRED	not started in this correction
+Full gate	PASSED	263 tests, clippy clean, release build

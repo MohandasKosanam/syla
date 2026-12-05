@@ -973,6 +973,36 @@ static SyleVal syle_bytes_new(const unsigned char *data, size_t len) {
 }
 static SyleVal syle_bytes_empty(void) { return syle_bytes_new(NULL, 0); }
 
+// RFC 3629 well-formed UTF-8: rejects overlongs, surrogates and > U+10FFFF.
+static bool syle_utf8_valid(const unsigned char *d, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = d[i];
+        size_t need; unsigned char lo = 0x80, hi = 0xBF;
+        if (c < 0x80) { i++; continue; }
+        if (c < 0xC2) return false;
+        if (c < 0xE0) need = 1;
+        else if (c < 0xF0) { need = 2; if (c == 0xE0) lo = 0xA0; else if (c == 0xED) hi = 0x9F; }
+        else if (c < 0xF5) { need = 3; if (c == 0xF0) lo = 0x90; else if (c == 0xF4) hi = 0x8F; }
+        else return false;
+        if (i + need >= n) return false;
+        unsigned char b1 = d[i + 1];
+        if (b1 < lo || b1 > hi) return false;
+        for (size_t k = 2; k <= need; k++) {
+            if ((d[i + k] & 0xC0) != 0x80) return false;
+        }
+        i += need + 1;
+    }
+    return true;
+}
+
+static int syle_hex_nibble(unsigned char c) {
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a') + 10;
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A') + 10;
+    return -1;
+}
+
 static bool syle_as_bool(SyleVal v) {
     if (v.tag != SYLE_T_BOOL) syle_fail("Expected Boolean");
     return v.u.b;
@@ -1016,6 +1046,7 @@ static char *syle_display(SyleVal v) {
             return syle_strdup(cbuf);
         }
         case SYLE_T_STR: return syle_strdup(v.u.str);
+        case SYLE_T_BYTES: snprintf(buf, sizeof(buf), "<Bytes %zu>", v.u.bytes->len); return syle_strdup(buf);
         case SYLE_T_UNIT: return syle_strdup("nothing");
         case SYLE_T_LIST:
         case SYLE_T_SET: {
@@ -1269,6 +1300,7 @@ static SyleVal syle_clone(SyleVal v) {
         return out;
     }
     if (v.tag == SYLE_T_STR) return syle_str(v.u.str);
+    if (v.tag == SYLE_T_BYTES) return syle_bytes_new(v.u.bytes->data, v.u.bytes->len);
     return v;
 }
 
@@ -1625,20 +1657,10 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
     if (strcmp(name, "bytes::from_text") == 0) return syle_bytes_new((const unsigned char *)syle_as_str(args[0]), strlen(syle_as_str(args[0])));
     if (strcmp(name, "bytes::to_text") == 0) {
         SyleBytes *b = args[0].u.bytes;
-        size_t i = 0; bool ok = true;
-        while (i < b->len) {
-            unsigned char c = b->data[i]; size_t seq = 0;
-            if (c < 0x80) seq = 1;
-            else if ((c & 0xE0) == 0xC0) seq = 2;
-            else if ((c & 0xF0) == 0xE0) seq = 3;
-            else if ((c & 0xF8) == 0xF0) seq = 4;
-            else { ok = false; break; }
-            if (i + seq > b->len) { ok = false; break; }
-            for (size_t k = 1; k < seq; k++) if ((b->data[i+k] & 0xC0) != 0x80) { ok = false; break; }
-            if (!ok) break;
-            i += seq;
+        if (!syle_utf8_valid(b->data, b->len)) {
+            SyleVal e = syle_str("invalid UTF-8");
+            return syle_new_variant("Result", "Err", &e, 1);
         }
-        if (!ok) { SyleVal e = syle_str("invalid UTF-8"); return syle_new_variant("Result", "Err", &e, 1); }
         char *out = (char *)syle_xalloc(b->len + 1);
         memcpy(out, b->data, b->len); out[b->len] = 0;
         SyleVal s = syle_str(out); free(out);
@@ -1654,16 +1676,17 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
     }
     if (strcmp(name, "bytes::from_hex") == 0) {
         const char *hex = syle_as_str(args[0]);
-        size_t hlen = strlen(hex);
-        // trim not needed
+        size_t lo = 0, hi = strlen(hex);
+        while (lo < hi && (hex[lo] == ' ' || hex[lo] == '\t' || hex[lo] == '\n' || hex[lo] == '\r')) lo++;
+        while (hi > lo && (hex[hi-1] == ' ' || hex[hi-1] == '\t' || hex[hi-1] == '\n' || hex[hi-1] == '\r')) hi--;
+        size_t hlen = hi - lo;
         if (hlen % 2 != 0) { SyleVal e = syle_str("odd hex length"); return syle_new_variant("Result", "Err", &e, 1); }
         SyleVal out = syle_bytes_new(NULL, hlen / 2);
         for (size_t i = 0; i < hlen / 2; i++) {
-            char chunk[3] = { hex[i*2], hex[i*2+1], 0 };
-            char *endp;
-            long val = strtol(chunk, &endp, 16);
-            if (endp != chunk + 2) { SyleVal e = syle_str("invalid hex"); return syle_new_variant("Result", "Err", &e, 1); }
-            out.u.bytes->data[i] = (unsigned char)val;
+            int v1 = syle_hex_nibble((unsigned char)hex[lo + i*2]);
+            int v2 = syle_hex_nibble((unsigned char)hex[lo + i*2 + 1]);
+            if (v1 < 0 || v2 < 0) { SyleVal e = syle_str("invalid hex"); return syle_new_variant("Result", "Err", &e, 1); }
+            out.u.bytes->data[i] = (unsigned char)(v1 * 16 + v2);
         }
         return syle_new_variant("Result", "Ok", &out, 1);
     }
@@ -1953,7 +1976,10 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
         if (strcmp(method, "slice") == 0) {
             int64_t s = args[0].u.i, e = args[1].u.i;
             if (s < 0) s = 0; if (e < 0) e = 0;
-            if ((size_t)s > b->len || (size_t)e > b->len || s > e) syle_fail("invalid byte slice bounds");
+            if ((size_t)s > b->len || (size_t)e > b->len || s > e) {
+                SyleVal err = syle_str("invalid byte slice bounds");
+                return syle_new_variant("Result", "Err", &err, 1);
+            }
             SyleVal sl = syle_bytes_new(b->data + s, (size_t)(e - s));
             return syle_new_variant("Result", "Ok", &sl, 1);
         }
@@ -1975,20 +2001,7 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
             SyleVal v; v.tag = SYLE_T_STR; v.u.str = out; return v;
         }
         if (strcmp(method, "to_text") == 0) {
-            size_t i = 0; bool ok = true;
-            while (i < b->len) {
-                unsigned char c = b->data[i]; size_t seq = 0;
-                if (c < 0x80) seq = 1;
-                else if ((c & 0xE0) == 0xC0) seq = 2;
-                else if ((c & 0xF0) == 0xE0) seq = 3;
-                else if ((c & 0xF8) == 0xF0) seq = 4;
-                else { ok = false; break; }
-                if (i + seq > b->len) { ok = false; break; }
-                for (size_t k = 1; k < seq; k++) if ((b->data[i+k] & 0xC0) != 0x80) { ok = false; break; }
-                if (!ok) break;
-                i += seq;
-            }
-            if (!ok) {
+            if (!syle_utf8_valid(b->data, b->len)) {
                 SyleVal e = syle_str("invalid UTF-8");
                 return syle_new_variant("Result", "Err", &e, 1);
             }

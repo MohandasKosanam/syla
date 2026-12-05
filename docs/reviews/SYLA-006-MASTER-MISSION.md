@@ -1,19 +1,42 @@
 # SYLA-006 — Comprehensive compiler maturity mission
 
-**Branch:** `syle-autonomous-correction`  
-**Baseline HEAD:** `7099ef1` (SYLA-005B.1 C99 Bytes parity)  
+**Branch:** `syle-autonomous-correction`
+**Baseline HEAD:** `9b85fb0` (SYLA-006 records and C99 Bytes parity checkpoint)
 **Status:** IN PROGRESS (local checkpoints; nothing pushed)
 
-## Carried-over objectives
-- WASM Bytes representation (pending).
-- Foreign pointer-length spans (pending).
-- Opaque foreign-resource handles (pending).
-- Compiler optimization, runtime performance, architecture maturity, async, self-hosting prep (pending).
+## Acceptance policy
 
-## Completed in this mission so far
-- C99 Bytes fully implemented and parity-verified (apps 23, 24).
-- Native slice fixed to return Result for VM parity.
-- Records created.
+Mission work follows the permanent policy in `AGENTS.md`: no feature is
+`IMPLEMENTED_AND_VERIFIED` while it contains stubs, constant placeholders,
+ignored semantic inputs, missing ownership/error behaviour, or unsupported
+operations presented as supported. Reports distinguish source/check/artifact/
+validation/execution/semantic/cross-backend/regression evidence.
+
+## Completed in this mission
+
+- C99 Bytes (earlier checkpoint `7099ef1`).
+- WASM Bytes representation, builtins, methods, equality, clone and display
+  (this correction): `IMPLEMENTED_AND_VERIFIED` with executed VM/native/WASM/C99
+  conformance for app 23 and a 49-observation binary-data specification program.
+- Cross-backend defect corrections for `Bytes.slice` result semantics,
+  `bytes::from_hex` validation/trimming, C99 UTF-8 validation/display/clone.
+
+## Carried-over objectives
+
+- Foreign pointer-length spans (pointer + length into foreign memory).
+- Opaque foreign-resource handles with ownership, cleanup and capability checks.
+- Broader interoperability and live C buffer interop.
+- Reproducible performance benchmarks and compiler frontend optimization.
+- Type-system/ownership efficiency, IR verification and optimizer correctness.
+- VM performance and native backend improvements.
+- C99 and WASM maturity, architectural modularization, incremental compilation.
+- Advanced execution capabilities (async/tasks), standard library and language
+  usability improvements, practical applications and developer tooling.
+- Security qualification and self-hosting preparation.
 
 ## Overall classification
-`SYLA_COMPREHENSIVE_COMPILER_MATURITY_PARTIALLY_VERIFIED` (C99 Bytes parity achieved; WASM/FFI/handles and broader objectives pending).
+
+`SYLA_COMPREHENSIVE_COMPILER_MATURITY_PARTIALLY_VERIFIED`
+
+Binary-data conformance (VM/native/WASM/C99) is verified. The remaining
+objectives above are not yet implemented or verified.
