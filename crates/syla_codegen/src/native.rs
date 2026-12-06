@@ -46,7 +46,7 @@ pub fn emit_rust(module: &IrModule) -> String {
         .collect();
 
     for (idx, func) in module.functions.iter().enumerate() {
-        emit_function(&mut out, idx, func, &direct_calls);
+        emit_function(&mut out, idx, func, &direct_calls, &module.extern_sigs);
     }
 
     let main_rust = sanitize_fn_name(module.main_fn, &module.functions[module.main_fn].name);
@@ -264,6 +264,7 @@ fn emit_function(
     idx: usize,
     func: &IrFunction,
     direct_calls: &HashMap<String, String>,
+    extern_sigs: &[syla_ir::IrExternFn],
 ) {
     let rname = sanitize_fn_name(idx, &func.name);
     // Parameters arrive as a borrowed slice: the caller builds a temporary array
@@ -295,7 +296,7 @@ fn emit_function(
     for block in &func.blocks {
         let _ = writeln!(out, "            {} => {{", block.id);
         for instr in &block.instrs {
-            emit_instr(out, instr, direct_calls);
+            emit_instr(out, instr, direct_calls, extern_sigs);
         }
         match &block.terminator {
             Terminator::Jump(next) => {
@@ -328,7 +329,12 @@ fn emit_function(
     let _ = writeln!(out, "}}\n");
 }
 
-fn emit_instr(out: &mut String, instr: &IrInstr, direct_calls: &HashMap<String, String>) {
+fn emit_instr(
+    out: &mut String,
+    instr: &IrInstr,
+    direct_calls: &HashMap<String, String>,
+    extern_sigs: &[syla_ir::IrExternFn],
+) {
     match instr {
         IrInstr::LoadConst { dst, value } => {
             let val_code = match value {
@@ -546,7 +552,121 @@ fn emit_instr(out: &mut String, instr: &IrInstr, direct_calls: &HashMap<String, 
             let arg_list: Vec<String> = args.iter().map(|r| format!("regs[{}].clone()", r)).collect();
             match callee {
                 CallTarget::Named(name) => {
-                    match direct_calls.get(name.as_str()) {
+                    let mut_sig = extern_sigs.iter().find(|s| s.name == *name && s.mut_params.iter().any(|b| *b));
+                    if let Some(sig) = mut_sig {
+                        // Mutable caller-owned output buffer: pass a mutable
+                        // pointer plus capacity, validate the returned count,
+                        // and truncate the caller's buffer in place.
+                        let lib_expr = match &sig.library {
+                            Some(l) => format!("Some({:?})", l),
+                            None => "None".to_string(),
+                        };
+                        let _ = writeln!(out, "                let _mut_sym = syla_ffi_sym({}, {:?});", lib_expr, sig.name);
+                        // Extract capacity and mutable pointers for each mutable buffer arg.
+                        for (i, is_mut) in sig.mut_params.iter().enumerate() {
+                            if *is_mut {
+                                let arg_reg = args[i];
+                                let _ = writeln!(
+                                    out,
+                                    "                let _mut_ptr_{}: *mut u8 = match &mut regs[{}] {{ SylaVal::Bytes(v) => v.as_mut_ptr(), _ => {{ syla_fail(\"FFI mutable output buffer expects Bytes\"); std::ptr::null_mut() }} }};",
+                                    i, arg_reg
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "                let _mut_cap_{}: usize = match &regs[{}] {{ SylaVal::Bytes(v) => v.len(), _ => 0 }};",
+                                    i, arg_reg
+                                );
+                            }
+                        }
+                        // Build the call argument list, expanding mutable buffers.
+                        let mut call_args: Vec<String> = Vec::new();
+                        for (i, pt) in sig.params.iter().enumerate() {
+                            if sig.mut_params.get(i).copied().unwrap_or(false) {
+                                call_args.push(format!("_mut_ptr_{}", i));
+                                call_args.push(format!("_mut_cap_{}", i));
+                            } else {
+                                // Reuse the normal scalar extraction inline.
+                                let var = format!("_a{}", i);
+                                match pt.as_str() {
+                                    "Integer" | "Int" | "i64" => {
+                                        let _ = writeln!(out, "                let {} = as_int(&regs[{}]);", var, args[i]);
+                                    }
+                                    "Float" | "f64" => {
+                                        let _ = writeln!(out, "                let {} = as_float(&regs[{}]);", var, args[i]);
+                                    }
+                                    "Boolean" | "Bool" | "bool" => {
+                                        let _ = writeln!(out, "                let {} = regs[{}].as_bool();", var, args[i]);
+                                    }
+                                    "String" | "Text" | "str" => {
+                                        let _ = writeln!(
+                                            out,
+                                            "                let _cs{} = std::ffi::CString::new(as_str(&regs[{}])).unwrap_or_else(|_| syla_fail(\"FFI Text contains NUL byte\"));",
+                                            i, args[i]
+                                        );
+                                        let _ = writeln!(out, "                let {} = _cs{}.as_ptr();", var, i);
+                                    }
+                                    _ => {
+                                        let _ = writeln!(out, "                let {} = as_int(&regs[{}]);", var, args[i]);
+                                    }
+                                }
+                                call_args.push(var);
+                            }
+                        }
+                        // Transmute signature: mutable buffer -> *mut u8 + usize.
+                        let mut param_tys: Vec<&str> = Vec::new();
+                        for (i, pt) in sig.params.iter().enumerate() {
+                            if sig.mut_params.get(i).copied().unwrap_or(false) {
+                                param_tys.push("*mut u8");
+                                param_tys.push("usize");
+                            } else {
+                                let rt = match pt.as_str() {
+                                    "Integer" | "Int" | "i64" => "i64",
+                                    "Float" | "f64" => "f64",
+                                    "Boolean" | "Bool" | "bool" => "bool",
+                                    "String" | "Text" | "str" => "*const std::ffi::c_char",
+                                    _ => "i64",
+                                };
+                                param_tys.push(rt);
+                            }
+                        }
+                        let _ = writeln!(
+                            out,
+                            "                let _mut_func: unsafe extern \"C\" fn({}) -> i64 = unsafe {{ std::mem::transmute(_mut_sym) }};",
+                            param_tys.join(", ")
+                        );
+                        let _ = writeln!(
+                            out,
+                            "                let _mut_count: i64 = unsafe {{ _mut_func({}) }};",
+                            call_args.join(", ")
+                        );
+                        // Validate count against capacity for every mutable buffer.
+                        for (i, is_mut) in sig.mut_params.iter().enumerate() {
+                            if *is_mut {
+                                let _ = writeln!(
+                                    out,
+                                    "                if _mut_count < 0 || _mut_count as usize > _mut_cap_{} {{ syla_fail(\"FFI mutable output buffer: initialized length exceeds capacity\"); }}",
+                                    i
+                                );
+                            }
+                        }
+                        // Truncate each mutable buffer to the reported length.
+                        for (i, is_mut) in sig.mut_params.iter().enumerate() {
+                            if *is_mut {
+                                let arg_reg = args[i];
+                                let _ = writeln!(
+                                    out,
+                                    "                if let SylaVal::Bytes(v) = &mut regs[{}] {{ v.truncate(_mut_count as usize); }}",
+                                    arg_reg
+                                );
+                            }
+                        }
+                        let _ = writeln!(out, "                regs[{}] = SylaVal::Int(_mut_count);", dst);
+                        // skip normal dispatch
+                        // We need to skip the match below; use a flag by breaking out via a dummy if.
+                        // Use a closure-like guard: set a variable.
+                        let _ = ();
+                    } else {
+                        match direct_calls.get(name.as_str()) {
                         Some(rust_name) => {
                             // Borrowed-array argument: no heap allocation per call.
                             let _ = writeln!(
@@ -567,6 +687,7 @@ fn emit_instr(out: &mut String, instr: &IrInstr, direct_calls: &HashMap<String, 
                             );
                         }
                     }
+                }
                 }
                 CallTarget::Dynamic(creg) => {
                     let _ = writeln!(

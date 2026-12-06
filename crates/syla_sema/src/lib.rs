@@ -1164,7 +1164,7 @@ impl SemanticAnalyzer {
         span: Span,
     ) {
         const SUPPORTED: &str =
-            "`Integer`, `Float`, `Boolean`, `Text`/`String`, borrowed `Bytes` as a pointer-length span `(const uint8_t*, size_t)` (and `Unit` as a return type)";
+            "`Integer`, `Float`, `Boolean`, `Text`/`String`, borrowed `Bytes` as a read-only pointer-length span `(const uint8_t*, size_t)`, mutable caller-owned `Bytes` as an output buffer `(uint8_t*, size_t capacity)` (and `Unit` as a return type)";
         if !abi.eq_ignore_ascii_case("C") {
             self.error(
                 "E0413",
@@ -1209,11 +1209,14 @@ impl SemanticAnalyzer {
                 Type::Integer | Type::Float | Type::Boolean | Type::String | Type::Error
             )
         };
-        // `Bytes` is accepted as a parameter only. One logical argument expands
-        // to two physical arguments (`const unsigned char*`, `size_t`) and the
-        // buffer stays owned by SYLA for the whole call, so the foreign side
-        // receives a bounded read-only view with no ownership transfer.
+        // `Bytes` is accepted as a parameter only. A read-only borrowed
+        // parameter (`borrow x: Bytes`) expands to two physical arguments
+        // (`const unsigned char*`, `size_t`); a mutable caller-owned parameter
+        // (`mutably borrow x: Bytes`) expands to a mutable pointer plus its
+        // capacity and is updated in place, with the returned count validated
+        // against that capacity.
         let abi_param_ok = |ty: &Type| abi_ok(ty) || matches!(ty, Type::Bytes);
+        let mut mutable_buffer_count = 0usize;
         for p in params {
             let Some(ty_expr) = p.ty.as_ref() else {
                 continue;
@@ -1232,6 +1235,67 @@ impl SemanticAnalyzer {
                         "Supported foreign types are {}. Convert values explicitly before the call; ownership is never transferred implicitly.",
                         SUPPORTED
                     )),
+                );
+                continue;
+            }
+            if matches!(ty, Type::Bytes) {
+                match p.ownership {
+                    OwnershipMode::Borrow => {}
+                    OwnershipMode::BorrowMut => {
+                        mutable_buffer_count += 1;
+                        if mutable_buffer_count > 1 {
+                            self.error(
+                                "E0414",
+                                "Unsupported foreign ABI type",
+                                format!(
+                                    "Foreign function `{}` declares more than one mutable `Bytes` output buffer; only one is supported.",
+                                    name
+                                ),
+                                span,
+                                Some("Pass a single mutable `Bytes` buffer and combine outputs in the caller if needed."),
+                            );
+                        }
+                    }
+                    _ => {
+                        self.error(
+                            "E0414",
+                            "Unsupported foreign ABI type",
+                            format!(
+                                "Foreign parameter `{}` of `{}` has type `Bytes`, which must be `borrow` (read-only span) or `mutably borrow` (output buffer).",
+                                p.name, name
+                            ),
+                            span,
+                            Some("Declare it as `borrow x: Bytes` or `mutably borrow x: Bytes`."),
+                        );
+                    }
+                }
+            }
+        }
+        if mutable_buffer_count > 0 {
+            if let Some(ret_expr) = return_type {
+                let ty = self.resolve_type_expr(ret_expr, &[]);
+                if !matches!(ty, Type::Integer) {
+                    self.error(
+                        "E0414",
+                        "Unsupported foreign ABI type",
+                        format!(
+                            "Foreign function `{}` has a mutable `Bytes` output buffer but returns `{}`, which cannot report the initialized length.",
+                            name, ty
+                        ),
+                        span,
+                        Some("A mutable output buffer requires an `Integer` return reporting the number of bytes written."),
+                    );
+                }
+            } else {
+                self.error(
+                    "E0414",
+                    "Unsupported foreign ABI type",
+                    format!(
+                        "Foreign function `{}` has a mutable `Bytes` output buffer but no return type to report the initialized length.",
+                        name
+                    ),
+                    span,
+                    Some("Declare the return type as `-> Integer`."),
                 );
             }
         }

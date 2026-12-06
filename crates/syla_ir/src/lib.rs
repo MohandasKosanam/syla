@@ -117,6 +117,11 @@ pub struct IrExternFn {
     pub abi: String,
     pub library: Option<String>,
     pub params: Vec<String>,
+    /// Parallel to `params`: true when the corresponding parameter is a mutable
+    /// caller-owned `Bytes` output buffer (`mutably borrow x: Bytes`). Such a
+    /// parameter expands to a mutable pointer plus a capacity and is updated in
+    /// place by the native backend; the VM refuses the call explicitly.
+    pub mut_params: Vec<bool>,
     pub ret: String,
 }
 
@@ -327,6 +332,14 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                 abi,
                 library,
                 params: sig.params.iter().map(|(_, _, ty)| ffi_ty(ty)).collect(),
+                mut_params: sig
+                    .params
+                    .iter()
+                    .map(|(_, own, ty)| {
+                        matches!(own, syla_ast::OwnershipMode::BorrowMut)
+                            && matches!(ty, syla_types::Type::Bytes)
+                    })
+                    .collect(),
                 ret: ffi_ty(&sig.ret),
             });
         }
@@ -1173,7 +1186,36 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 dst
             }
             ExprKind::Call { callee, args } => {
-                let arg_regs: Vec<Reg> = args.iter().map(|a| self.lower_expr(a)).collect();
+                // For mutable caller-owned `Bytes` output buffers of foreign
+                // calls, lower the borrowed variable directly (instead of a
+                // `Borrow` clone) so the buffer is mutated in place and the
+                // updated length is observable by the caller.
+                let mut mut_buffer_indices: Vec<usize> = Vec::new();
+                if let ExprKind::Ident(n) = &callee.kind
+                    && self.lookup_var(n).is_none()
+                    && let Some(sig) = self.mod_builder.checked.extern_functions.get(n)
+                {
+                    for (i, (_, own, ty)) in sig.params.iter().enumerate() {
+                        if matches!(own, OwnershipMode::BorrowMut) && matches!(ty, Type::Bytes) {
+                            mut_buffer_indices.push(i);
+                        }
+                    }
+                }
+                let arg_regs: Vec<Reg> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        if mut_buffer_indices.contains(&i)
+                            && let ExprKind::Borrow {
+                                expr: inner,
+                                mutable: true,
+                            } = &a.kind
+                        {
+                            return self.lower_expr(inner);
+                        }
+                        self.lower_expr(a)
+                    })
+                    .collect();
                 match &callee.kind {
                     ExprKind::Ident(n) if self.lookup_var(n).is_none() => {
                         if n == "Some" || n == "Ok" || n == "Err" {
