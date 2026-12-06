@@ -172,3 +172,30 @@ Let txt be fs::read_file("data.txt").
 Require capability FileRead.
 Let txt be fs::read_file("data.txt").
 ```
+
+## Internal Compiler Errors (`E0900`)
+
+| Code | Title | Cause |
+| --- | --- | --- |
+| `E0900` | Internal compiler error | The Common IR produced by lowering and optimization failed structural verification. Always a compiler defect, never a program error. |
+
+Structural verification runs after every successful compilation, before any
+backend consumes the module (`crates/syla_ir/src/verify.rs`). It checks that the
+module has functions, that `main` is a valid index, that function and block ids are
+unique, that every branch and jump targets a block of the same function, that
+every register operand lies inside the declared frame, that the frame can hold the
+declared parameters and captures, and that symbolic names used by calls, records,
+variants, fields, closures and spawns are not empty.
+
+Each violation is reported with the function name and the offending block or
+register. The module is then abandoned: no backend, formatter or exported artifact
+is produced from a module that failed verification, so one backend can never
+silently accept what another would trap on.
+
+**Example (`E0900`):**
+```
+error[E0900]: Internal compiler error
+  = lowered IR is malformed: fn `main`: bb0: register r7 is outside the declared frame of 5 registers
+  = note: This is a compiler defect, not a problem with your program. Please report
+          it with the program and the compiler version (`syla --version`).
+```

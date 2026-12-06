@@ -9,6 +9,8 @@ use syla_types::{Capability, Type};
 pub type Reg = usize;
 pub type BlockId = usize;
 
+pub mod verify;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum IrConst {
     Int(i64),

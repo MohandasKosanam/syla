@@ -245,6 +245,39 @@ fn compile_with_base(
     let optimize_timer = Timer::start();
     optimize(&mut ir, opt);
     timings.optimize = optimize_timer.stop();
+
+    // Structural IR verification (SYLA-006): every backend reads this module, so a
+    // malformed one is a compiler defect rather than a program error. Verify what
+    // optimization produced, before any backend or emitter can consume it.
+    if let Err(violations) = syla_ir::verify::verify(&ir) {
+        for violation in violations {
+            bag.push(
+                Diagnostic::error(
+                    "E0900",
+                    "Internal compiler error",
+                    format!("lowered IR is malformed: {}", violation),
+                    syla_diagnostics::Span {
+                        file_id: fid,
+                        start: 0,
+                        end: 0,
+                    },
+                )
+                .with_note(
+                    "This is a compiler defect, not a problem with your program. Please report it with the program and the compiler version (`syla --version`).",
+                ),
+            );
+        }
+        timings.total = total_timer.stop();
+        return CompilationUnit {
+            source_map: sm,
+            tokens: toks,
+            program,
+            ir: None,
+            diagnostics: bag,
+            timings,
+        };
+    }
+
     timings.total = total_timer.stop();
 
     CompilationUnit {

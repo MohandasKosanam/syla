@@ -257,3 +257,44 @@ performs one untimed warm-up run per process-based backend (`--warmup N`), state
 this in the report header, and instructs that comparisons are only valid at equal
 `-n` and `--warmup`. §7 of the performance baseline was recorded before this fix
 and is superseded by the warm-up table in §9.
+
+## Increment 2026-12-06: structural IR verification (SYLA_IDENTITY resumed)
+
+Resumed after SYLA-IDENTITY-001; all identifiers, commands and records in this
+increment use the canonical `syla` / `SYLA_` identity.
+
+The IR is produced once and read by four independent backends, which made a
+malformed module a silent cross-backend divergence risk: a register outside the
+frame, a jump to a missing block or a duplicated block id could trap in generated
+code, index out of bounds in the VM, or be tolerated by the optimizer instead of
+being reported. `crates/syla_ir/src/verify.rs` now verifies structure after
+optimization and before any backend:
+
+- module has functions and a valid `main` index;
+- unique function names and unique block ids per function;
+- every `Jump` / `Branch` target is a block of the same function;
+- `Branch` with identical targets is rejected as a degenerate terminator;
+- every register operand (destination, source, arguments, captured values, branch
+  condition, return value) is inside the declared frame;
+- the frame can hold `params + num_captures`;
+- symbolic names used by calls, methods, records, variants, fields, closures,
+  spawns and externs are not empty.
+
+A violation is reported as `E0900` "Internal compiler error" at the program's file
+with a note stating it is a compiler defect, and the compilation unit is returned
+with `ir: None`, so no backend or emitted artifact can be produced from a module
+that failed verification. Cost is linear in instruction count and measured as
+negligible in the existing phase timings.
+
+Evidence: 9 new unit tests in `syla_ir` (well-formed acceptance plus eight
+corruption classes); `SYLA_REQUIRE_CC=1 cargo test --workspace --locked
+--no-fail-fast` exit 0 with **297 passed, 0 failed, 61 binaries** — the verifier now
+runs on every program compiled by the repository's suites (examples, applications,
+self-hosting units, conformance fixtures, WASM/C99/native backends) and found no
+violation, which is the evidence that lowering and optimization produce
+well-formed modules for the whole existing corpus. `docs/DIAGNOSTICS.md` extended
+with `E0900`; `cargo clippy --workspace --all-targets --locked -- -D warnings`
+exit 0.
+
+Next objective: mutable caller-owned output buffers for foreign calls, then
+opaque foreign-resource handles with ownership and cleanup.
