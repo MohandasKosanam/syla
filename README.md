@@ -1,4 +1,4 @@
-# SYLE (`.syla`) — v1.0.0 (Edition 2026)
+# SYLA (`.syla`) — v1.0.0 (Edition 2026)
 
 **Human expression. Computational precision.**
 
