@@ -6,17 +6,22 @@ Require capability FileRead, FileWrite.
 
 Let data be bytes::from_list([0, 1, 2, 127, 128, 255, 0, 42]).unwrap().
 
-fs::write_bytes("/tmp/syla_bin_roundtrip.bin", data).
+// A relative path keeps the program portable: `/tmp` does not exist on every
+// host, and the language has no directory-creation primitive.
+let path = "syla_out.roundtrip.bin".
 
-Let read be fs::read_bytes("/tmp/syla_bin_roundtrip.bin").unwrap().
+fs::write_bytes(path, data).
+
+Let read be fs::read_bytes(path).unwrap().
 
 Yield read.len().
 Yield read.hex().
 Yield read == data.
 
 // Verify empty file round-trips too.
-fs::write_bytes("/tmp/syla_bin_empty.bin", bytes::from_text("")).
-Let empty be fs::read_bytes("/tmp/syla_bin_empty.bin").unwrap().
+let empty_path = "syla_out.empty.bin".
+fs::write_bytes(empty_path, bytes::from_text("")).
+Let empty be fs::read_bytes(empty_path).unwrap().
 Yield empty.len().
 Yield empty.is_empty().
 
