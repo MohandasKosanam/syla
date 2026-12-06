@@ -1,27 +1,27 @@
-   Compiling syla_stdlib v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_stdlib)
-   Compiling syla_ir v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_ir)
-   Compiling syla_safety v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_safety)
-   Compiling syla_sema v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_sema)
-   Compiling syla_codegen v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_codegen)
-   Compiling syla_vm v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_vm)
-   Compiling syla_ai_bridge v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_ai_bridge)
-   Compiling syla_opt v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_opt)
-   Compiling syla_lsp v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_lsp)
-   Compiling syla_cli v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_cli)
+   Compiling syle_stdlib v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_stdlib)
+   Compiling syle_ir v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_ir)
+   Compiling syle_safety v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_safety)
+   Compiling syle_sema v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_sema)
+   Compiling syle_codegen v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_codegen)
+   Compiling syle_vm v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_vm)
+   Compiling syle_ai_bridge v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_ai_bridge)
+   Compiling syle_opt v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_opt)
+   Compiling syle_lsp v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_lsp)
+   Compiling syle_cli v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_cli)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 5.01s
-     Running unittests src\lib.rs (target\debug\build\syla_ai_bridge/b008d09a5cbdf352\out\syla_ai_bridge-b008d09a5cbdf352.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_ai_bridge/b008d09a5cbdf352\out\syle_ai_bridge-b008d09a5cbdf352.exe)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_ast/dc34a49aee7e1b2f\out\syla_ast-dc34a49aee7e1b2f.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_ast/dc34a49aee7e1b2f\out\syle_ast-dc34a49aee7e1b2f.exe)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\main.rs (target\debug\build\syla_cli/b1c1cde561af435c\out\syla-b1c1cde561af435c.exe)
+     Running unittests src\main.rs (target\debug\build\syle_cli/b1c1cde561af435c\out\syle-b1c1cde561af435c.exe)
 
 running 10 tests
 test playground::tests::base64_matches_rfc4648_vectors ... ok
@@ -37,7 +37,7 @@ test pipeline::tests::manifest_enforces_edition_capabilities_and_module_paths ..
 
 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
 
-     Running tests\adversarial_compiler.rs (target\debug\build\syla_cli/2b5d7b1419d7df15\out\adversarial_compiler-2b5d7b1419d7df15.exe)
+     Running tests\adversarial_compiler.rs (target\debug\build\syle_cli/2b5d7b1419d7df15\out\adversarial_compiler-2b5d7b1419d7df15.exe)
 
 running 37 tests
 test adv_15_fail_chained_range_expression_e0107 ... ok
@@ -80,7 +80,7 @@ test adv_37_fail_ambiguity_corpus_and_deferred_ask ... ok
 
 test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 
-     Running tests\applications.rs (target\debug\build\syla_cli/7fd9548a443504ec\out\applications-7fd9548a443504ec.exe)
+     Running tests\applications.rs (target\debug\build\syle_cli/7fd9548a443504ec\out\applications-7fd9548a443504ec.exe)
 
 running 10 tests
 test filesystem_automation_application_qualifies ... ok
@@ -96,7 +96,7 @@ test dual_form_pairs_are_ir_and_output_equivalent ... ok
 
 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.53s
 
-     Running tests\backend_parity.rs (target\debug\build\syla_cli/9d8f283331a0a4e7\out\backend_parity-9d8f283331a0a4e7.exe)
+     Running tests\backend_parity.rs (target\debug\build\syle_cli/9d8f283331a0a4e7\out\backend_parity-9d8f283331a0a4e7.exe)
 
 running 5 tests
 test differential_parity_runtime_trap_fails_across_all_backends ... ok
@@ -107,7 +107,7 @@ test differential_parity_closures_choices_try_sets_maps_and_combinators ... ok
 
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.61s
 
-     Running tests\c99_backend.rs (target\debug\build\syla_cli/06b9b44cd20d6ab6\out\c99_backend-06b9b44cd20d6ab6.exe)
+     Running tests\c99_backend.rs (target\debug\build\syle_cli/06b9b44cd20d6ab6\out\c99_backend-06b9b44cd20d6ab6.exe)
 
 running 2 tests
 test c99_backend_emits_valid_c99_for_core_features_and_matches_vm_when_cc_present ... ok
@@ -115,7 +115,7 @@ test c99_backend_executes_traits_combinators_tuples_and_paths_matching_vm ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.74s
 
-     Running tests\conformance.rs (target\debug\build\syla_cli/7815f96be86daa3d\out\conformance-7815f96be86daa3d.exe)
+     Running tests\conformance.rs (target\debug\build\syle_cli/7815f96be86daa3d\out\conformance-7815f96be86daa3d.exe)
 
 running 10 tests
 test rejects_ambiguous_english_and_static_errors ... ok
@@ -133,7 +133,7 @@ failures:
 
 ---- cli_end_to_end_and_native_self_hosting_eval stdout ----
 
-thread 'cli_end_to_end_and_native_self_hosting_eval' (19264) panicked at crates\syla_cli\tests\conformance.rs:346:5:
+thread 'cli_end_to_end_and_native_self_hosting_eval' (19264) panicked at crates\syle_cli\tests\conformance.rs:346:5:
 assertion failed: fmt_out.status.success()
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
@@ -143,8 +143,8 @@ failures:
 
 test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.40s
 
-error: test failed, to rerun pass `-p syla_cli --test conformance`
-     Running tests\console_io.rs (target\debug\build\syla_cli/ec60ec625335c45d\out\console_io-ec60ec625335c45d.exe)
+error: test failed, to rerun pass `-p syle_cli --test conformance`
+     Running tests\console_io.rs (target\debug\build\syle_cli/ec60ec625335c45d\out\console_io-ec60ec625335c45d.exe)
 
 running 4 tests
 test denied_console_capability_fails_explicitly ... ok
@@ -154,7 +154,7 @@ test eof_loop_parity_across_backends ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.25s
 
-     Running tests\ffi_and_packages.rs (target\debug\build\syla_cli/991afaaa3771a171\out\ffi_and_packages-991afaaa3771a171.exe)
+     Running tests\ffi_and_packages.rs (target\debug\build\syle_cli/991afaaa3771a171\out\ffi_and_packages-991afaaa3771a171.exe)
 
 running 3 tests
 test local_dependencies_lockfile_and_transitive_capability_audit ... ok
@@ -163,7 +163,7 @@ test python_bridge_enforces_python_host_capability_and_executes_when_available .
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.98s
 
-     Running tests\formatter_roundtrip.rs (target\debug\build\syla_cli/0c230223e98cc876\out\formatter_roundtrip-0c230223e98cc876.exe)
+     Running tests\formatter_roundtrip.rs (target\debug\build\syle_cli/0c230223e98cc876\out\formatter_roundtrip-0c230223e98cc876.exe)
 
 running 2 tests
 test formatter_refuses_to_silently_drop_comments ... ok
@@ -171,27 +171,27 @@ test formatter_is_idempotent_and_preserves_semantics ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.64s
 
-     Running tests\fuzz_robustness.rs (target\debug\build\syla_cli/7f9bfd94929755ba\out\fuzz_robustness-7f9bfd94929755ba.exe)
+     Running tests\fuzz_robustness.rs (target\debug\build\syle_cli/7f9bfd94929755ba\out\fuzz_robustness-7f9bfd94929755ba.exe)
 
 running 1 test
 test deterministic_zero_panic_compiler_and_lsp_fuzz_suite ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
 
-     Running tests\manifest_and_lsp.rs (target\debug\build\syla_cli/ffaff5bb79336979\out\manifest_and_lsp-ffaff5bb79336979.exe)
+     Running tests\manifest_and_lsp.rs (target\debug\build\syle_cli/ffaff5bb79336979\out\manifest_and_lsp-ffaff5bb79336979.exe)
 
 running 7 tests
-test real_syla_lsp_exit_without_shutdown_returns_nonzero ... ok
-test real_syla_lsp_stdio_completion_code_action_and_rename ... ok
+test real_syle_lsp_exit_without_shutdown_returns_nonzero ... ok
+test real_syle_lsp_stdio_completion_code_action_and_rename ... ok
 test manifest_edition_mismatch_reports_e0160 ... ok
-test real_syla_lsp_stdio_full_json_rpc_transcript ... ok
+test real_syle_lsp_stdio_full_json_rpc_transcript ... ok
 test manifest_upward_discovery_custom_module_paths_and_standalone_compat ... ok
-test cli_syla_init_scaffolds_project_and_runs_check_run_test ... ok
+test cli_syle_init_scaffolds_project_and_runs_check_run_test ... ok
 test manifest_capability_allow_and_deny_and_cli_runtime_deny_enforcement ... ok
 
 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
 
-     Running tests\module_system.rs (target\debug\build\syla_cli/410bfd44654d8aca\out\module_system-410bfd44654d8aca.exe)
+     Running tests\module_system.rs (target\debug\build\syle_cli/410bfd44654d8aca\out\module_system-410bfd44654d8aca.exe)
 
 running 3 tests
 test shared_diagnostics_confinement_helpers_enforce_root_boundaries ... ok
@@ -200,7 +200,7 @@ test module_aliases_visibility_and_colliding_names_parity ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.25s
 
-     Running tests\playground_and_bench.rs (target\debug\build\syla_cli/9759abc1c61723cd\out\playground_and_bench-9759abc1c61723cd.exe)
+     Running tests\playground_and_bench.rs (target\debug\build\syle_cli/9759abc1c61723cd\out\playground_and_bench-9759abc1c61723cd.exe)
 
 running 2 tests
 test playground_server_compiles_and_executes_returned_wasm ... ok
@@ -208,14 +208,14 @@ test playground_export_static_and_benchmark_smoke ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.16s
 
-     Running tests\release_v1.rs (target\debug\build\syla_cli/aa75446794ae4076\out\release_v1-aa75446794ae4076.exe)
+     Running tests\release_v1.rs (target\debug\build\syle_cli/aa75446794ae4076\out\release_v1-aa75446794ae4076.exe)
 
 running 1 test
 test version_frozen_to_v1_and_docs_workflows_installers_complete ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
 
-     Running tests\security_hardening.rs (target\debug\build\syla_cli/b46c7cf1794a71b6\out\security_hardening-b46c7cf1794a71b6.exe)
+     Running tests\security_hardening.rs (target\debug\build\syle_cli/b46c7cf1794a71b6\out\security_hardening-b46c7cf1794a71b6.exe)
 
 running 3 tests
 test cli_and_lsp_reject_module_path_traversal_with_e0122 ... ok
@@ -224,7 +224,7 @@ test runtime_capability_denials_halt_operations_before_side_effects ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
 
-     Running tests\selfhost_bootstrap.rs (target\debug\build\syla_cli/4c2fa25935c90b24\out\selfhost_bootstrap-4c2fa25935c90b24.exe)
+     Running tests\selfhost_bootstrap.rs (target\debug\build\syle_cli/4c2fa25935c90b24\out\selfhost_bootstrap-4c2fa25935c90b24.exe)
 
 running 2 tests
 test selfhost_bootstrap_parity_across_vm_native_and_rust_compiler ... ok
@@ -232,7 +232,7 @@ test selfhost_stage2_fixpoint_parity ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 45.38s
 
-     Running tests\semantic_edge_cases.rs (target\debug\build\syla_cli/202c7cd779f0bb12\out\semantic_edge_cases-202c7cd779f0bb12.exe)
+     Running tests\semantic_edge_cases.rs (target\debug\build\syle_cli/202c7cd779f0bb12\out\semantic_edge_cases-202c7cd779f0bb12.exe)
 
 running 6 tests
 test duplicate_method_implementation_is_rejected ... ok
@@ -244,7 +244,7 @@ test numeric_traps_fail_across_all_backends ... ok
 
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.92s
 
-     Running unittests src\lib.rs (target\debug\build\syla_codegen/707592b5d1bc7f50\out\syla_codegen-707592b5d1bc7f50.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_codegen/707592b5d1bc7f50\out\syle_codegen-707592b5d1bc7f50.exe)
 
 running 2 tests
 test wasm::tests::wasm_magic_and_wat_exports ... ok
@@ -252,14 +252,14 @@ test wasm::tests::wasm_lowers_closures_variants_and_collections ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_diagnostics/250606a385a963d3\out\syla_diagnostics-250606a385a963d3.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_diagnostics/250606a385a963d3\out\syle_diagnostics-250606a385a963d3.exe)
 
 running 1 test
 test tests::renders_undefined_variable_diagnostic ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_ir/564d1decba25f54d\out\syla_ir-564d1decba25f54d.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_ir/564d1decba25f54d\out\syle_ir-564d1decba25f54d.exe)
 
 running 2 tests
 test tests::lowers_set_iteration_and_nested_combinator_captures ... ok
@@ -267,7 +267,7 @@ test tests::normalizes_english_conventional_hybrid_to_identical_ir ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_lexer/2b87dfc0b53afc21\out\syla_lexer-2b87dfc0b53afc21.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_lexer/2b87dfc0b53afc21\out\syle_lexer-2b87dfc0b53afc21.exe)
 
 running 4 tests
 test tests::keeps_a_and_result_as_identifiers ... ok
@@ -277,7 +277,7 @@ test tests::rejects_malformed_multi_dot_float ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_lsp/68c956abef25961c\out\syla_lsp-68c956abef25961c.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_lsp/68c956abef25961c\out\syle_lsp-68c956abef25961c.exe)
 
 running 9 tests
 test tests::framing_round_trip ... ok
@@ -292,13 +292,13 @@ test tests::cross_file_definition_and_formatter_round_trip_examples ... ok
 
 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 
-     Running unittests src\lib.rs (target\debug\build\syla_opt/62e6f3aa3f31340d\out\syla_opt-62e6f3aa3f31340d.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_opt/62e6f3aa3f31340d\out\syle_opt-62e6f3aa3f31340d.exe)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_parser/45f908b00df45aa3\out\syla_parser-45f908b00df45aa3.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_parser/45f908b00df45aa3\out\syle_parser-45f908b00df45aa3.exe)
 
 running 4 tests
 test tests::rejects_ambiguous_english_sentence ... ok
@@ -308,7 +308,7 @@ test tests::rejects_ambiguous_expressions_and_english_phrases_deterministically 
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_safety/0438a08aefaaa5c1\out\syla_safety-0438a08aefaaa5c1.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_safety/0438a08aefaaa5c1\out\syle_safety-0438a08aefaaa5c1.exe)
 
 running 7 tests
 test tests::allows_borrow_reuse_and_yield ... ok
@@ -321,7 +321,7 @@ test tests::catches_indirect_reference_escape_and_alias_borrows ... ok
 
 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_sema/49e174e45487becf\out\syla_sema-49e174e45487becf.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_sema/49e174e45487becf\out\syle_sema-49e174e45487becf.exe)
 
 running 6 tests
 test tests::infers_types_for_spec_examples ... ok
@@ -333,7 +333,7 @@ test tests::enforces_cast_validity_match_exhaustiveness_and_generic_impl ... ok
 
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_stdlib/e654358d84a15b87\out\syla_stdlib-e654358d84a15b87.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_stdlib/e654358d84a15b87\out\syle_stdlib-e654358d84a15b87.exe)
 
 running 2 tests
 test tests::deterministic_set_operations ... ok
@@ -341,13 +341,13 @@ test tests::text_utilities_behave_deterministically ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_types/ab50f25ffbf15f39\out\syla_types-ab50f25ffbf15f39.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_types/ab50f25ffbf15f39\out\syle_types-ab50f25ffbf15f39.exe)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\lib.rs (target\debug\build\syla_vm/0b841975c23027f8\out\syla_vm-0b841975c23027f8.exe)
+     Running unittests src\lib.rs (target\debug\build\syle_vm/0b841975c23027f8\out\syle_vm-0b841975c23027f8.exe)
 
 running 2 tests
 test tests::vm_result_combinators_and_unwrap_errors ... ok
@@ -355,89 +355,89 @@ test tests::vm_dispatches_set_map_text_and_combinators ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_ai_bridge
+   Doc-tests syle_ai_bridge
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_ast
+   Doc-tests syle_ast
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_codegen
+   Doc-tests syle_codegen
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_diagnostics
+   Doc-tests syle_diagnostics
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_ir
+   Doc-tests syle_ir
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_lexer
+   Doc-tests syle_lexer
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_lsp
+   Doc-tests syle_lsp
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_opt
+   Doc-tests syle_opt
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_parser
+   Doc-tests syle_parser
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_safety
+   Doc-tests syle_safety
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_sema
+   Doc-tests syle_sema
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_stdlib
+   Doc-tests syle_stdlib
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_types
+   Doc-tests syle_types
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-   Doc-tests syla_vm
+   Doc-tests syle_vm
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
 error: 1 target failed:
-    `-p syla_cli --test conformance`
+    `-p syle_cli --test conformance`
