@@ -141,6 +141,8 @@ releases, or merging into `main` were **not** performed and are not authorized.
 
 **Local migration status:** `SYLA_IDENTITY_MIGRATION_VERIFIED`.
 **Remote rename status:** `SYLA_GITHUB_IDENTITY_MIGRATION_VERIFIED`.
-**Push status:** `PENDING` (development branch only; `main` untouched).
-**Remote CI status:** recorded in
-`docs/reviews/SYLA-IDENTITY-002-ENGINEERING-REPORT.md`.
+**Push status:** `SYLA_GITHUB_PUSH_VERIFIED` (development branch only; `main`
+untouched; tip `ce630221c2b2107ae394ee62ad0396d86b93939f`).
+**Remote CI status:** `SYLA_REMOTE_CI_VERIFIED` — run `47600232157` green on
+ubuntu-latest, macos-latest and windows-latest (see
+`docs/reviews/SYLA-IDENTITY-002-ENGINEERING-REPORT.md`).

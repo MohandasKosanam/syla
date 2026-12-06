@@ -311,5 +311,8 @@ written under.
 
 This changes where the code lives, not what it does: the gates for this checkpoint
 were re-run with the canonical `syla` compiler and `SYLA_REQUIRE_CC=1`, and the
-SYLA-006 objective queue is unchanged. Next objective remains mutable caller-owned
-output buffers for foreign calls, then opaque foreign-resource handles.
+SYLA-006 objective queue is unchanged. The development branch is now published
+without force (tip `ce630221c2b2107ae394ee62ad0396d86b93939f`) and remote CI
+is green on ubuntu, macos and windows (run `47600232157`). Next objective remains
+mutable caller-owned output buffers for foreign calls, then opaque
+foreign-resource handles.
