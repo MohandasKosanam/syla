@@ -1,6 +1,6 @@
 Edition 2026.
 
-// Self-hosting Syle compiler: Token definitions and lexical helpers.
+// Self-hosting SYLA compiler: Token definitions and lexical helpers.
 
 Define record Tok with
     kind: String,

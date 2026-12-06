@@ -1,5 +1,7 @@
 # SYLA-006 — Decisions
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 1. C99 Bytes implemented as length-aware buffer, not null-terminated strings.
 2. Native slice corrected to return Result<Bytes,String> to match VM.
 3. ~~WASM Bytes deferred: requires TAG_BYTES + runtime allocators + host
@@ -12,7 +14,7 @@
    spans are implemented on the native target (pointer + explicit length, SYLA
    keeps ownership, `Bytes` returns rejected). The VM refuses them explicitly.
    Opaque handles with release semantics remain open.
-5. `Bytes` tag is 18, matching `syle_stdlib::Value::Bytes`; layout is length @4,
+5. `Bytes` tag is 18, matching `syla_stdlib::Value::Bytes`; layout is length @4,
    data pointer @8, capacity @16.
 6. Invalid `Bytes` slice bounds are a recoverable `Err` on every backend because
    the method's declared type is `Result<Bytes, String>`; process aborts were
@@ -25,7 +27,7 @@
    must not.
 10. ~~C99 `Text` remains NUL-terminated; `bytes::to_text` of data containing
     U+0000 is a documented C99 representation limitation.~~ **Superseded
-    2026-12-05:** C99 `Text` is a length-aware `SyleText { size_t len; char
+    2026-12-05:** C99 `Text` is a length-aware `SylaText { size_t len; char
     *data; }` with authoritative `len` and NUL-terminated storage, so embedded
     U+0000 is preserved by construction, comparison, concatenation, encoding
     and `Yield`. The C ABI still sees `data` as `const char*`; a `Text`

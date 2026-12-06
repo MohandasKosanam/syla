@@ -1,5 +1,5 @@
-(* Formal Grammar of the Syle Programming Language — Edition 2026 (v1.0.0) *)
-(* Matches crates/syle_lexer and crates/syle_parser deterministically.     *)
+(* Formal Grammar of the SYLA Programming Language — Edition 2026 (v1.0.0) *)
+(* Matches crates/syla_lexer and crates/syla_parser deterministically.     *)
 
 program         = { statement } ;
 

@@ -1,10 +1,10 @@
-# Syle Language Semantics Reference
+# SYLA Language Semantics Reference
 
-This document summarizes the static type rules, evaluation semantics, ownership checks, and known cross-backend edge cases enforced by the Syle compiler (`crates/syle_sema`, `crates/syle_safety`, `crates/syle_ir`).
+This document summarizes the static type rules, evaluation semantics, ownership checks, and known cross-backend edge cases enforced by the SYLA compiler (`crates/syla_sema`, `crates/syla_safety`, `crates/syla_ir`).
 
 ---
 
-## 1. Static Type System (`syle_types`)
+## 1. Static Type System (`syla_types`)
 
 - **Primitives**: `Integer` (`i64`), `Float` (`f64`), `Boolean`, `Character` (Unicode scalar), `String`, `Unit`.
 - **First-class Built-in Composites**: `List<T>`, `Map<K, V>`, `Set<T>` (`Type::Set`), `Tuple`, `Option<T>`, `Result<T, E>`, `Task<T>`, `Channel<T>`.
@@ -17,13 +17,13 @@ This document summarizes the static type rules, evaluation semantics, ownership 
 
 ## 2. Syntax Equivalence & Lowering Invariant
 
-`syle_ast::SyntaxStyle` models three lexical/syntactic surface forms (`English`, `Conventional`, `Mathematical`) that programmers can mix statement-by-statement ("hybrid") inside one program:
-- All forms lower into identical AST constructs and identical normalized Register/CFG IR (`syle_ir`).
+`syla_ast::SyntaxStyle` models three lexical/syntactic surface forms (`English`, `Conventional`, `Mathematical`) that programmers can mix statement-by-statement ("hybrid") inside one program:
+- All forms lower into identical AST constructs and identical normalized Register/CFG IR (`syla_ir`).
 - Ungrammatical English (`E0105`), chained relational comparisons (`1 < x < 10`, `E0107`), chained ranges (`1..5..10`, `E0107`), and parser nesting depth > 64 (`E0107`) are deterministically rejected rather than guessed.
 
 ---
 
-## 3. Ownership, Moves & NLL Borrow Semantics (`syle_safety`)
+## 3. Ownership, Moves & NLL Borrow Semantics (`syla_safety`)
 
 - **Copy vs Move**: Primitives, shared references (`&T`), function values, and tuples/`Option`/`Result` composed solely of Copy types implement bitwise copy semantics. `String`, `List`, `Map`, `Set`, `Record`, `Choice`, `Task`, `Channel`, and `&mut T` use move ownership semantics.
 - **Enforced Checks (`E0301`–`E0306`)**:
@@ -61,8 +61,8 @@ This document summarizes the static type rules, evaluation semantics, ownership 
 
 - `sys::read_line(prompt) -> String` reads one line, strips the trailing CR/LF, and returns `""` at end of input (compatibility behavior).
 - `sys::read_line_opt(prompt) -> Option<String>` distinguishes end of input from an empty line: `None` at EOF, `Some(line)` otherwise, including a final line without a trailing newline.
-- Both require the `Console` capability, which is allowed by default and may be denied (`--deny-capability Console`, `syle.toml`), producing `E0403`. No declaration or expression reads input implicitly.
-- On WebAssembly the host import `env.syle_read_line(prompt_ptr, prompt_len, out_ptr, out_cap)` returns the byte count or a negative value at EOF; a program that never calls an input builtin does not import it.
+- Both require the `Console` capability, which is allowed by default and may be denied (`--deny-capability Console`, `syla.toml`), producing `E0403`. No declaration or expression reads input implicitly.
+- On WebAssembly the host import `env.syla_read_line(prompt_ptr, prompt_len, out_ptr, out_cap)` returns the byte count or a negative value at EOF; a program that never calls an input builtin does not import it.
 
 ## 7. Reference Reads, Map Keys & Formatting Invariants
 

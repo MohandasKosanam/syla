@@ -1,6 +1,6 @@
-# Syle Multi-Backend Benchmark Suite
+# SYLA Multi-Backend Benchmark Suite
 
-Iterations per backend: `5` | Targets: `syle_vm`, Native (`-O0`), Native (`-O2`), WebAssembly (`node`)
+Iterations per backend: `5` | Targets: `syla_vm`, Native (`-O0`), Native (`-O2`), WebAssembly (`node`)
 
 | Benchmark | VM (ms) | Native -O0 (ms) | Native -O2 (ms) | WASM Node (ms) | Output Parity |
 | --- | ---: | ---: | ---: | ---: | --- |

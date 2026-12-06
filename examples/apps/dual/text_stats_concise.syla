@@ -6,12 +6,12 @@ Edition 2026.
 // Independent expectations for the sample paragraph:
 //   words   8
 //   longest "deterministic"
-//   vowels  19
+//   vowels  18  (0+1+1+5+4+1+3+3; SYLA contributes none)
 //   lines   2
 
 Use module std::text.
 
-let paragraph = "Syle is a deterministic language
+let paragraph = "SYLA is a deterministic language
 with precise semantics".
 let lines = text::lines(paragraph).
 let mutable words = 0.

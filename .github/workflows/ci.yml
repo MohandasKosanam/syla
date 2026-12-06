@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    # `syle-autonomous-correction` is the SYLA development branch. It is listed
+    # `syle-autonomous-correction` is the SYLA development branch. Its name is
+    # pre-migration and is kept because the remote branch carries it (renaming it
+    # locally would desynchronize CI); see docs/IDENTITY_MIGRATION.md. It is listed
     # so a future authorized push is verified by CI instead of relying on local
     # evidence; adding it here does not push or publish anything.
     branches: [ main, syle-autonomous-correction ]
@@ -47,19 +49,19 @@ jobs:
         run: |
           if [ "${{ runner.os }}" = "Linux" ] || [ "${{ runner.os }}" = "macOS" ]; then
             cc --version
-            SYLE_REQUIRE_CC=1 cargo test -p syle_cli --test c99_backend -- --nocapture
+            SYLA_REQUIRE_CC=1 cargo test -p syla_cli --test c99_backend -- --nocapture
           fi
 
       - name: Build release CLI binary
-        run: cargo build --release --bin syle
+        run: cargo build --release --bin syla
 
       - name: Run SYLA conformance test suite
         shell: bash
-        run: ./target/release/syle test conformance/spec_suite.syla
+        run: ./target/release/syla test conformance/spec_suite.syla
 
       - name: Verify playground JS syntax & static bundle export
         shell: bash
         run: |
           node --check playground/app.js
           node --check scripts/package-vscode.js
-          ./target/release/syle playground --export-static dist/playground
+          ./target/release/syla playground --export-static dist/playground

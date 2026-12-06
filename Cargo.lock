@@ -3,145 +3,146 @@
 version = 4
 
 [[package]]
-name = "syle_ai_bridge"
+name = "syla_ai_bridge"
 version = "1.0.0"
 dependencies = [
- "syle_diagnostics",
- "syle_lexer",
- "syle_parser",
- "syle_safety",
- "syle_sema",
+ "syla_diagnostics",
+ "syla_lexer",
+ "syla_parser",
+ "syla_safety",
+ "syla_sema",
 ]
 
 [[package]]
-name = "syle_ast"
+name = "syla_ast"
 version = "1.0.0"
 dependencies = [
- "syle_diagnostics",
+ "syla_diagnostics",
 ]
 
 [[package]]
-name = "syle_cli"
+name = "syla_cli"
 version = "1.0.0"
 dependencies = [
- "syle_ai_bridge",
- "syle_ast",
- "syle_codegen",
- "syle_diagnostics",
- "syle_ir",
- "syle_lexer",
- "syle_lsp",
- "syle_opt",
- "syle_parser",
- "syle_safety",
- "syle_sema",
- "syle_stdlib",
- "syle_types",
- "syle_vm",
+ "syla_ai_bridge",
+ "syla_ast",
+ "syla_codegen",
+ "syla_diagnostics",
+ "syla_ir",
+ "syla_lexer",
+ "syla_lsp",
+ "syla_opt",
+ "syla_parser",
+ "syla_safety",
+ "syla_sema",
+ "syla_stdlib",
+ "syla_types",
+ "syla_vm",
 ]
 
 [[package]]
-name = "syle_codegen"
+name = "syla_codegen"
 version = "1.0.0"
 dependencies = [
- "syle_ast",
- "syle_ir",
- "syle_types",
+ "syla_ast",
+ "syla_diagnostics",
+ "syla_ir",
+ "syla_types",
 ]
 
 [[package]]
-name = "syle_diagnostics"
+name = "syla_diagnostics"
 version = "1.0.0"
 
 [[package]]
-name = "syle_ir"
+name = "syla_ir"
 version = "1.0.0"
 dependencies = [
- "syle_ast",
- "syle_diagnostics",
- "syle_lexer",
- "syle_parser",
- "syle_sema",
- "syle_types",
+ "syla_ast",
+ "syla_diagnostics",
+ "syla_lexer",
+ "syla_parser",
+ "syla_sema",
+ "syla_types",
 ]
 
 [[package]]
-name = "syle_lexer"
+name = "syla_lexer"
 version = "1.0.0"
 dependencies = [
- "syle_diagnostics",
+ "syla_diagnostics",
 ]
 
 [[package]]
-name = "syle_lsp"
+name = "syla_lsp"
 version = "1.0.0"
 dependencies = [
- "syle_ast",
- "syle_diagnostics",
- "syle_lexer",
- "syle_parser",
- "syle_safety",
- "syle_sema",
- "syle_types",
+ "syla_ast",
+ "syla_diagnostics",
+ "syla_lexer",
+ "syla_parser",
+ "syla_safety",
+ "syla_sema",
+ "syla_types",
 ]
 
 [[package]]
-name = "syle_opt"
+name = "syla_opt"
 version = "1.0.0"
 dependencies = [
- "syle_ast",
- "syle_ir",
+ "syla_ast",
+ "syla_ir",
 ]
 
 [[package]]
-name = "syle_parser"
+name = "syla_parser"
 version = "1.0.0"
 dependencies = [
- "syle_ast",
- "syle_diagnostics",
- "syle_lexer",
+ "syla_ast",
+ "syla_diagnostics",
+ "syla_lexer",
 ]
 
 [[package]]
-name = "syle_safety"
+name = "syla_safety"
 version = "1.0.0"
 dependencies = [
- "syle_ast",
- "syle_diagnostics",
- "syle_lexer",
- "syle_parser",
- "syle_sema",
- "syle_types",
+ "syla_ast",
+ "syla_diagnostics",
+ "syla_lexer",
+ "syla_parser",
+ "syla_sema",
+ "syla_types",
 ]
 
 [[package]]
-name = "syle_sema"
+name = "syla_sema"
 version = "1.0.0"
 dependencies = [
- "syle_ast",
- "syle_diagnostics",
- "syle_lexer",
- "syle_parser",
- "syle_types",
+ "syla_ast",
+ "syla_diagnostics",
+ "syla_lexer",
+ "syla_parser",
+ "syla_types",
 ]
 
 [[package]]
-name = "syle_stdlib"
+name = "syla_stdlib"
 version = "1.0.0"
 dependencies = [
- "syle_types",
+ "syla_types",
 ]
 
 [[package]]
-name = "syle_types"
+name = "syla_types"
 version = "1.0.0"
 
 [[package]]
-name = "syle_vm"
+name = "syla_vm"
 version = "1.0.0"
 dependencies = [
- "syle_ast",
- "syle_ir",
- "syle_stdlib",
- "syle_types",
+ "syla_ast",
+ "syla_ir",
+ "syla_stdlib",
+ "syla_types",
 ]

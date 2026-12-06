@@ -3,7 +3,7 @@ Edition 2026.
 Use module token.
 Use module ast.
 
-// Self-hosting Syle compiler: Recursive-descent & precedence-climbing parser.
+// Self-hosting SYLA compiler: Recursive-descent & precedence-climbing parser.
 
 Define record ParseState with
     tokens: List<Tok>,

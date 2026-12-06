@@ -1,5 +1,7 @@
 # Syle — Advanced Language Evolution Final Report (Sections A–J)
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 **Workspace:** `C:\Users\mohan\Downloads\syla`  
 **Active Branch:** `syle-autonomous-correction` (preserved pre-existing `main` and `syle-correction` at `e7c8b19`)  
 **Checkpoints:** `f4d4390` -> `b450f7b` (Phase 1) -> `3e20bb0` (Phase 2) -> `af48d6c` (Phase 3) -> `e5416a7` (Phase 4) -> `ca368ac` (Phase 5a REPL/LSP) -> current docs/examples/conformance checkpoint  

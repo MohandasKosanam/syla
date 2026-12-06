@@ -1,5 +1,7 @@
 # SYLA-005B — Engineering report
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 ## Summary
 
 Implemented first-class `Bytes` on VM and native backends with binary file I/O,

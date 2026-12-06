@@ -1,6 +1,6 @@
 Edition 2026.
 
-// Self-hosting Syle compiler: Arena-backed AST definitions.
+// Self-hosting SYLA compiler: Arena-backed AST definitions.
 
 Define record AstExpr with
     tag: String,

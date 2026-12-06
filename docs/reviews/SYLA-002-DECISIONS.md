@@ -1,5 +1,7 @@
 # SYLA-002 Engineering Decisions Log
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 ## ADR-001: Preserve Zero-External-Dependency Production Invariant vs Toolchain-Local Discovery (Phase 0–1)
 
 - **Problem:** `syle build --target native-c` and `std::py` failed or skipped live execution on Windows because Visual Studio 2022 `cl.exe` (`14.44.35207`) + Windows SDK `10.0.26100.0` and `uv` CPython `3.14.10` exist in standard install locations rather than default `PATH`, while `WindowsApps\python.exe` acts as a non-functional Store stub.

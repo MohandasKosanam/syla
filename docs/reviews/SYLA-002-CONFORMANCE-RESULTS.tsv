@@ -1,4 +1,6 @@
 id	area	requirement	status	backend_evidence	notes
+
+# Identity note (SYLA-IDENTITY-001): this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
 A1	Deep semantics	Integer overflow is specified, not accidental	VERIFIED	VM/Native/WASM/C99 semantics test	numeric_boundary_semantics_parity: 2**63 wraps to i64::MIN
 A2	Deep semantics	Division and remainder edge cases	VERIFIED	VM/Native/WASM/C99 semantics + trap tests	i64::MIN/-1 traps, i64::MIN%-1 = 0, zero divisor traps
 A3	Deep semantics	Numeric conversions are validated	VERIFIED	VM/Native/WASM/C99 trap tests	NaN/inf/out-of-range Float->Int trailing tests; stdlib divergence fixed

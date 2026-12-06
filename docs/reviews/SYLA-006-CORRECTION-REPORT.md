@@ -1,5 +1,7 @@
 # SYLA-006 — Autonomous engineering acceptance correction
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 Date: 2026-12-05
 Scope: correct the Phase A1 completion claim, replace WASM `Bytes` stubs with real
 implementations, verify binary-data semantics on executed backends.
@@ -28,7 +30,7 @@ instantiated.
 
 ## 3. What was implemented (WASM)
 
-`TAG_BYTES = 18` (same tag as `syle_stdlib::Value::Bytes`). Layout: tag @0,
+`TAG_BYTES = 18` (same tag as `syla_stdlib::Value::Bytes`). Layout: tag @0,
 length @4, data pointer @8, capacity @16 in the existing 24-byte boxed cell.
 
 New runtime helpers (decomposed instead of one large unverifiable block):
@@ -96,10 +98,10 @@ Gates:
 | --- | --- |
 | `cargo check --workspace --locked` | exit 0 |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | exit 0 |
-| `SYLE_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast` | 263 passed, 0 failed, 0 ignored (58 test binaries) |
-| `cargo build --release --locked --bin syle` | exit 0 |
+| `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast` | 263 passed, 0 failed, 0 ignored (58 test binaries) |
+| `cargo build --release --locked --bin syla` | exit 0 |
 
-The 8 new tests in `crates/syle_cli/tests/wasm_bytes_semantics.rs` fail against
+The 8 new tests in `crates/syla_cli/tests/wasm_bytes_semantics.rs` fail against
 stubs: they assert independently derived output, not merely "compiles".
 
 ## 6. Remaining limitations (explicit)

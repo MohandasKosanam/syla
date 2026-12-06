@@ -1,5 +1,7 @@
 # SYLA-002 Engineering Report — Autonomous Resumption
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 **Workspace:** `C:\Users\mohan\Downloads\syla`
 **Branch:** `syle-autonomous-correction`
 **Checkpoints:** `b25c247` (Phase 2), `bf8a159` (Phases 3/4/10/11), plus the documentation checkpoint that follows this report

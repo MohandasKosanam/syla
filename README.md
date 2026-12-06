@@ -1,11 +1,11 @@
 # SYLA (`.syla`) — v1.0.0 (Edition 2026)
 
-**Human expression. Computational precision.**
+**Human Expression. Machine Precision.**
 
 - **Repository**: [github.com/MohandasKosanam/syle-a](https://github.com/MohandasKosanam/syle-a)
 - **Live Browser WASM Playground**: [mohandaskosanam.github.io/syle-a](https://mohandaskosanam.github.io/syle-a/)
 
-Syle is a general-purpose, deterministic, **zero-external-Cargo-dependency** programming language toolchain implemented in Rust (Rust standard library only). It unifies three core statement dialects (**Controlled English**, **mathematical notation**, and **conventional syntax**) — composable statement-by-statement in **hybrid** programs — on top of a single static type system, move/borrow checker with NLL expiry, capability authorization model, Common Register/CFG IR, deterministic VM, handwritten WebAssembly 1.0 binary backend, Rust-emitted native compiler backend (requires `rustc`), portable ISO C99 emitter (`native-c` requires host `cc`/`clang`/`gcc`/`cl`), and Language Server Protocol (`syle lsp`).
+SYLA is a general-purpose, deterministic, **zero-external-Cargo-dependency** programming language toolchain implemented in Rust (Rust standard library only). It unifies three core statement dialects (**Controlled English**, **mathematical notation**, and **conventional syntax**) — composable statement-by-statement in **hybrid** programs — on top of a single static type system, move/borrow checker with NLL expiry, capability authorization model, Common Register/CFG IR, deterministic VM, handwritten WebAssembly 1.0 binary backend, Rust-emitted native compiler backend (requires `rustc`), portable ISO C99 emitter (`native-c` requires host `cc`/`clang`/`gcc`/`cl`), and Language Server Protocol (`syla lsp`).
 
 ---
 
@@ -25,40 +25,40 @@ irm https://raw.githubusercontent.com/MohandasKosanam/syle-a/main/scripts/instal
 
 **Or build from source (Rust toolchain, zero external crates):**
 ```bash
-cargo build --release --bin syle
-./target/release/syle --version
+cargo build --release --bin syla
+./target/release/syla --version
 ```
 
 ### Run, Check, Test & Compile
 
 ```bash
-# Scaffold a project (`syle.toml`, `src/main.syla`, `tests/basic_test.syla`)
-syle init my_app
+# Scaffold a project (`syla.toml`, `src/main.syla`, `tests/basic_test.syla`)
+syla init my_app
 
-# Execute on the deterministic Syle VM
-syle run examples/01_four_styles.syla
+# Execute on the deterministic SYLA VM
+syla run examples/01_four_styles.syla
 
 # Static check with human or JSON diagnostics
-syle check examples/03_types_records_choices.syla --diagnostic-format json
+syla check examples/03_types_records_choices.syla --diagnostic-format json
 
 # Compile to WebAssembly (.wasm directly), portable ISO C99 (.c), or native binary (via host C compiler / rustc)
-syle build examples/01_four_styles.syla --target wasm -o app.wasm
-syle build examples/01_four_styles.syla --target c -o app.c
-syle build examples/01_four_styles.syla --target native-c -o app_c.exe   # requires cc/clang/gcc/cl
-syle build examples/01_four_styles.syla --target native -o app.exe       # lowers to Rust via rustc
+syla build examples/01_four_styles.syla --target wasm -o app.wasm
+syla build examples/01_four_styles.syla --target c -o app.c
+syla build examples/01_four_styles.syla --target native-c -o app_c.exe   # requires cc/clang/gcc/cl
+syla build examples/01_four_styles.syla --target native -o app.exe       # lowers to Rust via rustc
 
 # Run .syla language tests, launch interactive multiline REPL or browser WASM playground, or benchmark
-syle test conformance/spec_suite.syla
-syle repl
-syle playground --port 7878
-syle bench benchmarks --iterations 5
+syla test conformance/spec_suite.syla
+syla repl
+syla playground --port 7878
+syla bench benchmarks --iterations 5
 ```
 
 ---
 
 ## Three Dialects, Composable Hybrid Syntax
 
-The AST models three surface dialects (`English`, `Conventional`, `Mathematical`), which can be freely mixed statement-by-statement ("hybrid") and all lower to the exact same Syle Common IR (`syle emit ir`):
+The AST models three surface dialects (`English`, `Conventional`, `Mathematical`), which can be freely mixed statement-by-statement ("hybrid") and all lower to the exact same SYLA Common IR (`syla emit ir`):
 
 | Controlled English | Mathematical | Conventional | Hybrid |
 | --- | --- | --- | --- |
@@ -70,7 +70,7 @@ Free-form ungrammatical English prose is deterministically rejected (`E0105`, `E
 
 ## Capability Security & Lockfiles
 
-External operations require both static declarations (`Require capability ...`) and runtime sandbox permission (`syle.toml` `[capabilities]`):
+External operations require both static declarations (`Require capability ...`) and runtime sandbox permission (`syla.toml` `[capabilities]`):
 
 ```syla
 Edition 2026.
@@ -83,13 +83,13 @@ Match res:
 End.
 ```
 
-Local `[dependencies]` declared in `syle.toml` support deterministic SHA-256 integrity lockfiles (`syle pkg lock` -> `syle.lock`) and compile-time transitive capability audits (`syle pkg audit`). See [`docs/SECURITY.md`](docs/SECURITY.md) for capability and host-boundary guarantees and [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for edition stability tiers.
+Local `[dependencies]` declared in `syla.toml` support deterministic SHA-256 integrity lockfiles (`syla pkg lock` -> `syla.lock`) and compile-time transitive capability audits (`syla pkg audit`). See [`docs/SECURITY.md`](docs/SECURITY.md) for capability and host-boundary guarantees and [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for edition stability tiers.
 
 ---
 
 ## Multi-Backend Benchmarks (`docs/BENCHMARKS.md`)
 
-Measured via `syle bench benchmarks --iterations 5` (process-per-run wall time for native/WASM targets vs in-process VM):
+Measured via `syla bench benchmarks --iterations 5` (process-per-run wall time for native/WASM targets vs in-process VM):
 
 | Benchmark | VM (ms) | Native `-O0` (ms) | Native `-O2` (ms) | WASM Node (ms) | Output Parity |
 | --- | ---: | ---: | ---: | ---: | --- |

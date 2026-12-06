@@ -1,5 +1,7 @@
 # SYLA-003 Engineering Report
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 ## 1. Starting repository state
 
 `C:\Users\mohan\Downloads\syla`, branch `syle-autonomous-correction`, clean tree at

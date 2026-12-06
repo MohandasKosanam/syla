@@ -1,6 +1,26 @@
 # Changelog
 
-All notable releases of the **Syle** programming language and toolchain (`.syla`) are documented in this file.
+All notable releases of the **SYLA** programming language and toolchain (`.syla`) are documented in this file.
+
+Sections written before SYLA-IDENTITY-001 quote the historical `Syle` identity and
+`syle` commands they were actually released with; they are kept verbatim as
+historical record. Current commands use `syla`.
+
+## [Unreleased] — SYLA identity migration (SYLA-IDENTITY-001, 2026-12-06)
+- Renamed the project to **SYLA** (`SYLA Programming Language`, tagline
+  *Human Expression. Machine Precision.*) across the compiler, runtime, CLI,
+  tooling, documentation and build infrastructure. No language semantics changed.
+- Renamed the executable to `syla` (`target/release/syla.exe`), all 15 workspace
+  crates to the `syla_*` prefix, internal types to `Syla*`, runtime and generated
+  code helpers to `syla_*`, and the WASM host ABI to `env.syla_*`.
+- Renamed environment variables to `SYLA_*`, project files to `syla.toml` and
+  `syla.lock`, the VS Code language id to `syla` (scope `source.syla`) and the LSP
+  server to `syla-lsp`.
+- Added read-only legacy compatibility with deprecation warnings for `SYLE_CC`,
+  `SYLE_REQUIRE_CC`, `SYLE_TIMINGS`, `syle.toml` and `syle.lock`; the canonical
+  names always take precedence. The `syle` command itself is not retained.
+- Added `crates/syla_cli/tests/identity.rs` and the migration records under
+  `docs/reviews/SYLA-IDENTITY-001-*` plus `docs/IDENTITY_MIGRATION.md`.
 
 ## [1.0.0] — 2026-12-03 (Edition 2026 Freeze)
 - Frozen **Syle Edition 2026** syntax, semantics, and capability model.

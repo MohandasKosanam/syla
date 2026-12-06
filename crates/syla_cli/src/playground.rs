@@ -1,0 +1,822 @@
+//! Zero-dependency HTTP server and static exporter for the SYLA Browser WASM Playground.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use syla_codegen::{native, wasm};
+use syla_diagnostics::Severity;
+use syla_lsp::json::{JsonValue, parse_json};
+use syla_opt::OptLevel;
+
+use crate::pipeline::{FormatStyle, compile_source_in_dir, format_program};
+use crate::tools::render_mermaid_for_program;
+
+const EMBED_INDEX_HTML: &str = include_str!("../../../playground/index.html");
+const EMBED_STYLE_CSS: &str = include_str!("../../../playground/style.css");
+const EMBED_APP_JS: &str = include_str!("../../../playground/app.js");
+
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 256 * 1024;
+const MAX_CONCURRENT_REQUESTS: usize = 16;
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
+const COMPILE_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct ActiveWorkerGuard(Arc<AtomicUsize>);
+impl Drop for ActiveWorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    trimmed.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"));
+    let Some(authority) = rest else {
+        return false;
+    };
+    let authority = authority.split('/').next().unwrap_or("");
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    is_loopback_host(host)
+}
+
+/// CLI entrypoint for `syla playground [--port <N>] [--host <IP>] [--allow-remote] [--export-static <dir>]`.
+pub fn cmd_playground(args: &[String]) -> i32 {
+    let mut host = "127.0.0.1".to_string();
+    let mut allow_remote = false;
+    let mut port: u16 = 7878;
+    let mut export_static: Option<PathBuf> = None;
+    let mut examples_dir: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" => {
+                if i + 1 >= args.len() {
+                    eprintln!("Missing port number after `--port`");
+                    return 1;
+                }
+                match args[i + 1].parse::<u16>() {
+                    Ok(p) => port = p,
+                    Err(_) => {
+                        eprintln!("Invalid port `{}`", args[i + 1]);
+                        return 1;
+                    }
+                }
+                i += 2;
+            }
+            "--host" => {
+                if i + 1 >= args.len() {
+                    eprintln!("Missing host address after `--host`");
+                    return 1;
+                }
+                host = args[i + 1].clone();
+                i += 2;
+            }
+            "--allow-remote" => {
+                allow_remote = true;
+                i += 1;
+            }
+            "--export-static" => {
+                if i + 1 >= args.len() {
+                    eprintln!("Missing directory path after `--export-static`");
+                    return 1;
+                }
+                export_static = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--examples-dir" => {
+                if i + 1 >= args.len() {
+                    eprintln!("Missing path after `--examples-dir`");
+                    return 1;
+                }
+                examples_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--help" | "-h" => {
+                print_playground_help();
+                return 0;
+            }
+            other => {
+                eprintln!("Unknown option `{}` for `syla playground`.", other);
+                print_playground_help();
+                return 1;
+            }
+        }
+    }
+
+    if let Some(out_dir) = export_static {
+        match export_static_bundle(&out_dir, examples_dir.as_deref()) {
+            Ok(count) => {
+                println!(
+                    "Exported static SYLA WASM playground ({} examples) to `{}`",
+                    count,
+                    out_dir.display()
+                );
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("Failed to export static playground: {}", e);
+                return 1;
+            }
+        }
+    }
+
+    if !is_loopback_host(&host) && !allow_remote {
+        eprintln!(
+            "Refusing to bind unauthenticated playground server to non-loopback address `{}` without `--allow-remote`.",
+            host
+        );
+        return 1;
+    }
+
+    let bind_addr = format!("{}:{}", host, port);
+    let listener = match TcpListener::bind(&bind_addr) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Failed to bind `{}`: {}", bind_addr, e);
+            return 1;
+        }
+    };
+    let actual_addr = listener
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or(bind_addr);
+    println!("SYLA playground listening on http://{}", actual_addr);
+    let _ = std::io::stdout().flush();
+
+    let resolved_examples = find_examples_dir(examples_dir.as_deref());
+    let resolved_assets = find_playground_dir();
+    let active_workers = Arc::new(AtomicUsize::new(0));
+
+    for stream in listener.incoming() {
+        match stream {
+            Ok(mut conn) => {
+                let prev = active_workers.fetch_add(1, Ordering::SeqCst);
+                if prev >= MAX_CONCURRENT_REQUESTS {
+                    active_workers.fetch_sub(1, Ordering::SeqCst);
+                    let _ = conn.set_write_timeout(Some(SOCKET_TIMEOUT));
+                    let _ = write_http_response(
+                        &mut conn,
+                        503,
+                        "application/json; charset=utf-8",
+                        br#"{"ok":false,"error":"Playground server busy; too many concurrent requests"}"#,
+                        None,
+                    );
+                    continue;
+                }
+                let guard = ActiveWorkerGuard(Arc::clone(&active_workers));
+                let ex_dir = resolved_examples.clone();
+                let assets_dir = resolved_assets.clone();
+                std::thread::spawn(move || {
+                    let _guard = guard;
+                    let _ = handle_connection(conn, ex_dir.as_deref(), assets_dir.as_deref());
+                });
+            }
+            Err(e) => {
+                eprintln!("Playground accept error: {}", e);
+            }
+        }
+    }
+    0
+}
+
+fn print_playground_help() {
+    println!("Usage: syla playground [options]");
+    println!();
+    println!("OPTIONS:");
+    println!("  --port <N>              TCP port to listen on (default: 7878; 0 picks an ephemeral port)");
+    println!("  --host <IP>             Bind address (default: 127.0.0.1; non-loopback requires --allow-remote)");
+    println!("  --allow-remote          Explicitly allow binding to a non-loopback address");
+    println!("  --export-static <dir>   Pre-compile examples to `.wasm` + `static_bundle.json` for static hosting");
+    println!("  --examples-dir <dir>    Override directory containing `.syla` playground examples");
+}
+
+fn find_playground_dir() -> Option<PathBuf> {
+    if let Ok(cwd) = std::env::current_dir() {
+        let p = cwd.join("playground");
+        if p.join("index.html").is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn find_examples_dir(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit
+        && p.is_dir() {
+            return Some(p.to_path_buf());
+        }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut cur = Some(cwd.as_path());
+        while let Some(dir) = cur {
+            let cand = dir.join("examples");
+            if cand.is_dir() {
+                return Some(cand);
+            }
+            cur = dir.parent();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        while let Some(dir) = cur {
+            let cand = dir.join("examples");
+            if cand.is_dir() {
+                return Some(cand);
+            }
+            cur = dir.parent();
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+struct ExampleEntry {
+    id: String,
+    name: String,
+    filename: String,
+    source: String,
+}
+
+fn load_examples(examples_dir: Option<&Path>) -> Vec<ExampleEntry> {
+    let mut list = Vec::new();
+    if let Some(dir) = examples_dir
+        && let Ok(rd) = fs::read_dir(dir) {
+            let mut paths: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok().map(|d| d.path()))
+                .filter(|p| syla_diagnostics::is_canonical_source_path(p))
+                .collect();
+            paths.sort();
+            for p in paths {
+                if let Ok(source) = fs::read_to_string(&p) {
+                    let filename = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("example.syla")
+                        .to_string();
+                    let stem = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("example")
+                        .to_string();
+                    list.push(ExampleEntry {
+                        id: stem.clone(),
+                        name: stem.replace('_', " "),
+                        filename,
+                        source,
+                    });
+                }
+            }
+        }
+    if list.is_empty() {
+        list.push(ExampleEntry {
+            id: "hello_syla".into(),
+            name: "hello syla".into(),
+            filename: "hello_syla.syla".into(),
+            source: "Edition 2026.\nLet x be 20.\nCalculate y as x + 22.\nYield y.\n".into(),
+        });
+    }
+    list
+}
+
+fn export_static_bundle(out_dir: &Path, examples_dir: Option<&Path>) -> Result<usize, String> {
+    let wasm_dir = out_dir.join("examples");
+    fs::create_dir_all(&wasm_dir)
+        .map_err(|e| format!("Failed creating `{}`: {}", wasm_dir.display(), e))?;
+
+    let assets_dir = find_playground_dir();
+    let index_html = load_asset(assets_dir.as_deref(), "index.html", EMBED_INDEX_HTML);
+    let style_css = load_asset(assets_dir.as_deref(), "style.css", EMBED_STYLE_CSS);
+    let app_js = load_asset(assets_dir.as_deref(), "app.js", EMBED_APP_JS);
+
+    fs::write(out_dir.join("index.html"), index_html)
+        .map_err(|e| format!("Failed writing index.html: {}", e))?;
+    fs::write(out_dir.join("style.css"), style_css)
+        .map_err(|e| format!("Failed writing style.css: {}", e))?;
+    fs::write(out_dir.join("app.js"), app_js)
+        .map_err(|e| format!("Failed writing app.js: {}", e))?;
+
+    let dir = find_examples_dir(examples_dir);
+    let examples = load_examples(dir.as_deref());
+    let mut bundle_items = Vec::new();
+    for ex in &examples {
+        let compiled = compile_payload(
+            &ex.filename,
+            &ex.source,
+            dir.as_deref(),
+            FormatStyle::Preserve,
+            true,
+        );
+        if let Some(ref wasm_bytes) = compiled.wasm_bytes {
+            let wasm_path = wasm_dir.join(format!("{}.wasm", ex.id));
+            fs::write(&wasm_path, wasm_bytes)
+                .map_err(|e| format!("Failed writing `{}`: {}", wasm_path.display(), e))?;
+        }
+        let mut obj = compiled.into_json_map();
+        obj.insert("id".into(), JsonValue::String(ex.id.clone()));
+        obj.insert("name".into(), JsonValue::String(ex.name.clone()));
+        obj.insert("filename".into(), JsonValue::String(ex.filename.clone()));
+        obj.insert("source".into(), JsonValue::String(ex.source.clone()));
+        bundle_items.push(JsonValue::Object(obj));
+    }
+
+    let mut root = BTreeMap::new();
+    root.insert("examples".into(), JsonValue::Array(bundle_items));
+    let bundle_json = JsonValue::Object(root).to_string();
+    fs::write(out_dir.join("static_bundle.json"), bundle_json)
+        .map_err(|e| format!("Failed writing static_bundle.json: {}", e))?;
+
+    Ok(examples.len())
+}
+
+fn load_asset(dir: Option<&Path>, filename: &str, fallback: &str) -> String {
+    if let Some(d) = dir
+        && let Ok(s) = fs::read_to_string(d.join(filename)) {
+            return s;
+        }
+    fallback.to_string()
+}
+
+struct CompileOutput {
+    ok: bool,
+    diagnostics_json: Vec<JsonValue>,
+    ir: String,
+    graph: String,
+    wasm_bytes: Option<Vec<u8>>,
+    rust_source: String,
+    fmt_source: String,
+}
+
+impl CompileOutput {
+    fn into_json_map(self) -> BTreeMap<String, JsonValue> {
+        let mut obj = BTreeMap::new();
+        obj.insert("ok".into(), JsonValue::Bool(self.ok));
+        obj.insert("diagnostics".into(), JsonValue::Array(self.diagnostics_json));
+        obj.insert("ir".into(), JsonValue::String(self.ir));
+        obj.insert("graph".into(), JsonValue::String(self.graph));
+        obj.insert(
+            "wasm_base64".into(),
+            JsonValue::String(
+                self.wasm_bytes
+                    .as_deref()
+                    .map(base64_encode)
+                    .unwrap_or_default(),
+            ),
+        );
+        obj.insert("rust_source".into(), JsonValue::String(self.rust_source));
+        obj.insert("fmt_source".into(), JsonValue::String(self.fmt_source));
+        obj
+    }
+}
+
+fn compile_payload(
+    name: &str,
+    source: &str,
+    base_dir: Option<&Path>,
+    style: FormatStyle,
+    opt: bool,
+) -> CompileOutput {
+    let opt_level = if opt {
+        OptLevel::Standard
+    } else {
+        OptLevel::None
+    };
+    let unit = compile_source_in_dir(name, source, base_dir, opt_level);
+    let ok = !unit.diagnostics.has_errors();
+    let diagnostics_json = unit
+        .diagnostics
+        .items()
+        .iter()
+        .map(|d| {
+            let mut m = BTreeMap::new();
+            m.insert("code".into(), JsonValue::String(d.code.clone()));
+            let sev = match d.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+                Severity::Note => "note",
+            };
+            m.insert("severity".into(), JsonValue::String(sev.into()));
+            m.insert("title".into(), JsonValue::String(d.title.clone()));
+            m.insert("message".into(), JsonValue::String(d.message.clone()));
+            if let Some(ref h) = d.help {
+                m.insert("help".into(), JsonValue::String(h.clone()));
+            }
+            if (d.span.start > 0 || d.span.end > 0)
+                && let Some(sf) = unit.source_map.get(d.span.file_id) {
+                    let lc = sf.line_col(d.span.start);
+                    m.insert("line".into(), JsonValue::Int(lc.line as i64));
+                    m.insert("col".into(), JsonValue::Int(lc.column as i64));
+                }
+            JsonValue::Object(m)
+        })
+        .collect();
+
+    let graph = render_mermaid_for_program(name, &unit.program);
+    let fmt_source = if unit
+        .diagnostics
+        .items()
+        .iter()
+        .any(|d| d.code.starts_with("E00") || d.code.starts_with("E01"))
+    {
+        String::new()
+    } else {
+        format_program(&unit.program, style)
+    };
+
+    let (ir_text, wasm_bytes, rust_source) = if let Some(ref ir) = unit.ir {
+        (
+            ir.pretty_print(),
+            Some(wasm::emit_wasm_binary(ir)),
+            native::emit_rust(ir),
+        )
+    } else {
+        (String::new(), None, String::new())
+    };
+
+    CompileOutput {
+        ok,
+        diagnostics_json,
+        ir: ir_text,
+        graph,
+        wasm_bytes,
+        rust_source,
+        fmt_source,
+    }
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    examples_dir: Option<&Path>,
+    assets_dir: Option<&Path>,
+) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
+
+    let req = match read_http_request(&mut stream)? {
+        ReadRequestResult::Ok(req) => req,
+        ReadRequestResult::HeaderTooLarge => {
+            return write_http_response(
+                &mut stream,
+                431,
+                "application/json; charset=utf-8",
+                br#"{"ok":false,"error":"Request headers exceed maximum allowed size"}"#,
+                None,
+            );
+        }
+        ReadRequestResult::PayloadTooLarge => {
+            return write_http_response(
+                &mut stream,
+                413,
+                "application/json; charset=utf-8",
+                br#"{"ok":false,"error":"Request payload exceeds 256 KiB limit"}"#,
+                None,
+            );
+        }
+        ReadRequestResult::Empty => return Ok(()),
+    };
+
+    let allowed_cors = req
+        .origin
+        .as_deref()
+        .filter(|o| is_loopback_origin(o));
+    let path = req.target.split('?').next().unwrap_or("/");
+
+    match (req.method.as_str(), path) {
+        ("OPTIONS", _) => write_http_response(
+            &mut stream,
+            204,
+            "text/plain; charset=utf-8",
+            b"",
+            allowed_cors,
+        ),
+        ("GET", "/" | "/index.html") => {
+            let html = load_asset(assets_dir, "index.html", EMBED_INDEX_HTML);
+            write_http_response(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+                allowed_cors,
+            )
+        }
+        ("GET", "/style.css") => {
+            let css = load_asset(assets_dir, "style.css", EMBED_STYLE_CSS);
+            write_http_response(
+                &mut stream,
+                200,
+                "text/css; charset=utf-8",
+                css.as_bytes(),
+                allowed_cors,
+            )
+        }
+        ("GET", "/app.js") => {
+            let js = load_asset(assets_dir, "app.js", EMBED_APP_JS);
+            write_http_response(
+                &mut stream,
+                200,
+                "application/javascript; charset=utf-8",
+                js.as_bytes(),
+                allowed_cors,
+            )
+        }
+        ("GET", "/api/examples") => {
+            let arr: Vec<JsonValue> = load_examples(examples_dir)
+                .into_iter()
+                .map(|ex| {
+                    let mut obj = BTreeMap::new();
+                    obj.insert("id".into(), JsonValue::String(ex.id));
+                    obj.insert("name".into(), JsonValue::String(ex.name));
+                    obj.insert("filename".into(), JsonValue::String(ex.filename));
+                    obj.insert("source".into(), JsonValue::String(ex.source));
+                    JsonValue::Object(obj)
+                })
+                .collect();
+            let json = JsonValue::Array(arr).to_string();
+            write_http_response(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+                allowed_cors,
+            )
+        }
+        ("POST", "/api/compile") => {
+            let body_str = String::from_utf8_lossy(&req.body);
+            match parse_json(&body_str) {
+                Ok(val) => {
+                    let source = val
+                        .get("source")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let style = match val.get("style").and_then(|v| v.as_str()) {
+                        Some("english") => FormatStyle::English,
+                        Some("conventional") => FormatStyle::Conventional,
+                        _ => FormatStyle::Preserve,
+                    };
+                    let opt = val
+                        .get("opt")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let ex_dir = examples_dir.map(Path::to_path_buf);
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    std::thread::spawn(move || {
+                        let res = compile_payload(
+                            "playground.syla",
+                            &source,
+                            ex_dir.as_deref(),
+                            style,
+                            opt,
+                        );
+                        let _ = tx.send(res);
+                    });
+                    match rx.recv_timeout(COMPILE_TIMEOUT) {
+                        Ok(res) => {
+                            let json = JsonValue::Object(res.into_json_map()).to_string();
+                            write_http_response(
+                                &mut stream,
+                                200,
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                                allowed_cors,
+                            )
+                        }
+                        Err(_) => write_http_response(
+                            &mut stream,
+                            504,
+                            "application/json; charset=utf-8",
+                            br#"{"ok":false,"error":"Compilation timed out"}"#,
+                            allowed_cors,
+                        ),
+                    }
+                }
+                Err(e) => {
+                    let mut obj = BTreeMap::new();
+                    obj.insert("ok".into(), JsonValue::Bool(false));
+                    obj.insert("error".into(), JsonValue::String(e));
+                    let json = JsonValue::Object(obj).to_string();
+                    write_http_response(
+                        &mut stream,
+                        400,
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                        allowed_cors,
+                    )
+                }
+            }
+        }
+        _ => write_http_response(
+            &mut stream,
+            404,
+            "text/plain; charset=utf-8",
+            b"Not Found",
+            allowed_cors,
+        ),
+    }
+}
+
+struct HttpRequest {
+    method: String,
+    target: String,
+    origin: Option<String>,
+    body: Vec<u8>,
+}
+
+enum ReadRequestResult {
+    Ok(HttpRequest),
+    Empty,
+    HeaderTooLarge,
+    PayloadTooLarge,
+}
+
+fn read_http_request(stream: &mut TcpStream) -> std::io::Result<ReadRequestResult> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            if buf.is_empty() {
+                return Ok(ReadRequestResult::Empty);
+            }
+            header_end = buf.len();
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_double_crlf(&buf) {
+            header_end = pos;
+            break;
+        }
+        if buf.len() > MAX_HEADER_BYTES {
+            return Ok(ReadRequestResult::HeaderTooLarge);
+        }
+    }
+
+    if header_end > MAX_HEADER_BYTES {
+        return Ok(ReadRequestResult::HeaderTooLarge);
+    }
+
+    let head_str = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = head_str.split("\r\n");
+    let Some(req_line) = lines.next() else {
+        return Ok(ReadRequestResult::Empty);
+    };
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("/").to_string();
+
+    let mut content_len = 0usize;
+    let mut origin: Option<String> = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse::<usize>().unwrap_or(usize::MAX);
+            } else if k.trim().eq_ignore_ascii_case("origin") {
+                origin = Some(v.trim().to_string());
+            }
+        }
+    }
+
+    if content_len > MAX_BODY_BYTES {
+        return Ok(ReadRequestResult::PayloadTooLarge);
+    }
+
+    let body_start = (header_end + 4).min(buf.len());
+    let mut body = buf[body_start..].to_vec();
+    if body.len() > MAX_BODY_BYTES {
+        return Ok(ReadRequestResult::PayloadTooLarge);
+    }
+    while body.len() < content_len {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            break;
+        }
+        if body.len() + n > MAX_BODY_BYTES {
+            return Ok(ReadRequestResult::PayloadTooLarge);
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(content_len);
+    Ok(ReadRequestResult::Ok(HttpRequest {
+        method,
+        target,
+        origin,
+        body,
+    }))
+}
+
+fn find_double_crlf(data: &[u8]) -> Option<usize> {
+    data.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    allowed_origin: Option<&str>,
+) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        404 => "Not Found",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Error",
+    };
+    let cors_headers = if let Some(orig) = allowed_origin {
+        format!(
+            "Access-Control-Allow-Origin: {}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n",
+            orig
+        )
+    } else {
+        "Vary: Origin\r\n".to_string()
+    };
+    let header = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+        status,
+        reason,
+        content_type,
+        body.len(),
+        cors_headers
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"M"), "TQ==");
+        assert_eq!(base64_encode(b"Ma"), "TWE=");
+        assert_eq!(base64_encode(b"Man"), "TWFu");
+        assert_eq!(base64_encode(b"\x00asm\x01\x00\x00\x00"), "AGFzbQEAAAA=");
+    }
+
+    #[test]
+    fn host_and_origin_loopback_guards() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("0.0.0.0"));
+        assert!(!is_loopback_host("192.168.1.5"));
+
+        assert!(is_loopback_origin("http://127.0.0.1:7878"));
+        assert!(is_loopback_origin("http://localhost:3000"));
+        assert!(!is_loopback_origin("https://evil.example.com"));
+        assert!(!is_loopback_origin("null"));
+    }
+}

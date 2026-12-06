@@ -2,7 +2,7 @@ Edition 2026.
 
 Use module ast.
 
-// Self-hosting Syle compiler: Normalized Register/CFG IR generator.
+// Self-hosting SYLA compiler: Normalized Register/CFG IR generator.
 
 Define record IrFnCtx with
     name: String,
@@ -705,7 +705,7 @@ fn ir_render_fn(&prog: AstProgram, fname: String, params: List<String>, body: Li
         pi_i = pi_i + 1.
     }
 
-    // Prelude constants matching Rust `syle_ir` function initialization
+    // Prelude constants matching Rust `syla_ir` function initialization
     let r_pi = ir_alloc_reg(Mutably borrow ctx).
     ir_emit(Mutably borrow ctx, "LoadConst { dst: " + to_string(r_pi) + ", value: Float(3.141592653589793) }").
     let r_e = ir_alloc_reg(Mutably borrow ctx).

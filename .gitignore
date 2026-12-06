@@ -12,7 +12,7 @@
 *.pdb
 *.lib
 *.exp
-syle_out.*
+syla_out.*
 .DS_Store
 Thumbs.db
 desktop.ini

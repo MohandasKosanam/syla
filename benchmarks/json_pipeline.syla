@@ -11,7 +11,7 @@ Define function run_json_pipeline(rounds: Integer) returning Integer:
     Let mutable acc be 0.
     Let mutable i be 0.
     While i < rounds do:
-        Let rec be Item { id: i, score: (i * 7) % 100, tag: "syle" }.
+        Let rec be Item { id: i, score: (i * 7) % 100, tag: "syla" }.
         Let encoded be json::stringify(rec).
         Let decoded be json::parse(encoded).
         If decoded.is_ok() then:

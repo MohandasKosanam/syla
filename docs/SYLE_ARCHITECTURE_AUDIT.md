@@ -1,5 +1,7 @@
 # Syle Architecture Audit — Phase One (Read-Only)
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 **Audit date:** 2026-12-03
 **Workspace audited:** `C:\Users\mohan\Downloads\syla`
 **Git root:** same path. **Branch:** `main` (tracking `origin/main`), single commit `e7c8b19 "Release Syle v1.0.0 (Edition 2026)"`.

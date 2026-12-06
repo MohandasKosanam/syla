@@ -1,11 +1,11 @@
-# Syle Backend Support Matrix
+# SYLA Backend Support Matrix
 
 Verified 2026-12-03 on Windows (`x86_64-pc-windows-msvc`):
 
-- VM: `syle run` / `syle test` (`syle_vm`).
-- Native: `syle build --target native` (generated Rust compiled by host `rustc 1.100.1`).
-- WASM: `syle build --target wasm` executed in Node.js `v25.2.1` with the `env` host imports.
-- C99: `syle build --target native-c` compiled by MSVC `19.44.35230` (VS 2022 14.44.35207) and executed.
+- VM: `syla run` / `syla test` (`syla_vm`).
+- Native: `syla build --target native` (generated Rust compiled by host `rustc 1.100.1`).
+- WASM: `syla build --target wasm` executed in Node.js `v25.2.1` with the `env` host imports.
+- C99: `syla build --target native-c` compiled by MSVC `19.44.35230` (VS 2022 14.44.35207) and executed.
 
 Legend: **E** = executed and compared against an independently expected result,
 **S** = structurally generated and inspected only, **—** = not supported (fails explicitly).
@@ -74,17 +74,17 @@ Legend: **E** = executed and compared against an independently expected result,
 
 ```bash
 # Full gate (requires a C compiler for the C99 execution rows)
-SYLE_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast
+SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast
 
 # Focused evidence
-SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test semantic_edge_cases
-SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test console_io
-SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test applications
-SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test backend_parity
-SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test channel_typing
-SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test ffi_contract
-SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test interop_applications
-SYLE_REQUIRE_CC=1 cargo test --locked -p syle_cli --test package_resolution
+SYLA_REQUIRE_CC=1 cargo test --locked -p syla_cli --test semantic_edge_cases
+SYLA_REQUIRE_CC=1 cargo test --locked -p syla_cli --test console_io
+SYLA_REQUIRE_CC=1 cargo test --locked -p syla_cli --test applications
+SYLA_REQUIRE_CC=1 cargo test --locked -p syla_cli --test backend_parity
+SYLA_REQUIRE_CC=1 cargo test --locked -p syla_cli --test channel_typing
+SYLA_REQUIRE_CC=1 cargo test --locked -p syla_cli --test ffi_contract
+SYLA_REQUIRE_CC=1 cargo test --locked -p syla_cli --test interop_applications
+SYLA_REQUIRE_CC=1 cargo test --locked -p syla_cli --test package_resolution
 ```
 
 `interop_applications` prints an explicit `SKIPPED` line and returns if the host

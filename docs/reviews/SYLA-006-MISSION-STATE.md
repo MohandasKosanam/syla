@@ -1,5 +1,7 @@
 # SYLA-006 — Mission state
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 Status: IN PROGRESS (local checkpoints; nothing pushed).
 Branch: `syle-autonomous-correction`
 Repository root: `C:/Users/mohan/Downloads/syla` (primary worktree; the two
@@ -21,7 +23,7 @@ acknowledging stub runtime functions. That classification was wrong.
 ## Phase A1 — WASM Bytes (now `IMPLEMENTED_AND_VERIFIED`)
 
 Representation: `TAG_BYTES = 18` (matches `Value::Bytes` tag 18 in
-`syle_stdlib`), stored in the standard 24-byte boxed cell: tag @0, byte length
+`syla_stdlib`), stored in the standard 24-byte boxed cell: tag @0, byte length
 @4, data pointer @8, capacity @16.
 
 Implemented:
@@ -45,14 +47,14 @@ Evidence levels actually obtained:
 
 | Level | Evidence |
 | --- | --- |
-| 1. Source written | `crates/syle_codegen/src/wasm_rt.rs` (+ VM/native/C99 corrections) |
+| 1. Source written | `crates/syla_codegen/src/wasm_rt.rs` (+ VM/native/C99 corrections) |
 | 2. Compiler check | `cargo check --workspace --locked` exit 0 |
 | 3. Artifact generated | `.wasm`, native `.exe`, C99 `.exe` |
 | 4. Artifact validated | WebAssembly instantiation in Node; host `cl.exe` accepted the C99 |
 | 5. Program executed | VM, native, WASM (Node), C99 (`native-c`) |
 | 6. Semantics verified | 8 new acceptance tests with independently derived expectations |
 | 7. Cross-backend | app 23 + comprehensive spec byte-identical on all four backends |
-| 8. Regression | `SYLE_REQUIRE_CC=1 cargo test --workspace` = 263 passed, 0 failed, 0 ignored |
+| 8. Regression | `SYLA_REQUIRE_CC=1 cargo test --workspace` = 263 passed, 0 failed, 0 ignored |
 
 Applications:
 
@@ -84,13 +86,13 @@ Applications:
   and covered by tests.
 - ~~C99 `Text` is NUL-terminated, so `bytes::to_text` of bytes containing
   U+0000 truncates at the NUL.~~ **Resolved 2026-12-05:** C99 `Text` is now a
-  length-aware `SyleText { size_t len; char *data; }`. `len` is authoritative
+  length-aware `SylaText { size_t len; char *data; }`. `len` is authoritative
   and may include U+0000; `data` stays NUL-terminated at `len` so the C ABI can
   borrow it without copying. Construction, length, equality, ordering,
   concatenation, `bytes::from_text`/`to_text`, method dispatch
   (`len`/`contains`/`starts_with`/`ends_with`/`upper`/`lower`/`repeat`/`trim`),
   `text::len`/`text::contains`/`text::split_once` and `Yield` are length-aware.
-  Verified by `crates/syle_cli/tests/text_semantics.rs` on VM, native, C99 and
+  Verified by `crates/syla_cli/tests/text_semantics.rs` on VM, native, C99 and
   WASM.
 - Passing a `Text` containing U+0000 to a C function remains an explicit error:
   a `const char*` ABI cannot carry an embedded NUL, so the FFI boundary rejects
@@ -98,11 +100,11 @@ Applications:
 
 ## Increment 2026-12-05: C99 length-aware Text
 
-- Representation: `SyleText { size_t len; char *data; }`, `SyleVal.u.text`.
+- Representation: `SylaText { size_t len; char *data; }`, `SylaVal.u.text`.
 - All `strlen`/`strcmp`/`strstr` text paths replaced with length/explicit bounds
-  (`syle_text_eq`, `syle_text_cmp`, `syle_text_find`, `syle_utf8_count_n`).
+  (`syla_text_eq`, `syla_text_cmp`, `syla_text_find`, `syla_utf8_count_n`).
 - `Yield` writes `len` bytes with `fwrite`, so embedded U+0000 is preserved.
-- New suite `crates/syle_cli/tests/text_semantics.rs`: 4 tests, 18 independent
+- New suite `crates/syla_cli/tests/text_semantics.rs`: 4 tests, 18 independent
   observations, plus raw-byte `Yield` comparison across VM/native/C99/WASM.
 
 ## Increment 2026-12-05: borrowed pointer-length foreign spans
@@ -119,7 +121,7 @@ Applications:
 - The VM FFI dispatcher refuses span parameters with an explicit diagnostic
   instead of passing the address as an integer word. C99 and WASM do not support
   foreign calls.
-- New suite `crates/syle_cli/tests/ffi_span.rs`: builds a real C shared library
+- New suite `crates/syla_cli/tests/ffi_span.rs`: builds a real C shared library
   with the host compiler, builds and executes a native program against it,
   checks independently computed results (`508`, `5`, `1`, `0`, `0`, `0`), asserts
   the VM refusal, and asserts `E0414` for a `Bytes` return.
@@ -127,15 +129,15 @@ Applications:
 ## Performance baseline
 
 `docs/reviews/SYLA-006-PERFORMANCE-BASELINE.md` records the first reproducible
-numbers before optimization: startup, `check`, VM run, `syle bench` across VM /
+numbers before optimization: startup, `check`, VM run, `syla bench` across VM /
 native -O0 / native -O2 / WASM, and artifact sizes. It also lists the gaps that
 block speedup claims (no phase instrumentation, build vs execution time mixed in
-`syle bench`, no memory measurement, C99 absent from the harness).
+`syla bench`, no memory measurement, C99 absent from the harness).
 
 ## Next objectives
 
 Phase-level compiler timing instrumentation (lex/parse/sema/ownership/IR/opt/
-codegen), separating build from execution in `syle bench`, adding C99 to the
+codegen), separating build from execution in `syla bench`, adding C99 to the
 harness, then mutable caller-owned output buffers, opaque foreign-resource handles with
 ownership and cleanup, reproducible benchmark baselines, compiler optimization
 and IR verification, VM/native maturity, architectural modularization, advanced
@@ -144,12 +146,12 @@ developer tooling, security qualification and self-hosting preparation.
 
 ## Increment 2026-12-05: professional performance instrumentation
 
-- `crates/syle_cli/src/timing.rs` records `PhaseTimings` (lex, parse, modules,
+- `crates/syla_cli/src/timing.rs` records `PhaseTimings` (lex, parse, modules,
   sema, safety, lower, optimize, overhead, total) for every compilation. Always
-  measured, reported when `SYLE_TIMINGS` is set; `check`, `run` and `build` print
+  measured, reported when `SYLA_TIMINGS` is set; `check`, `run` and `build` print
   one `[timings]` line on stderr. Same binary and code path in both modes.
 - `CompilationUnit::timings` exposes the values to the harness and the LSP.
-- `syle bench` rewritten to measure **build time and run time separately**, add
+- `syla bench` rewritten to measure **build time and run time separately**, add
   an ISO C99 (`-O2`) column, report generated artifact sizes, print phase
   timings (`--timings`) and name every limitation instead of aborting the suite.
 - C99 backend limitation or missing-host-tool is reported as `N/A` with the
@@ -179,7 +181,7 @@ cross-backend expectations for the text API:
    single piece instead of `["", each scalar value, ""]`. Fixed with an explicit
    empty-separator branch that advances by UTF-8 scalar value.
 
-Tests (`crates/syle_cli/tests/text_semantics.rs`, now 8 tests):
+Tests (`crates/syla_cli/tests/text_semantics.rs`, now 8 tests):
 
 - `text_operations_dispatch_matches_expectations_on_vm_and_native` — 17
   independently derived observations.
@@ -189,9 +191,9 @@ Tests (`crates/syle_cli/tests/text_semantics.rs`, now 8 tests):
   fails if the `Unit` fallback is restored.
 - Plus the earlier length-aware `Text` tests (unchanged, still passing).
 
-Evidence: workspace `SYLE_REQUIRE_CC=1 cargo test --workspace --locked` =
+Evidence: workspace `SYLA_REQUIRE_CC=1 cargo test --workspace --locked` =
 **278 passed, 0 failed, 0 ignored, 60 binaries, exit 0**; C99 and WASM programs
-executed; parity compared on all four backends; `syle bench benchmarks -n 5`
+executed; parity compared on all four backends; `syla bench benchmarks -n 5`
 produces identical output strings on VM, native `-O0`, native `-O2`, C99 and WASM
 for every benchmark those backends support.
 
@@ -201,28 +203,28 @@ Recorded WASM limitation (unchanged capability, now honest): `text::replace`,
 ## Measured optimization target (next increment)
 
 `fib_recursive`: VM 154.5 ms in-process, native `-O2` 407.1 ms process (≈304 ms
-after the 103 ms startup baseline). Every Syle call in the native backend becomes
-`syle_dispatch("<name>", Vec<SyleVal>)`: one `Vec` allocation plus a string
+after the 103 ms startup baseline). Every SYLA call in the native backend becomes
+`syla_dispatch("<name>", Vec<SylaVal>)`: one `Vec` allocation plus a string
 comparison per call. Direct static dispatch for named calls is the measured fix.
 
 ## Increment 2026-12-05: native call and frame cost (measured optimization)
 
 The baseline in `SYLA-006-PERFORMANCE-BASELINE.md` §7.2 attributed the native
 backend's slowness on call-heavy code to two per-call costs. Both are removed in
-`crates/syle_codegen/src/native.rs`:
+`crates/syla_codegen/src/native.rs`:
 
 1. **Every call allocated two `Vec`s** — one at the call site for the argument
    list, one in the callee for its register file. Generated functions now take
-   `args: &[SyleVal]` and the call site passes a borrowed temporary array, so a
+   `args: &[SylaVal]` and the call site passes a borrowed temporary array, so a
    call allocates nothing.
 2. **The register file was a heap `Vec`.** It is now a fixed-size array
-   `[SyleVal; N] = [const { SyleVal::Unit }; N]` (`N` is `num_regs`, known at code
+   `[SylaVal; N] = [const { SylaVal::Unit }; N]` (`N` is `num_regs`, known at code
    generation time); the inline-const literal fills in one pass. Functions with
    more than 512 registers keep the `Vec` so a pathological frame cannot overflow
    the stack.
 3. **Named calls skipped the dispatcher.** A call to a function of the same
    module is emitted as a direct Rust call instead of
-   `syle_dispatch("<name>", …)` with a string match; `syle_dispatch` remains for
+   `syla_dispatch("<name>", …)` with a string match; `syla_dispatch` remains for
    closures, methods, spawn and non-module (builtin/extern) names.
 
 ### Measurement (same binary, same host, interleaved, warm-up 1, `-n 10`)
@@ -250,7 +252,7 @@ suite.
 The first execution of a freshly written executable costs 3–4× its steady-state
 time on this host (OS/AV first touch). With no warm-up, `-n 5` numbers were
 dominated by that effect: `json_pipeline`, `prime_sieve` and `selfhost_lex_parse`
-reported 300–430 ms per run although they execute in ~20 ms. `syle bench` now
+reported 300–430 ms per run although they execute in ~20 ms. `syla bench` now
 performs one untimed warm-up run per process-based backend (`--warmup N`), states
 this in the report header, and instructs that comparisons are only valid at equal
 `-n` and `--warmup`. §7 of the performance baseline was recorded before this fix

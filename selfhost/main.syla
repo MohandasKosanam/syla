@@ -10,7 +10,7 @@ Use module ir.
 
 // Self-hosting SYLA compiler frontend CLI (`selfhost/main.syla`).
 // Usage:
-//   syle run selfhost/main.syla -- <input.syla>
+//   syla run selfhost/main.syla -- <input.syla>
 //   native_selfhost.exe <input.syla>
 
 fn sh_parent_dir(path: String) -> String {

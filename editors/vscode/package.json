@@ -1,6 +1,6 @@
 {
-  "name": "syle-language",
-  "displayName": "Syle Language Support",
+  "name": "syla-language",
+  "displayName": "SYLA Language Support",
   "description": "Syntax highlighting and deterministic LSP support (diagnostics, completion, hover, code actions, definition, rename, formatting) for SYLA (.syla).",
   "version": "1.0.0",
   "publisher": "MohandasKosanam",
@@ -18,41 +18,41 @@
     "Formatters"
   ],
   "activationEvents": [
-    "onLanguage:syle"
+    "onLanguage:syla"
   ],
   "main": "./extension.js",
   "contributes": {
     "languages": [
       {
-        "id": "syle",
+        "id": "syla",
         "aliases": [
-          "Syle",
-          "syle"
+          "SYLA",
+          "syla"
         ],
         "extensions": [
           ".syla",
           ".syl"
         ],
         "filenames": [
-          "syle.toml"
+          "syla.toml"
         ],
         "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
       {
-        "language": "syle",
-        "scopeName": "source.syle",
-        "path": "./syntaxes/syle.tmLanguage.json"
+        "language": "syla",
+        "scopeName": "source.syla",
+        "path": "./syntaxes/syla.tmLanguage.json"
       }
     ],
     "configuration": {
-      "title": "Syle",
+      "title": "SYLA",
       "properties": {
-        "syle.server.path": {
+        "syla.server.path": {
           "type": "string",
-          "default": "syle",
-          "description": "Path to the `syle` CLI executable invoked with `lsp`."
+          "default": "syla",
+          "description": "Path to the `syla` CLI executable invoked with `lsp`."
         }
       }
     }

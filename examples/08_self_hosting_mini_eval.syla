@@ -1,6 +1,6 @@
 Edition 2026.
 
-// Mini expression compiler / stack evaluator written in Syle (Self-Hosting Demonstration)
+// Mini expression compiler / stack evaluator written in SYLA (Self-Hosting Demonstration)
 // Evaluates space-separated Reverse Polish Notation (RPN) tokens deterministically.
 
 Define function eval_rpn(program_text: String) returning Result<Integer, String>:

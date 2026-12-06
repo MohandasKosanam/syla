@@ -1,6 +1,6 @@
-    Checking syle_safety v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_safety)
-    Checking syle_codegen v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_codegen)
-    Checking syle_ai_bridge v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_ai_bridge)
-    Checking syle_lsp v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_lsp)
-    Checking syle_cli v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syle_cli)
+    Checking syla_safety v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_safety)
+    Checking syla_codegen v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_codegen)
+    Checking syla_ai_bridge v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_ai_bridge)
+    Checking syla_lsp v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_lsp)
+    Checking syla_cli v1.0.0 (C:\Users\mohan\Downloads\syla\crates\syla_cli)
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.26s

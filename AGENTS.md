@@ -4,13 +4,34 @@ These instructions are binding for every change in this repository, including
 autonomous SYLA missions. They encode the permanent engineering acceptance policy
 adopted after SYLA-006 (2026-12-05).
 
+## Canonical identity
+
+Set by SYLA-IDENTITY-001; see `docs/IDENTITY_MIGRATION.md` and
+`docs/reviews/SYLA-IDENTITY-001-MIGRATION-MAP.tsv`.
+
+- Project name `SYLA`, display name `SYLA Programming Language`, tagline
+  **Human Expression. Machine Precision.**
+- CLI command and executable: `syla` / `syla.exe`. There is no `syle` command and
+  no `syle` alias; do not add one.
+- Identifier prefix `syla`; crate prefix `syla_`; environment prefix `SYLA_`.
+- Project files: `syla.toml` and `syla.lock`. The pre-migration names are read-only
+  compatibility paths with deprecation warnings — never write them.
+- Internal types use `Syla*` (`SylaVal`, `SylaText`, `SylaBytes`, …); runtime and
+  generated-code helpers use `syla_*`; WASM host imports are `env.syla_*`.
+- Historical `Syle` wording belongs only in pre-migration engineering records,
+  explicit migration documentation and justified compatibility code. A change that
+  reintroduces it into active branding, crates, commands, environment variables or
+  tooling is a defect; `crates/syla_cli/tests/identity.rs` guards it.
+- The GitHub repository is still `syle-a`; repository URLs keep that literal slug
+  until the rename is authorized.
+
 ## Language and layout
 
 - Canonical source extension: `.syla` (`Edition 2026`).
-- Workspace crates: `syle_lexer`, `syle_parser`, `syle_ast`, `syle_sema`,
-  `syle_types`, `syle_ir`, `syle_opt`, `syle_codegen` (VM-independent backends:
-  `native`, `c99`, `wasm`/`wasm_rt`), `syle_vm`, `syle_stdlib`, `syle_cli`,
-  `syle_lsp`, `syle_diagnostics`, `syle_safety`, `syle_ai_bridge`.
+- Workspace crates: `syla_lexer`, `syla_parser`, `syla_ast`, `syla_sema`,
+  `syla_types`, `syla_ir`, `syla_opt`, `syla_codegen` (VM-independent backends:
+  `native`, `c99`, `wasm`/`wasm_rt`), `syla_vm`, `syla_stdlib`, `syla_cli`,
+  `syla_lsp`, `syla_diagnostics`, `syla_safety`, `syla_ai_bridge`.
 - Mission records live in `docs/reviews/SYLA-*-MISSION-STATE.md` and
   `docs/reviews/SYLA-*-ENGINEERING-REPORT.md`.
 
@@ -19,11 +40,11 @@ adopted after SYLA-006 (2026-12-05).
 ```
 cargo check --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-SYLE_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast
-cargo build --release --locked --bin syle
+SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast
+cargo build --release --locked --bin syla
 ```
 
-`SYLE_REQUIRE_CC=1` makes a missing host C compiler a hard failure rather than a
+`SYLA_REQUIRE_CC=1` makes a missing host C compiler a hard failure rather than a
 skip, so C99 execution is genuinely exercised. Do not weaken, skip or delete a
 test to make a gate pass.
 

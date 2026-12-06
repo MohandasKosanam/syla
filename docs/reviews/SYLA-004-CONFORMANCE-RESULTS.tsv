@@ -1,3 +1,4 @@
+# Identity note (SYLA-IDENTITY-001): this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
 area	objective	classification	evidence	limitation
 phase1	Loop ownership dataflow	IMPLEMENTED_AND_VERIFIED	loop_ownership.rs (16 tests: unconditional/while/conditional/continue/break/nested/field/generic/?/borrow/zero-iteration)	conditional reinitialization merges to MaybeMoved and is rejected (conservative)
 phase1	E0305 semantics	IMPLEMENTED_AND_VERIFIED	back-edge check + post-loop merge; conformance.rs and ownership_intelligence.rs unchanged	documented in LANGUAGE_SPEC/SEMANTICS/DIAGNOSTICS/EXECUTION_MODEL

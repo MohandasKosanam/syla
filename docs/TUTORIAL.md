@@ -1,34 +1,34 @@
-# Syle Programming Language Tutorial
+# SYLA Programming Language Tutorial
 
-Welcome to **Syle (`.syla`)** — a deterministic, human-oriented, ownership-safe compiled language that unifies Controlled English, mathematical expressions, conventional syntax, and hybrid combinations on a single compiler pipeline.
+Welcome to **SYLA (`.syla`)** — a deterministic, human-oriented, ownership-safe compiled language that unifies Controlled English, mathematical expressions, conventional syntax, and hybrid combinations on a single compiler pipeline.
 
 ---
 
 ## 1. Building & Installing the Toolchain
 
-Syle compiles with zero external Rust crates using only the Rust toolchain (`std`):
+SYLA compiles with zero external Rust crates using only the Rust toolchain (`std`):
 
 ```bash
-cargo build --release --bin syle
-./target/release/syle version
+cargo build --release --bin syla
+./target/release/syla version
 ```
 
 Optional WebAssembly execution verification uses Node.js (`node`).
 
 ---
 
-## 2. Scaffolding a Project (`syle init`)
+## 2. Scaffolding a Project (`syla init`)
 
-Create a new manifest-backed Syle workspace:
+Create a new manifest-backed SYLA workspace:
 
 ```bash
-syle init hello_syle
-cd hello_syle
+syla init hello_syla
+cd hello_syla
 ```
 
 This generates:
 
-- `syle.toml` — edition pinning (`2026`), module search paths, and `[capabilities]` security policy
+- `syla.toml` — edition pinning (`2026`), module search paths, and `[capabilities]` security policy
 - `src/main.syla` — executable entry file
 - `tests/basic_test.syla` — built-in `Test` suite
 - `.gitignore`
@@ -36,9 +36,9 @@ This generates:
 Run, check, and test your project directly from anywhere inside it:
 
 ```bash
-syle check
-syle run
-syle test
+syla check
+syla run
+syla test
 ```
 
 ---
@@ -47,7 +47,7 @@ syle test
 
 All four expression styles parse into an equivalent AST and lower to identical Common IR:
 
-```syle
+```syla
 Edition 2026.
 
 // 1. Controlled English
@@ -74,12 +74,12 @@ Ungrammatical or ambiguous English prose (e.g. `Make the application better.`) i
 
 ## 4. Ownership, Borrowing & Cloning
 
-Syle enforces memory safety statically at compile time without a garbage collector (`E0301`–`E0306`):
+SYLA enforces memory safety statically at compile time without a garbage collector (`E0301`–`E0306`):
 
 - **Immutable by default**: Use `Let mutable x be ...` or `let mut x = ...` when mutation or exclusive borrows are required.
 - **Move vs Borrow vs Clone**:
 
-```syle
+```syla
 Let items be [10, 20, 30].
 
 // Multiple shared borrows allowed concurrently
@@ -95,7 +95,7 @@ Yield copy_items.
 
 ## 5. Records, Choices, Pattern Matching & `?` Error Handling
 
-```syle
+```syla
 Edition 2026.
 
 Define record Rectangle with
@@ -133,17 +133,17 @@ Yield pipeline(100, 5).unwrap_or(-1).
 
 ## 6. Capability Security & Sandboxing
 
-Privileged APIs require explicit static declarations (`E0401`/`E0402`) and obey runtime & `syle.toml` sandbox policies (`E0403`):
+Privileged APIs require explicit static declarations (`E0401`/`E0402`) and obey runtime & `syla.toml` sandbox policies (`E0403`):
 
-```syle
+```syla
 Edition 2026.
 Require capability FileRead, FileWrite.
 
-_w = fs::write_file("notes.txt", "hello syle").
+_w = fs::write_file("notes.txt", "hello syla").
 Yield fs::read_file("notes.txt").unwrap_or("error").
 ```
 
-In `syle.toml`, restrict project capabilities cleanly:
+In `syla.toml`, restrict project capabilities cleanly:
 
 ```toml
 [capabilities]
@@ -154,7 +154,7 @@ deny = ["Network", "Process", "Ffi"]
 Or override dynamically via CLI flags:
 
 ```bash
-syle run app.syla --deny-capability FileWrite
+syla run app.syla --deny-capability FileWrite
 ```
 
 ---
@@ -163,31 +163,31 @@ syle run app.syla --deny-capability FileWrite
 
 - **Native machine code executable**:
   ```bash
-  syle build src/main.syla --target native -o app.exe
+  syla build src/main.syla --target native -o app.exe
   ```
 - **WebAssembly 1.0 (`.wasm` / `.wat`)**:
   ```bash
-  syle build src/main.syla --target wasm -o app.wasm
-  syle build src/main.syla --target wat -o app.wat
+  syla build src/main.syla --target wasm -o app.wasm
+  syla build src/main.syla --target wat -o app.wat
   ```
 - **Generate Markdown API docs & Mermaid dependency/capability graphs**:
   ```bash
-  syle doc src/ -o API.md
-  syle graph src/main.syla -o deps.mmd
+  syla doc src/ -o API.md
+  syla graph src/main.syla -o deps.mmd
   ```
 - **Normalize formatting**:
   ```bash
-  syle fmt src/main.syla --style english
+  syla fmt src/main.syla --style english
   ```
 
 ---
 
-## 8. Editor Setup (`syle lsp`, Multiline REPL & VS Code Extension)
+## 8. Editor Setup (`syla lsp`, Multiline REPL & VS Code Extension)
 
-Syle ships a zero-dependency Language Server (`syle lsp`) supporting live diagnostics, hover types/capabilities, go-to-definition, find references, document symbols, completion, quick-fix code actions, symbol rename, and formatting, alongside an interactive multiline REPL (`syle repl` with `:type`, `:ir`, and `:caps`).
+SYLA ships a zero-dependency Language Server (`syla lsp`) supporting live diagnostics, hover types/capabilities, go-to-definition, find references, document symbols, completion, quick-fix code actions, symbol rename, and formatting, alongside an interactive multiline REPL (`syla repl` with `:type`, `:ir`, and `:caps`).
 
 An installable VS Code extension is included under [`editors/vscode/`](../editors/vscode/):
 
-1. Ensure `syle` is on your `PATH` (or configure `"syle.server.path"` in VS Code settings).
-2. Symlink or copy `editors/vscode/` into `~/.vscode/extensions/syle-language` (or open `editors/vscode` and press `F5` in VS Code to launch an Extension Development Host).
+1. Ensure `syla` is on your `PATH` (or configure `"syla.server.path"` in VS Code settings).
+2. Symlink or copy `editors/vscode/` into `~/.vscode/extensions/syla-language` (or open `editors/vscode` and press `F5` in VS Code to launch an Extension Development Host).
 3. Open any `.syla` file for syntax highlighting, inline diagnostics, completions, quick-fixes, go-to-definition, rename, and format-on-save.

@@ -1,4 +1,4 @@
-# Syle Language Specification (Edition 2026 — Reference v1.0.0)
+# SYLA Language Specification (Edition 2026 — Reference v1.0.0)
 
 > See [`docs/COMPATIBILITY.md`](COMPATIBILITY.md) for feature stability tiers and [`docs/SECURITY.md`](SECURITY.md) for capability and host-boundary guarantees.
 
@@ -10,7 +10,7 @@
 ## 2. Unified Expression Styles
 
 ### Controlled English
-```syle
+```syla
 Let price be 500.
 Let quantity be 4.
 Calculate total as price multiplied by quantity.
@@ -18,7 +18,7 @@ Yield total.
 ```
 
 ### Conventional & Mathematical
-```syle
+```syla
 price = 500.
 quantity = 4.
 total = price * quantity.
@@ -26,7 +26,7 @@ Yield total.
 ```
 
 ### Explicit Type Annotations
-```syle
+```syla
 Let count be an integer with value 10.
 let rate: Float = 0.15.
 Let mutable sum be 0.
@@ -34,7 +34,7 @@ Define constant PI as 3.14159.
 ```
 
 ## 3. Ambiguity Guard
-Free-form ungrammatical English sentences (e.g., `Make the application better.`) are deterministically rejected with diagnostic `E0105`. Syle never guesses program intent via AI or heuristic fallbacks.
+Free-form ungrammatical English sentences (e.g., `Make the application better.`) are deterministically rejected with diagnostic `E0105`. SYLA never guesses program intent via AI or heuristic fallbacks.
 
 ## 4. Operators & Precedence (Lowest to Highest)
 1. Pipeline: `|>`
@@ -118,22 +118,22 @@ Declare required capabilities explicitly with `Require capability FileRead, File
 - Custom scoped rules: `Extend grammar rule "double <x>" => x * 2.` (validated against core keyword and duplicate rule collisions `E0152`).
 
 ## 10. Dynamic C-ABI FFI, Python Bridge & Packages
-- External C-ABI declarations (strictly gated by `Require capability Ffi.` and `[capabilities]` in `syle.toml`):
+- External C-ABI declarations (strictly gated by `Require capability Ffi.` and `[capabilities]` in `syla.toml`):
   - Conventional: `Extern "C" from "libname" fn add_i64(a: Integer, b: Integer) -> Integer.`
   - Controlled English: `Use foreign C function add_i64 from "libname" given a as Integer, b as Integer returning Integer.`
   - Supported C-ABI scalar/string types: `Integer` (`i64`), `Float` (`f64`), `Boolean` (`bool`), `Text`/`String` (`*const c_char`), `Unit` (`()`).
 - Python JSON bridge (`std::py`, strictly gated by `Require capability PythonHost.` — full unsandboxed child host Python interpreter boundary):
   - `py::eval_json(code, input_json) -> Result<String, String>`
   - `py::call(module, func, args_json) -> Result<String, String>`
-- Package management (`syle.toml` `[dependencies]` + `syle.lock`):
+- Package management (`syla.toml` `[dependencies]` + `syla.lock`):
   - Local path dependencies (`[dependencies] name = { path = "../dep", version = "0.1.0" }`).
-  - `syle pkg lock` writes deterministic SHA-256 `syle.lock`; `syle pkg audit` and compiler checks enforce transitive capability bounds against root `syle.toml`.
+  - `syla pkg lock` writes deterministic SHA-256 `syla.lock`; `syla pkg audit` and compiler checks enforce transitive capability bounds against root `syla.toml`.
 
 ## 11. Numeric, Conversion & Equality Semantics (normative)
 
 These rules are identical on the VM, the Rust-mediated native backend, the C99
 backend and the WebAssembly backend, and are covered by
-`crates/syle_cli/tests/semantic_edge_cases.rs`.
+`crates/syla_cli/tests/semantic_edge_cases.rs`.
 
 - `Integer` arithmetic (`+`, `-`, `*`, `**`) wraps modulo 2^64 (two's-complement).
   Wrapping is a specified result: `2 ** 63` is `-9223372036854775808`.
@@ -183,8 +183,8 @@ End.
   declaration, operator or cast reads input implicitly, and parsing never grants
   a capability. Host I/O failures surface as runtime errors rather than empty
   strings.
-- Redirection works unchanged: `printf '4\n6\n' | syle run program.syla`, and a
-  `syle.toml` `[capabilities]` policy or `--deny-capability Console` produces
+- Redirection works unchanged: `printf '4\n6\n' | syla run program.syla`, and a
+  `syla.toml` `[capabilities]` policy or `--deny-capability Console` produces
   `E0403` before any byte is read.
 
 ## 13. Function Values & Higher-Order Calls
@@ -260,7 +260,7 @@ state the allocator uses.
 - The frontend records every comment (`#`, `//`, `///`, `/* ... */`, including
   nested block comments) with its source span and whether it begins its own line.
   Comments are inert for type checking, ownership analysis, IR and execution.
-- `syle fmt` re-emits the canonical layout and re-inserts each comment verbatim: an
+- `syla fmt` re-emits the canonical layout and re-inserts each comment verbatim: an
   own-line comment is placed before the construct that follows it, at that
   construct's indentation; a trailing comment stays on the line of the statement it
   followed. Comments inside a single expression are placed adjacent to the

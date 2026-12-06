@@ -22,8 +22,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release compiler & export static WASM playground
         run: |
-          cargo build --release --bin syle
-          ./target/release/syle playground --export-static dist/playground
+          cargo build --release --bin syla
+          ./target/release/syla playground --export-static dist/playground
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

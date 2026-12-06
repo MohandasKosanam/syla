@@ -1,21 +1,21 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/syle_diagnostics",
-    "crates/syle_lexer",
-    "crates/syle_ast",
-    "crates/syle_parser",
-    "crates/syle_types",
-    "crates/syle_sema",
-    "crates/syle_safety",
-    "crates/syle_ir",
-    "crates/syle_opt",
-    "crates/syle_vm",
-    "crates/syle_codegen",
-    "crates/syle_stdlib",
-    "crates/syle_ai_bridge",
-    "crates/syle_lsp",
-    "crates/syle_cli",
+    "crates/syla_diagnostics",
+    "crates/syla_lexer",
+    "crates/syla_ast",
+    "crates/syla_parser",
+    "crates/syla_types",
+    "crates/syla_sema",
+    "crates/syla_safety",
+    "crates/syla_ir",
+    "crates/syla_opt",
+    "crates/syla_vm",
+    "crates/syla_codegen",
+    "crates/syla_stdlib",
+    "crates/syla_ai_bridge",
+    "crates/syla_lsp",
+    "crates/syla_cli",
 ]
 
 [workspace.package]
@@ -26,17 +26,17 @@ repository = "https://github.com/MohandasKosanam/syle-a"
 homepage = "https://mohandaskosanam.github.io/syle-a/"
 
 [workspace.dependencies]
-syle_diagnostics = { path = "crates/syle_diagnostics" }
-syle_lexer = { path = "crates/syle_lexer" }
-syle_ast = { path = "crates/syle_ast" }
-syle_parser = { path = "crates/syle_parser" }
-syle_types = { path = "crates/syle_types" }
-syle_sema = { path = "crates/syle_sema" }
-syle_safety = { path = "crates/syle_safety" }
-syle_ir = { path = "crates/syle_ir" }
-syle_opt = { path = "crates/syle_opt" }
-syle_vm = { path = "crates/syle_vm" }
-syle_codegen = { path = "crates/syle_codegen" }
-syle_stdlib = { path = "crates/syle_stdlib" }
-syle_ai_bridge = { path = "crates/syle_ai_bridge" }
-syle_lsp = { path = "crates/syle_lsp" }
+syla_diagnostics = { path = "crates/syla_diagnostics" }
+syla_lexer = { path = "crates/syla_lexer" }
+syla_ast = { path = "crates/syla_ast" }
+syla_parser = { path = "crates/syla_parser" }
+syla_types = { path = "crates/syla_types" }
+syla_sema = { path = "crates/syla_sema" }
+syla_safety = { path = "crates/syla_safety" }
+syla_ir = { path = "crates/syla_ir" }
+syla_opt = { path = "crates/syla_opt" }
+syla_vm = { path = "crates/syla_vm" }
+syla_codegen = { path = "crates/syla_codegen" }
+syla_stdlib = { path = "crates/syla_stdlib" }
+syla_ai_bridge = { path = "crates/syla_ai_bridge" }
+syla_lsp = { path = "crates/syla_lsp" }

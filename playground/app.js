@@ -1,4 +1,4 @@
-/* Syle Interactive Browser WASM Playground Client (zero external dependencies) */
+/* SYLA Interactive Browser WASM Playground Client (zero external dependencies) */
 (function () {
   "use strict";
 
@@ -38,14 +38,14 @@
     const stdinQueue = rawStdin ? rawStdin.split(/\r?\n/) : [];
     const imports = {
       env: {
-        syle_yield_i64: (v) => lines.push(v.toString()),
-        syle_yield_f64: (v) => lines.push(formatFloat(v)),
-        syle_yield_bool: (v) => lines.push(v !== 0 ? "true" : "false"),
-        syle_yield_str: (ptr, len) => {
+        syla_yield_i64: (v) => lines.push(v.toString()),
+        syla_yield_f64: (v) => lines.push(formatFloat(v)),
+        syla_yield_bool: (v) => lines.push(v !== 0 ? "true" : "false"),
+        syla_yield_str: (ptr, len) => {
           const slice = new Uint8Array(mem.buffer, ptr, len);
           lines.push(decoder.decode(slice));
         },
-        syle_read_line: (promptPtr, promptLen, outPtr, outCap) => {
+        syla_read_line: (promptPtr, promptLen, outPtr, outCap) => {
           const promptText =
             promptLen > 0
               ? decoder.decode(new Uint8Array(mem.buffer, promptPtr, promptLen))
@@ -149,7 +149,7 @@
       if (matched) {
         result = matched;
       } else {
-        setStatus("Static mode: select a pre-compiled example or run `syle playground` locally for live editing", "err");
+        setStatus("Static mode: select a pre-compiled example or run `syla playground` locally for live editing", "err");
         return;
       }
     } else {
@@ -245,7 +245,7 @@
         return;
       }
     } catch (_) {
-      // Fallback to static bundle when hosted without `syle playground` server
+      // Fallback to static bundle when hosted without `syla playground` server
     }
 
     try {

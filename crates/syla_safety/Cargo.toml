@@ -1,0 +1,15 @@
+[package]
+name = "syla_safety"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+syla_diagnostics = { workspace = true }
+syla_ast = { workspace = true }
+syla_types = { workspace = true }
+syla_sema = { workspace = true }
+
+[dev-dependencies]
+syla_lexer = { workspace = true }
+syla_parser = { workspace = true }

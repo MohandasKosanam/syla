@@ -35,34 +35,34 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build release binary
-        run: cargo build --release --bin syle
+        run: cargo build --release --bin syla
 
       - name: Package release archive & SHA-256 (Unix)
         if: matrix.os != 'windows-latest'
         shell: bash
         run: |
           mkdir -p dist/pkg
-          cp target/release/syle dist/pkg/syle
+          cp target/release/syla dist/pkg/syla
           cp README.md LICENSE CHANGELOG.md dist/pkg/
-          tar -C dist/pkg -czf dist/syle-${{ github.ref_name }}-${{ matrix.target }}.tar.gz .
-          (cd dist && sha256sum syle-${{ github.ref_name }}-${{ matrix.target }}.tar.gz > syle-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256)
+          tar -C dist/pkg -czf dist/syla-${{ github.ref_name }}-${{ matrix.target }}.tar.gz .
+          (cd dist && sha256sum syla-${{ github.ref_name }}-${{ matrix.target }}.tar.gz > syla-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256)
 
       - name: Package release archive & SHA-256 (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/pkg | Out-Null
-          Copy-Item target/release/syle.exe dist/pkg/syle.exe
+          Copy-Item target/release/syla.exe dist/pkg/syla.exe
           Copy-Item README.md, LICENSE, CHANGELOG.md dist/pkg/
-          $zipPath = "dist/syle-${{ github.ref_name }}-${{ matrix.target }}.zip"
+          $zipPath = "dist/syla-${{ github.ref_name }}-${{ matrix.target }}.zip"
           Compress-Archive -Path dist/pkg/* -DestinationPath $zipPath -Force
           $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
-          "$hash  syle-${{ github.ref_name }}-${{ matrix.target }}.zip" | Set-Content "$zipPath.sha256"
+          "$hash  syla-${{ github.ref_name }}-${{ matrix.target }}.zip" | Set-Content "$zipPath.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
-          path: dist/syle-*
+          path: dist/syla-*
 
   package-vscode:
     runs-on: ubuntu-latest
@@ -72,11 +72,11 @@ jobs:
         with:
           node-version: "20"
       - name: Build VSIX bundle
-        run: node scripts/package-vscode.js dist/syle-language.vsix
+        run: node scripts/package-vscode.js dist/syla-language.vsix
       - uses: actions/upload-artifact@v4
         with:
           name: vscode-extension
-          path: dist/syle-language.vsix*
+          path: dist/syla-language.vsix*
 
   publish-release:
     needs: [build-release, package-vscode]

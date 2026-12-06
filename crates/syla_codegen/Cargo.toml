@@ -1,0 +1,11 @@
+[package]
+name = "syla_codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+syla_ast = { workspace = true }
+syla_diagnostics = { workspace = true }
+syla_ir = { workspace = true }
+syla_types = { workspace = true }

@@ -1,11 +1,13 @@
 # SYLA-006 — Performance baseline (2026-12-05)
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 First reproducible baseline recorded **before** any optimization work, so later
 changes can be compared against real numbers instead of impressions. Host:
-Windows, Git Bash, release compiler (`cargo build --release --locked --bin syle`).
+Windows, Git Bash, release compiler (`cargo build --release --locked --bin syla`).
 
 Reproduce with the commands below; every number is from the release binary
-`target/release/syle.exe` (5,927,424 bytes).
+`target/release/syla.exe` (5,927,424 bytes).
 
 ## 1. Compiler startup and end-to-end pipeline
 
@@ -14,11 +16,11 @@ Measured with wall-clock timestamps around N sequential process invocations
 
 | Workload | Command | Iterations | Mean |
 | --- | --- | ---: | ---: |
-| Compiler startup (`--version`) | `syle --version` | 20 | 102.88 ms |
-| Frontend + IR check, 08 | `syle check examples/08_self_hosting_mini_eval.syla` | 10 | 53.07 ms |
-| Frontend + IR check, 04 | `syle check examples/04_ownership_and_borrowing.syla` | 10 | 56.28 ms |
-| VM run, 08 | `syle run examples/08_self_hosting_mini_eval.syla` | 10 | 53.82 ms |
-| VM run, 02 | `syle run examples/02_control_flow_and_functions.syla` | 10 | 56.67 ms |
+| Compiler startup (`--version`) | `syla --version` | 20 | 102.88 ms |
+| Frontend + IR check, 08 | `syla check examples/08_self_hosting_mini_eval.syla` | 10 | 53.07 ms |
+| Frontend + IR check, 04 | `syla check examples/04_ownership_and_borrowing.syla` | 10 | 56.28 ms |
+| VM run, 08 | `syla run examples/08_self_hosting_mini_eval.syla` | 10 | 53.82 ms |
+| VM run, 02 | `syla run examples/02_control_flow_and_functions.syla` | 10 | 56.67 ms |
 
 Observation: startup dominates short runs. `check` and `run` are within noise of
 startup, so end-to-end numbers mostly measure process + frontend setup. Phase
@@ -26,7 +28,7 @@ breakdown requires compiler instrumentation (see §4).
 
 ## 2. Existing multi-backend execution benchmark
 
-`syle bench examples/08_self_hosting_mini_eval.syla -n 5`:
+`syla bench examples/08_self_hosting_mini_eval.syla -n 5`:
 
 | Backend | Time (ms) | Output parity |
 | --- | ---: | --- |
@@ -55,10 +57,10 @@ fix before claiming backend speedups.
 1. **Phase instrumentation.** Lexing, parsing, semantic analysis, ownership
    analysis, IR lowering, optimization and code generation are not timed
    separately. An opt-in timing report must be added to the pipeline first.
-2. **Separated build vs execution time** in `syle bench` (native/WASM currently
+2. **Separated build vs execution time** in `syla bench` (native/WASM currently
    include compilation).
 3. **Memory usage** is not measured; no allocator instrumentation exists.
-4. **C99 execution** is absent from `syle bench`.
+4. **C99 execution** is absent from `syla bench`.
 
 Until these are addressed, no speedup may be claimed. The numbers above are the
 baseline to compare against.
@@ -66,7 +68,7 @@ baseline to compare against.
 ## 5. Reproduction script
 
 ```sh
-S=./target/release/syle.exe
+S=./target/release/syla.exe
 run_n() { label=$1; n=$2; shift 2; t0=$(date +%s%N); i=0;
   while [ $i -lt $n ]; do "$@" >/dev/null 2>&1; i=$((i+1)); done;
   t1=$(date +%s%N); awk -v d=$((t1-t0)) -v n=$n -v l="$label" \
@@ -80,9 +82,9 @@ run_n run_08 10 "$S" run examples/08_self_hosting_mini_eval.syla
 ## 6. Phase instrumentation (added 2026-12-05)
 
 The pipeline now records a `PhaseTimings` value on every compilation
-(`crates/syle_cli/src/timing.rs`, field `CompilationUnit::timings`). Measurement
+(`crates/syla_cli/src/timing.rs`, field `CompilationUnit::timings`). Measurement
 is always on — two clock reads per phase boundary — and reporting is opt-in via
-`SYLE_TIMINGS=1`, so an instrumented run is the same binary and the same code
+`SYLA_TIMINGS=1`, so an instrumented run is the same binary and the same code
 path as a normal run.
 
 Phases: `lex`, `parse`, `modules` (dependency resolution + local module loading +
@@ -91,13 +93,13 @@ manifest edition check), `sema`, `safety` (ownership/borrow verification),
 not cover) and `total`.
 
 ```
-$ SYLE_TIMINGS=1 syle check examples/08_self_hosting_mini_eval.syla
+$ SYLA_TIMINGS=1 syla check examples/08_self_hosting_mini_eval.syla
 [timings] check lex=0.108ms parse=0.331ms modules=0.246ms sema=0.877ms safety=0.305ms lower=0.165ms optimize=0.125ms overhead=0.032ms total=2.188ms
 ```
 
 ### 6.1 Baseline phase distribution (release compiler, 4 benchmarks)
 
-`syle bench benchmarks -n 5 --timings`, optimized (`OptLevel::Standard`) build:
+`syla bench benchmarks -n 5 --timings`, optimized (`OptLevel::Standard`) build:
 
 | Benchmark | lex | parse | modules | sema | safety | lower | optimize | overhead | total |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -115,14 +117,14 @@ there is no observable speedup available in `lex`/`parse` at this scale.
 
 ## 7. Separated build vs execution (new harness, 2026-12-05)
 
-`syle bench` now measures artifact build time and artifact execution time
+`syla bench` now measures artifact build time and artifact execution time
 separately, adds ISO C99 to the comparison, and records generated artifact sizes.
 Build time is one measurement including the backend toolchain (`rustc`, host C
 compiler). Run time is the mean of `N` executions of the produced artifact; the
 VM figure is in-process execution of the IR module, so it excludes process
 startup while native/C99/WASM figures include it.
 
-`syle bench benchmarks -n 5`:
+`syla bench benchmarks -n 5`:
 
 | Benchmark | VM run | Native -O0 | Native -O2 | C99 -O2 | WASM node | Parity |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -161,7 +163,7 @@ closing rather than hiding.
 `-O2` process. Subtracting the ~103 ms startup baseline, native execution is
 ~304 ms against the VM's 154.5 ms: the native backend is *slower than the
 interpreter* on call-heavy code. The cause is visible in the generated Rust:
-every Syle call goes through `syle_dispatch("<name>", Vec<SyleVal>)`, which
+every SYLA call goes through `syla_dispatch("<name>", Vec<SylaVal>)`, which
 allocates a `Vec` per call and resolves the callee by string comparison. This is
 a measured, attributable cost — the target for the next optimization increment.
 
@@ -169,8 +171,8 @@ a measured, attributable cost — the target for the next optimization increment
 
 | Gap | Status |
 | --- | --- |
-| Phase instrumentation | **Closed.** `SYLE_TIMINGS`, always recorded, table above. |
-| Build vs execution separated in `syle bench` | **Closed.** Two tables; method stated in the report header. |
+| Phase instrumentation | **Closed.** `SYLA_TIMINGS`, always recorded, table above. |
+| Build vs execution separated in `syla bench` | **Closed.** Two tables; method stated in the report header. |
 | C99 absent from the harness | **Closed.** C99 column plus explicit limitation notes. |
 | Memory usage not measured | **Open.** Needs allocator instrumentation; no number is claimed. |
 
@@ -178,21 +180,21 @@ a measured, attributable cost — the target for the next optimization increment
 
 §7 was recorded without a warm-up; the first execution of a freshly written
 executable costs 3–4× its steady-state time on this host (OS/AV first touch), so
-those numbers measure startup and first-touch, not execution. `syle bench` now
+those numbers measure startup and first-touch, not execution. `syla bench` now
 performs one untimed warm-up run per process-based backend (`--warmup`, default
 1) and states it in the report header. **§9 supersedes §7.**
 
 ### 9.1 What changed
 
-In `crates/syle_codegen/src/native.rs`:
+In `crates/syla_codegen/src/native.rs`:
 
-1. Generated functions take `args: &[SyleVal]`; a call site passes a borrowed
+1. Generated functions take `args: &[SylaVal]`; a call site passes a borrowed
    temporary array. Previously each call built a `Vec` for the arguments.
-2. The register file is `[SyleVal; N] = [const { SyleVal::Unit }; N]` with `N`
-   fixed at code-generation time, instead of a heap `vec![SyleVal::Unit; N]`.
+2. The register file is `[SylaVal; N] = [const { SylaVal::Unit }; N]` with `N`
+   fixed at code-generation time, instead of a heap `vec![SylaVal::Unit; N]`.
    Functions with more than 512 registers keep the `Vec`.
 3. A named call to a function of the same module is a direct Rust call, not
-   `syle_dispatch("<name>", …)` with a string match. The dispatcher remains for
+   `syla_dispatch("<name>", …)` with a string match. The dispatcher remains for
    closures, methods, spawn and non-module names.
 
 ### 9.2 Measurement

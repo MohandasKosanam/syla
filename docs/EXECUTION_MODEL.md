@@ -1,9 +1,9 @@
-# Syle Execution Model
+# SYLA Execution Model
 
 Verified 2026-12-03 on Windows (`x86_64-pc-windows-msvc`) against the VM, native,
 WebAssembly (Node.js `v25.2.1`) and C99 (MSVC `19.44`).
 
-This document is normative for the execution terms Syle uses. It separates forms
+This document is normative for the execution terms SYLA uses. It separates forms
 of execution that are often conflated, states what each backend actually does,
 and lists what is deliberately not implemented.
 
@@ -11,11 +11,11 @@ and lists what is deliberately not implemented.
 
 ## 1. Terms
 
-| Term | Meaning in Syle | Status |
+| Term | Meaning in SYLA | Status |
 | --- | --- | --- |
 | **Sequential** | Statements run in source order on one thread. | Core semantics on every backend. |
 | **Concurrent** | Multiple tasks make progress independently; ordering between them is not guaranteed. | VM and native: real OS threads. WebAssembly: only under the explicit single-threaded profile, which is *not* concurrent. C99: rejected. |
-| **Parallel** | Concurrent work that may execute simultaneously on different cores. | VM and native use OS threads, so a host may run them in parallel. Syle guarantees concurrency and safe ownership transfer, not a specific degree of parallelism. |
+| **Parallel** | Concurrent work that may execute simultaneously on different cores. | VM and native use OS threads, so a host may run them in parallel. SYLA guarantees concurrency and safe ownership transfer, not a specific degree of parallelism. |
 | **Cooperative** | Tasks yield control explicitly and no task runs while another holds the interpreter. | Not implemented. `Yield` is console output, not a scheduler yield. |
 | **Asynchronous** | A computation suspends and resumes without dedicating a thread while suspended. | Not implemented. `await` joins a thread; it does not poll a future. |
 | **Event-driven** | A typed event value is dispatched to an explicit handler in queue order. | Supported in-language: typed `choice` events, a queue, and an explicit handler function (application 15). No implicit registration or prose inference. |
@@ -59,7 +59,7 @@ Capture validation is static: moved captures make later use of the same binding
 
 ### 2.1 Structured task scopes
 
-```syle
+```syla
 let outcome = TaskScope::run(fn(scope) {
     let a = scope.spawn(fn() { return 15. }).
     let b = scope.spawn(fn() { return 27. }).
@@ -134,7 +134,7 @@ deadlock freedom; a program that never drains a full channel blocks forever.
 
 | Backend | Sequential | Tasks / channels |
 | --- | --- | --- |
-| VM (`syle run`, `syle test`) | Yes | Real threads, full contract. |
+| VM (`syla run`, `syla test`) | Yes | Real threads, full contract. |
 | Native (`--target native`) | Yes | Real threads, full contract. |
 | WebAssembly (`--target wasm`) | Yes | Refused by default with `E0412`. The deterministic **single-threaded profile** is selected explicitly with `--execution-profile single-threaded`: spawn bodies run inline before the task value exists, `await` returns the stored result, channels are in-memory FIFO queues, and an empty `recv` traps. This profile makes no concurrency claim. |
 | C99 (`--target native-c`) | Yes | Rejected at runtime with an explicit unsupported-feature error; sequential C99 remains fully supported. |
@@ -176,7 +176,7 @@ memory model.
 
 Events are ordinary typed values, dispatched by an explicit ordered handler list:
 
-```syle
+```syla
 choice Event { Added(Integer), Removed(Integer), Reset }
 choice Handler { Guard, Apply, Audit }
 
@@ -230,15 +230,15 @@ exposed. Structured scopes plus cooperative cancellation cover the practical
 
 ## 10. Shared execution metadata and tooling
 
-The execution API is registered once in `syle_sema` (`add_fn` / `add_generic_fn`
+The execution API is registered once in `syla_sema` (`add_fn` / `add_generic_fn`
 for `Channel`, `TaskScope`, `CancellationToken` and `Concurrency::*`), and the
 type checker, safety analyzer, VM, native runtime, WASM runtime and LSP all
 consume that registry or mirror it deliberately:
 
-- `syle_sema` owns call signatures, parameter ownership modes and required
+- `syla_sema` owns call signatures, parameter ownership modes and required
   capabilities.
-- `syle_safety` owns capture and escape rules (`E0301`, `E0304`, `E0306`).
-- `syle_vm`, `syle_codegen` (native) and `syle_codegen/src/wasm_rt.rs` implement
+- `syla_safety` owns capture and escape rules (`E0301`, `E0304`, `E0306`).
+- `syla_vm`, `syla_codegen` (native) and `syla_codegen/src/wasm_rt.rs` implement
   the runtime contracts above; C99 rejects unsupported operations explicitly.
-- `syle_lsp` exposes the same methods for member completion and hover, including
+- `syla_lsp` exposes the same methods for member completion and hover, including
   the keyword-named `scope.spawn`, and indexes `.syla` documents.

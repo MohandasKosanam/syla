@@ -2,7 +2,7 @@ Edition 2026.
 
 Require capability FileRead, FileWrite.
 
-let payload = {"language": "Syle", "edition": "2026", "deterministic": "true"}.
+let payload = {"language": "SYLA", "edition": "2026", "deterministic": "true"}.
 let encoded = json::stringify(payload).
 Yield encoded.
 

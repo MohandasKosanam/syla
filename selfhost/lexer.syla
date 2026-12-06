@@ -2,7 +2,7 @@ Edition 2026.
 
 Use module token.
 
-// Self-hosting Syle compiler: Deterministic lexer.
+// Self-hosting SYLA compiler: Deterministic lexer.
 
 Define record LexOut with
     tokens: List<Tok>,

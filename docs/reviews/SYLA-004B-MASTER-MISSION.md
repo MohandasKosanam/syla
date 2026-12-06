@@ -1,5 +1,7 @@
 # SYLA-004B — Execution Architecture Completion, Source Identity Migration & GitHub Synchronization
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 - **Authorized Workspace:** `C:\Users\mohan\Downloads\syla`
 - **Project Identifier:** `SYLA`
 - **Target GitHub Repository:** `MohandasKosanam/syle-a` (`origin`)

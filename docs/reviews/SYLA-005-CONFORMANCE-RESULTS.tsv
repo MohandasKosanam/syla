@@ -1,4 +1,6 @@
 ID	Phase	Objective	Status	Evidence	Verification command
+
+# Identity note (SYLA-IDENTITY-001): this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
 A1	A	Channel constructors are generic in the element type	IMPLEMENTED_AND_VERIFIED	channel_typing::inferred_channel_element_type_is_fixed_by_first_send, inferred_bounded_channel_element_type_is_fixed_by_first_send	cargo test --locked -p syle_cli --test channel_typing
 A2	A	Explicitly annotated channels reject incompatible payloads	IMPLEMENTED_AND_VERIFIED	channel_typing::annotated_channel_rejects_incompatible_payload	cargo test --locked -p syle_cli --test channel_typing
 A3	A	Receive/result types track the element type	IMPLEMENTED_AND_VERIFIED	channel_typing::receive_result_is_typed_by_channel_element, channel_result_types_track_the_element_type	cargo test --locked -p syle_cli --test channel_typing

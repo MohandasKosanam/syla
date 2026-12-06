@@ -9,14 +9,14 @@ The canonical source file extension for **SYLA** is **`.syla`** (superseding `.s
   - `conformance/spec_suite.syla`
   - `benchmarks/*.syla`
   - `selfhost/*.syla`
-- **Compiler & CLI (`syle`)**:
-  - `syle init` generates `src/main.syla`, `tests/basic_test.syla`, and `syle.toml` with `entry = "src/main.syla"`.
-  - Direct invocation `syle <file.syla>`, `syle run`, `syle check`, `syle build`, `syle emit`, `syle fmt` (staging at `<file>.fmt.tmp`), `syle test`, `syle doc`, `syle graph`, `syle bench`, `syle pkg`, and `syle playground` operate on `.syla` canonically.
-- **Module & Package Resolution (`syle_cli` + `syle_lsp`)**:
+- **Compiler & CLI (`syla`)**:
+  - `syla init` generates `src/main.syla`, `tests/basic_test.syla`, and `syla.toml` with `entry = "src/main.syla"`.
+  - Direct invocation `syla <file.syla>`, `syla run`, `syla check`, `syla build`, `syla emit`, `syla fmt` (staging at `<file>.fmt.tmp`), `syla test`, `syla doc`, `syla graph`, `syla bench`, `syla pkg`, and `syla playground` operate on `.syla` canonically.
+- **Module & Package Resolution (`syla_cli` + `syla_lsp`)**:
   - Logical `Use module <name>` imports resolve `<name>.syla` canonically across the importer directory, dependency roots (`src/lib.syla`, `src/main.syla`), and `[paths].module_paths`.
-  - Project/directory discovery scans `.syla` files canonically (`syle test <dir>`, `syle bench`, `syle doc`, `syle playground`).
+  - Project/directory discovery scans `.syla` files canonically (`syla test <dir>`, `syla bench`, `syla doc`, `syla playground`).
 - **Tooling & Infrastructure**:
-  - VS Code extension (`editors/vscode/package.json`) registers `.syla` as primary extension (with `.syl` retained as legacy association), TextMate grammar remains mapped via `source.syle` (`language: "syle"` for LSP compatibility).
+  - VS Code extension (`editors/vscode/package.json`) registers `.syla` as primary extension (with `.syl` retained as legacy association), TextMate grammar remains mapped via `source.syla` (`language: "syla"` for LSP compatibility).
   - GitHub Actions CI (`conformance/spec_suite.syla`), `.gitattributes`, browser WASM playground UI, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `GEMINI.md`, and `docs/*.md` updated to `.syla`.
 
 ## Legacy `.syl` Compatibility Policy
@@ -45,7 +45,7 @@ Post-migration verification (recovery checkpoint, branch
 - `conformance`, `formatter_roundtrip`, `manifest_and_lsp`, `playground_and_bench`,
   `selfhost_bootstrap`, `backend_parity`, `applications`: all pass with `.syla`
   inputs on VM, native, C99 and WebAssembly profiles.
-- `syle init` scaffolding is exercised by the workspace tests and emits
+- `syla init` scaffolding is exercised by the workspace tests and emits
   `src/main.syla` / `tests/basic_test.syla` with `entry = "src/main.syla"`.
 
 ### Remaining limitations and removal conditions
@@ -54,7 +54,7 @@ Post-migration verification (recovery checkpoint, branch
   produces `W0001`, and a directory containing both `helper.syla` and
   `helper.syl` fails closed with `E0120`.
 - There is no automatic renamer for external user files; the diagnostic tells the
-  user what to rename, and `syle` never renames or overwrites a user file.
+  user what to rename, and `syla` never renames or overwrites a user file.
 - Removal condition for the fallback: after a documented deprecation window with
   no remaining in-repository `.syl` files (currently true) and no reported
   external breakage, delete the fallback and promote `W0001`/`E0120` guidance to

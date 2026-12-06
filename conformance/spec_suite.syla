@@ -200,7 +200,7 @@ Test "text utilities and string methods":
     Assert len(lines) == 2.
     Assert lines[1] == "beta".
     Assert text::lines("one\ntwo")[0] == "one".
-    Assert text::index_of("hello syle", "syle").unwrap_or(-1) == 6.
+    Assert text::index_of("hello syla", "syla").unwrap_or(-1) == 6.
     Assert "hello".index_of("xyz").is_none().
 End.
 

@@ -1,5 +1,7 @@
 # SYLA-004 Mission State
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 - **Workspace:** `C:\Users\mohan\Downloads\syla`
 - **Branch:** `syle-autonomous-correction`
 - **Base checkpoint:** `84d1234` (SYLA-003 close), working tree clean at start

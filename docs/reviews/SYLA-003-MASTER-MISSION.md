@@ -1,5 +1,7 @@
 # SYLA-003 Master Mission — God Mode Phase 3
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 Complete, self-contained statement of the SYLA-003 mission so a future agent can
 resume from the repository alone.
 

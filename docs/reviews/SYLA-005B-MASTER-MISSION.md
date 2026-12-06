@@ -1,5 +1,7 @@
 # SYLA-005B — Master mission (binary data & foreign interop)
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 **Branch:** `syle-autonomous-correction`  
 **Baseline HEAD:** `db5e07f` (SYLA-005 metrics checkpoint)  
 **Status:** COMPLETE (local checkpoints; nothing pushed)

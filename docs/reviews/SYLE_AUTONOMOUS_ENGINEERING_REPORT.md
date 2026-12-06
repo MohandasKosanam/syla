@@ -1,5 +1,7 @@
 # Syle Autonomous Engineering Audit Report (Phase A)
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 **Audit Date:** 2026-12-03  
 **Workspace Audited:** `C:\Users\mohan\Downloads\syla`  
 **Baseline Git Commit:** `e7c8b19` (`Release Syle v1.0.0 (Edition 2026)`)  

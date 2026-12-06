@@ -1,11 +1,11 @@
-diff --git a/crates/syle_codegen/src/c99.rs b/crates/syle_codegen/src/c99.rs
+diff --git a/crates/syla_codegen/src/c99.rs b/crates/syla_codegen/src/c99.rs
 index cc2a6e0..6f8fe90 100644
---- a/crates/syle_codegen/src/c99.rs
-+++ b/crates/syle_codegen/src/c99.rs
-@@ -1013,19 +1013,28 @@ static SyleVal syle_new_map(void) {
- static void syle_map_insert(SyleVal map, SyleVal key, SyleVal val) {
-     char *ks = syle_display(key);
-     SyleMap *m = map.u.map;
+--- a/crates/syla_codegen/src/c99.rs
++++ b/crates/syla_codegen/src/c99.rs
+@@ -1013,19 +1013,28 @@ static SylaVal syla_new_map(void) {
+ static void syla_map_insert(SylaVal map, SylaVal key, SylaVal val) {
+     char *ks = syla_display(key);
+     SylaMap *m = map.u.map;
 +    size_t pos = m->len;
      for (size_t i = 0; i < m->len; i++) {
 -        if (strcmp(m->entries[i].key, ks) == 0) {
@@ -22,7 +22,7 @@ index cc2a6e0..6f8fe90 100644
      }
      if (m->len >= m->cap) {
          m->cap *= 2;
-         m->entries = (SyleEntry *)realloc(m->entries, sizeof(SyleEntry) * m->cap);
+         m->entries = (SylaEntry *)realloc(m->entries, sizeof(SylaEntry) * m->cap);
      }
 -    m->entries[m->len].key = ks;
 -    m->entries[m->len].val = val;
@@ -34,34 +34,34 @@ index cc2a6e0..6f8fe90 100644
      m->len++;
  }
  
-@@ -1179,8 +1188,55 @@ static bool syle_val_eq(SyleVal a, SyleVal b) {
-         case SYLE_T_CHAR: return a.u.ch == b.u.ch;
-         case SYLE_T_STR: return strcmp(a.u.str, b.u.str) == 0;
-         case SYLE_T_UNIT: return true;
-+        case SYLE_T_LIST:
-+        case SYLE_T_TUPLE:
+@@ -1179,8 +1188,55 @@ static bool syla_val_eq(SylaVal a, SylaVal b) {
+         case SYLA_T_CHAR: return a.u.ch == b.u.ch;
+         case SYLA_T_STR: return strcmp(a.u.str, b.u.str) == 0;
+         case SYLA_T_UNIT: return true;
++        case SYLA_T_LIST:
++        case SYLA_T_TUPLE:
 +            if (a.u.list->len != b.u.list->len) return false;
 +            for (size_t i = 0; i < a.u.list->len; i++) {
-+                if (!syle_val_eq(a.u.list->items[i], b.u.list->items[i])) return false;
++                if (!syla_val_eq(a.u.list->items[i], b.u.list->items[i])) return false;
 +            }
 +            return true;
-+        case SYLE_T_SET:
++        case SYLA_T_SET:
 +            if (a.u.list->len != b.u.list->len) return false;
 +            for (size_t i = 0; i < a.u.list->len; i++) {
 +                bool found = false;
 +                for (size_t j = 0; j < b.u.list->len; j++) {
-+                    if (syle_val_eq(a.u.list->items[i], b.u.list->items[j])) { found = true; break; }
++                    if (syla_val_eq(a.u.list->items[i], b.u.list->items[j])) { found = true; break; }
 +                }
 +                if (!found) return false;
 +            }
 +            return true;
-+        case SYLE_T_MAP:
++        case SYLA_T_MAP:
 +            if (a.u.map->len != b.u.map->len) return false;
 +            for (size_t i = 0; i < a.u.map->len; i++) {
 +                bool found = false;
 +                for (size_t j = 0; j < b.u.map->len; j++) {
 +                    if (strcmp(a.u.map->entries[i].key, b.u.map->entries[j].key) == 0) {
-+                        if (!syle_val_eq(a.u.map->entries[i].val, b.u.map->entries[j].val)) return false;
++                        if (!syla_val_eq(a.u.map->entries[i].val, b.u.map->entries[j].val)) return false;
 +                        found = true;
 +                        break;
 +                    }
@@ -69,13 +69,13 @@ index cc2a6e0..6f8fe90 100644
 +                if (!found) return false;
 +            }
 +            return true;
-+        case SYLE_T_RECORD:
++        case SYLA_T_RECORD:
 +            if (strcmp(a.u.rec->type_name, b.u.rec->type_name) != 0 || a.u.rec->len != b.u.rec->len) return false;
 +            for (size_t i = 0; i < a.u.rec->len; i++) {
 +                bool found = false;
 +                for (size_t j = 0; j < b.u.rec->len; j++) {
 +                    if (strcmp(a.u.rec->fields[i].key, b.u.rec->fields[j].key) == 0) {
-+                        if (!syle_val_eq(a.u.rec->fields[i].val, b.u.rec->fields[j].val)) return false;
++                        if (!syla_val_eq(a.u.rec->fields[i].val, b.u.rec->fields[j].val)) return false;
 +                        found = true;
 +                        break;
 +                    }
@@ -83,243 +83,243 @@ index cc2a6e0..6f8fe90 100644
 +                if (!found) return false;
 +            }
 +            return true;
-         case SYLE_T_VARIANT:
+         case SYLA_T_VARIANT:
 -            if (strcmp(a.u.var->variant, b.u.var->variant) != 0 || a.u.var->len != b.u.var->len) return false;
 +            if (strcmp(a.u.var->choice, b.u.var->choice) != 0
 +                || strcmp(a.u.var->variant, b.u.var->variant) != 0
 +                || a.u.var->len != b.u.var->len) return false;
-             for (size_t i = 0; i < a.u.var->len; i++) if (!syle_val_eq(a.u.var->payload[i], b.u.var->payload[i])) return false;
+             for (size_t i = 0; i < a.u.var->len; i++) if (!syla_val_eq(a.u.var->payload[i], b.u.var->payload[i])) return false;
              return true;
          default: return false;
-@@ -1198,15 +1254,26 @@ static SyleVal syle_binop(SyleBinOp op, SyleVal l, SyleVal r) {
-     if (l.tag == SYLE_T_INT && r.tag == SYLE_T_INT) {
+@@ -1198,15 +1254,26 @@ static SylaVal syla_binop(SylaBinOp op, SylaVal l, SylaVal r) {
+     if (l.tag == SYLA_T_INT && r.tag == SYLA_T_INT) {
          int64_t a = l.u.i, b = r.u.i;
          switch (op) {
--            case SYLE_OP_ADD: return syle_int(a + b);
--            case SYLE_OP_SUB: return syle_int(a - b);
--            case SYLE_OP_MUL: return syle_int(a * b);
--            case SYLE_OP_DIV: if (b == 0) syle_fail("Division by zero"); return syle_int(a / b);
--            case SYLE_OP_MOD: if (b == 0) syle_fail("Modulo by zero"); return syle_int(a % b);
-+            case SYLE_OP_ADD: return syle_int((int64_t)((uint64_t)a + (uint64_t)b));
-+            case SYLE_OP_SUB: return syle_int((int64_t)((uint64_t)a - (uint64_t)b));
-+            case SYLE_OP_MUL: return syle_int((int64_t)((uint64_t)a * (uint64_t)b));
-+            case SYLE_OP_DIV:
-+                if (b == 0) syle_fail("Runtime error: division by zero");
-+                if (a == INT64_MIN && b == -1) syle_fail("Runtime error: signed integer division overflow");
-+                return syle_int(a / b);
-+            case SYLE_OP_MOD:
-+                if (b == 0) syle_fail("Runtime error: modulo by zero");
-+                if (a == INT64_MIN && b == -1) return syle_int(0);
-+                return syle_int(a % b);
-             case SYLE_OP_POW: {
+-            case SYLA_OP_ADD: return syla_int(a + b);
+-            case SYLA_OP_SUB: return syla_int(a - b);
+-            case SYLA_OP_MUL: return syla_int(a * b);
+-            case SYLA_OP_DIV: if (b == 0) syla_fail("Division by zero"); return syla_int(a / b);
+-            case SYLA_OP_MOD: if (b == 0) syla_fail("Modulo by zero"); return syla_int(a % b);
++            case SYLA_OP_ADD: return syla_int((int64_t)((uint64_t)a + (uint64_t)b));
++            case SYLA_OP_SUB: return syla_int((int64_t)((uint64_t)a - (uint64_t)b));
++            case SYLA_OP_MUL: return syla_int((int64_t)((uint64_t)a * (uint64_t)b));
++            case SYLA_OP_DIV:
++                if (b == 0) syla_fail("Runtime error: division by zero");
++                if (a == INT64_MIN && b == -1) syla_fail("Runtime error: signed integer division overflow");
++                return syla_int(a / b);
++            case SYLA_OP_MOD:
++                if (b == 0) syla_fail("Runtime error: modulo by zero");
++                if (a == INT64_MIN && b == -1) return syla_int(0);
++                return syla_int(a % b);
+             case SYLA_OP_POW: {
 -                int64_t acc = 1;
 -                for (int64_t k = 0; k < b; k++) acc *= a;
--                return syle_int(acc);
-+                if (b < 0) syle_fail("Runtime error: negative exponent for integer power");
+-                return syla_int(acc);
++                if (b < 0) syla_fail("Runtime error: negative exponent for integer power");
 +                uint64_t base = (uint64_t)a, exp = (uint64_t)b, acc = 1ULL;
 +                while (exp > 0ULL) {
 +                    if (exp & 1ULL) acc *= base;
 +                    exp >>= 1;
 +                    if (exp > 0ULL) base *= base;
 +                }
-+                return syle_int((int64_t)acc);
++                return syla_int((int64_t)acc);
              }
-             case SYLE_OP_EQ: return syle_bool(a == b);
-             case SYLE_OP_NE: return syle_bool(a != b);
-@@ -1217,13 +1284,14 @@ static SyleVal syle_binop(SyleBinOp op, SyleVal l, SyleVal r) {
+             case SYLA_OP_EQ: return syla_bool(a == b);
+             case SYLA_OP_NE: return syla_bool(a != b);
+@@ -1217,13 +1284,14 @@ static SylaVal syla_binop(SylaBinOp op, SylaVal l, SylaVal r) {
              default: break;
          }
      }
--    if ((l.tag == SYLE_T_FLOAT || l.tag == SYLE_T_INT) && (r.tag == SYLE_T_FLOAT || r.tag == SYLE_T_INT)) {
--        double a = syle_as_float(l), b = syle_as_float(r);
-+    if (l.tag == SYLE_T_FLOAT && r.tag == SYLE_T_FLOAT) {
+-    if ((l.tag == SYLA_T_FLOAT || l.tag == SYLA_T_INT) && (r.tag == SYLA_T_FLOAT || r.tag == SYLA_T_INT)) {
+-        double a = syla_as_float(l), b = syla_as_float(r);
++    if (l.tag == SYLA_T_FLOAT && r.tag == SYLA_T_FLOAT) {
 +        double a = l.u.f, b = r.u.f;
          switch (op) {
-             case SYLE_OP_ADD: return syle_float(a + b);
-             case SYLE_OP_SUB: return syle_float(a - b);
-             case SYLE_OP_MUL: return syle_float(a * b);
--            case SYLE_OP_DIV: if (b == 0.0) syle_fail("Division by zero"); return syle_float(a / b);
-+            case SYLE_OP_DIV: if (b == 0.0) syle_fail("Runtime error: floating-point division by zero"); return syle_float(a / b);
-+            case SYLE_OP_MOD: return syle_float(fmod(a, b));
-             case SYLE_OP_POW: return syle_float(pow(a, b));
-             case SYLE_OP_EQ: return syle_bool(a == b);
-             case SYLE_OP_NE: return syle_bool(a != b);
-@@ -1234,6 +1302,15 @@ static SyleVal syle_binop(SyleBinOp op, SyleVal l, SyleVal r) {
+             case SYLA_OP_ADD: return syla_float(a + b);
+             case SYLA_OP_SUB: return syla_float(a - b);
+             case SYLA_OP_MUL: return syla_float(a * b);
+-            case SYLA_OP_DIV: if (b == 0.0) syla_fail("Division by zero"); return syla_float(a / b);
++            case SYLA_OP_DIV: if (b == 0.0) syla_fail("Runtime error: floating-point division by zero"); return syla_float(a / b);
++            case SYLA_OP_MOD: return syla_float(fmod(a, b));
+             case SYLA_OP_POW: return syla_float(pow(a, b));
+             case SYLA_OP_EQ: return syla_bool(a == b);
+             case SYLA_OP_NE: return syla_bool(a != b);
+@@ -1234,6 +1302,15 @@ static SylaVal syla_binop(SylaBinOp op, SylaVal l, SylaVal r) {
              default: break;
          }
      }
-+    if (l.tag == SYLE_T_CHAR && r.tag == SYLE_T_CHAR) {
++    if (l.tag == SYLA_T_CHAR && r.tag == SYLA_T_CHAR) {
 +        uint32_t a = l.u.ch, b = r.u.ch;
-+        if (op == SYLE_OP_EQ) return syle_bool(a == b);
-+        if (op == SYLE_OP_NE) return syle_bool(a != b);
-+        if (op == SYLE_OP_LT) return syle_bool(a < b);
-+        if (op == SYLE_OP_LE) return syle_bool(a <= b);
-+        if (op == SYLE_OP_GT) return syle_bool(a > b);
-+        if (op == SYLE_OP_GE) return syle_bool(a >= b);
++        if (op == SYLA_OP_EQ) return syla_bool(a == b);
++        if (op == SYLA_OP_NE) return syla_bool(a != b);
++        if (op == SYLA_OP_LT) return syla_bool(a < b);
++        if (op == SYLA_OP_LE) return syla_bool(a <= b);
++        if (op == SYLA_OP_GT) return syla_bool(a > b);
++        if (op == SYLA_OP_GE) return syla_bool(a >= b);
 +    }
-     if (l.tag == SYLE_T_STR && r.tag == SYLE_T_STR) {
+     if (l.tag == SYLA_T_STR && r.tag == SYLA_T_STR) {
          int cmp = strcmp(l.u.str, r.u.str);
-         if (op == SYLE_OP_EQ) return syle_bool(cmp == 0);
-@@ -1257,7 +1334,7 @@ static SyleVal syle_binop(SyleBinOp op, SyleVal l, SyleVal r) {
+         if (op == SYLA_OP_EQ) return syla_bool(cmp == 0);
+@@ -1257,7 +1334,7 @@ static SylaVal syla_binop(SylaBinOp op, SylaVal l, SylaVal r) {
  
- static SyleVal syle_unary(SyleUnOp op, SyleVal v) {
-     if (op == SYLE_UNOP_NEG) {
--        if (v.tag == SYLE_T_INT) return syle_int(-v.u.i);
-+        if (v.tag == SYLE_T_INT) return syle_int((int64_t)(0ULL - (uint64_t)v.u.i));
-         if (v.tag == SYLE_T_FLOAT) return syle_float(-v.u.f);
+ static SylaVal syla_unary(SylaUnOp op, SylaVal v) {
+     if (op == SYLA_UNOP_NEG) {
+-        if (v.tag == SYLA_T_INT) return syla_int(-v.u.i);
++        if (v.tag == SYLA_T_INT) return syla_int((int64_t)(0ULL - (uint64_t)v.u.i));
+         if (v.tag == SYLA_T_FLOAT) return syla_float(-v.u.f);
      }
-     if (op == SYLE_UNOP_NOT && v.tag == SYLE_T_BOOL) return syle_bool(!v.u.b);
-@@ -1268,7 +1345,12 @@ static SyleVal syle_unary(SyleUnOp op, SyleVal v) {
- static SyleVal syle_cast(SyleVal v, SyleTag target) {
-     if (target == SYLE_T_INT) {
-         if (v.tag == SYLE_T_INT) return v;
--        if (v.tag == SYLE_T_FLOAT) return syle_int((int64_t)v.u.f);
-+        if (v.tag == SYLE_T_FLOAT) {
+     if (op == SYLA_UNOP_NOT && v.tag == SYLA_T_BOOL) return syla_bool(!v.u.b);
+@@ -1268,7 +1345,12 @@ static SylaVal syla_unary(SylaUnOp op, SylaVal v) {
+ static SylaVal syla_cast(SylaVal v, SylaTag target) {
+     if (target == SYLA_T_INT) {
+         if (v.tag == SYLA_T_INT) return v;
+-        if (v.tag == SYLA_T_FLOAT) return syla_int((int64_t)v.u.f);
++        if (v.tag == SYLA_T_FLOAT) {
 +            if (!isfinite(v.u.f) || v.u.f < -9223372036854775808.0 || v.u.f >= 9223372036854775808.0) {
-+                syle_fail("Runtime error: cannot convert NaN or out-of-range Float to Integer");
++                syla_fail("Runtime error: cannot convert NaN or out-of-range Float to Integer");
 +            }
-+            return syle_int((int64_t)v.u.f);
++            return syla_int((int64_t)v.u.f);
 +        }
-         if (v.tag == SYLE_T_BOOL) return syle_int(v.u.b ? 1 : 0);
-         if (v.tag == SYLE_T_CHAR) return syle_int((int64_t)v.u.ch);
-         if (v.tag == SYLE_T_STR) {
-@@ -1286,7 +1368,17 @@ static SyleVal syle_cast(SyleVal v, SyleTag target) {
-     if (target == SYLE_T_FLOAT) {
-         if (v.tag == SYLE_T_FLOAT) return v;
-         if (v.tag == SYLE_T_INT) return syle_float((double)v.u.i);
--        if (v.tag == SYLE_T_STR) return syle_float(strtod(v.u.str, NULL));
-+        if (v.tag == SYLE_T_STR) {
+         if (v.tag == SYLA_T_BOOL) return syla_int(v.u.b ? 1 : 0);
+         if (v.tag == SYLA_T_CHAR) return syla_int((int64_t)v.u.ch);
+         if (v.tag == SYLA_T_STR) {
+@@ -1286,7 +1368,17 @@ static SylaVal syla_cast(SylaVal v, SylaTag target) {
+     if (target == SYLA_T_FLOAT) {
+         if (v.tag == SYLA_T_FLOAT) return v;
+         if (v.tag == SYLA_T_INT) return syla_float((double)v.u.i);
+-        if (v.tag == SYLA_T_STR) return syla_float(strtod(v.u.str, NULL));
++        if (v.tag == SYLA_T_STR) {
 +            const char *s = v.u.str;
 +            while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
-+            if (*s == 0) syle_fail("Invalid float conversion");
++            if (*s == 0) syla_fail("Invalid float conversion");
 +            char *endp = NULL;
 +            double val = strtod(s, &endp);
-+            if (endp == s) syle_fail("Invalid float conversion");
++            if (endp == s) syla_fail("Invalid float conversion");
 +            while (*endp == ' ' || *endp == '\t' || *endp == '\r' || *endp == '\n') endp++;
-+            if (*endp != 0) syle_fail("Invalid float conversion");
-+            return syle_float(val);
++            if (*endp != 0) syla_fail("Invalid float conversion");
++            return syla_float(val);
 +        }
      }
-     if (target == SYLE_T_BOOL) {
-         if (v.tag == SYLE_T_BOOL) return v;
-@@ -1298,7 +1390,16 @@ static SyleVal syle_cast(SyleVal v, SyleTag target) {
+     if (target == SYLA_T_BOOL) {
+         if (v.tag == SYLA_T_BOOL) return v;
+@@ -1298,7 +1390,16 @@ static SylaVal syla_cast(SylaVal v, SylaTag target) {
          free(s);
          return out;
      }
--    if (target == SYLE_T_CHAR && v.tag == SYLE_T_INT) return syle_char((uint32_t)v.u.i);
-+    if (target == SYLE_T_CHAR) {
-+        if (v.tag == SYLE_T_CHAR) return v;
-+        if (v.tag == SYLE_T_INT) {
+-    if (target == SYLA_T_CHAR && v.tag == SYLA_T_INT) return syla_char((uint32_t)v.u.i);
++    if (target == SYLA_T_CHAR) {
++        if (v.tag == SYLA_T_CHAR) return v;
++        if (v.tag == SYLA_T_INT) {
 +            if (v.u.i < 0 || v.u.i > 0x10FFFF || (v.u.i >= 0xD800 && v.u.i <= 0xDFFF)) {
-+                syle_fail("Invalid Unicode scalar value");
++                syla_fail("Invalid Unicode scalar value");
 +            }
-+            return syle_char((uint32_t)v.u.i);
++            return syla_char((uint32_t)v.u.i);
 +        }
 +    }
-+    syle_fail("Unsupported type cast in C99 backend");
++    syla_fail("Unsupported type cast in C99 backend");
      return v;
  }
  
-@@ -1375,7 +1476,7 @@ static SyleVal syle_builtin(const char *name, const SyleVal *args, size_t nargs)
-         SyleVal s = syle_new_list(4); s.tag = SYLE_T_SET; return s;
+@@ -1375,7 +1476,7 @@ static SylaVal syla_builtin(const char *name, const SylaVal *args, size_t nargs)
+         SylaVal s = syla_new_list(4); s.tag = SYLA_T_SET; return s;
      }
-     if (strcmp(name, "math::abs") == 0) return syle_float(fabs(syle_as_float(args[0])));
--    if (strcmp(name, "math::abs_int") == 0) { int64_t x = syle_as_int(args[0]); return syle_int(x < 0 ? -x : x); }
-+    if (strcmp(name, "math::abs_int") == 0) { int64_t x = syle_as_int(args[0]); return syle_int(x < 0 ? (int64_t)(0ULL - (uint64_t)x) : x); }
-     if (strcmp(name, "math::sqrt") == 0) return syle_float(sqrt(syle_as_float(args[0])));
-     if (strcmp(name, "math::pow") == 0) return syle_float(pow(syle_as_float(args[0]), syle_as_float(args[1])));
-     if (strcmp(name, "math::min") == 0) { int64_t a = syle_as_int(args[0]), b = syle_as_int(args[1]); return syle_int(a < b ? a : b); }
-@@ -1603,6 +1704,76 @@ static SyleVal syle_method(SyleVal recv, const char *method, const SyleVal *args
-             return syle_builtin("text::split_once", ba, 2);
+     if (strcmp(name, "math::abs") == 0) return syla_float(fabs(syla_as_float(args[0])));
+-    if (strcmp(name, "math::abs_int") == 0) { int64_t x = syla_as_int(args[0]); return syla_int(x < 0 ? -x : x); }
++    if (strcmp(name, "math::abs_int") == 0) { int64_t x = syla_as_int(args[0]); return syla_int(x < 0 ? (int64_t)(0ULL - (uint64_t)x) : x); }
+     if (strcmp(name, "math::sqrt") == 0) return syla_float(sqrt(syla_as_float(args[0])));
+     if (strcmp(name, "math::pow") == 0) return syla_float(pow(syla_as_float(args[0]), syla_as_float(args[1])));
+     if (strcmp(name, "math::min") == 0) { int64_t a = syla_as_int(args[0]), b = syla_as_int(args[1]); return syla_int(a < b ? a : b); }
+@@ -1603,6 +1704,76 @@ static SylaVal syla_method(SylaVal recv, const char *method, const SylaVal *args
+             return syla_builtin("text::split_once", ba, 2);
          }
      }
-+    if (recv.tag == SYLE_T_SET) {
-+        SyleList *s = recv.u.list;
-+        if (strcmp(method, "len") == 0) return syle_int((int64_t)s->len);
++    if (recv.tag == SYLA_T_SET) {
++        SylaList *s = recv.u.list;
++        if (strcmp(method, "len") == 0) return syla_int((int64_t)s->len);
 +        if (strcmp(method, "insert") == 0) {
 +            for (size_t i = 0; i < s->len; i++) {
-+                if (syle_val_eq(s->items[i], args[0])) return syle_bool(false);
++                if (syla_val_eq(s->items[i], args[0])) return syla_bool(false);
 +            }
-+            syle_list_push(recv, args[0]);
-+            return syle_bool(true);
++            syla_list_push(recv, args[0]);
++            return syla_bool(true);
 +        }
 +        if (strcmp(method, "contains") == 0) {
 +            for (size_t i = 0; i < s->len; i++) {
-+                if (syle_val_eq(s->items[i], args[0])) return syle_bool(true);
++                if (syla_val_eq(s->items[i], args[0])) return syla_bool(true);
 +            }
-+            return syle_bool(false);
++            return syla_bool(false);
 +        }
 +        if (strcmp(method, "remove") == 0) {
 +            for (size_t i = 0; i < s->len; i++) {
-+                if (syle_val_eq(s->items[i], args[0])) {
++                if (syla_val_eq(s->items[i], args[0])) {
 +                    for (size_t j = i + 1; j < s->len; j++) s->items[j - 1] = s->items[j];
 +                    s->len--;
-+                    return syle_bool(true);
++                    return syla_bool(true);
 +                }
 +            }
-+            return syle_bool(false);
++            return syla_bool(false);
 +        }
 +        if (strcmp(method, "to_list") == 0) {
-+            SyleVal out = syle_new_list(s->len);
-+            for (size_t i = 0; i < s->len; i++) syle_list_push(out, s->items[i]);
++            SylaVal out = syla_new_list(s->len);
++            for (size_t i = 0; i < s->len; i++) syla_list_push(out, s->items[i]);
 +            return out;
 +        }
 +    }
-+    if (recv.tag == SYLE_T_MAP) {
-+        SyleMap *m = recv.u.map;
-+        if (strcmp(method, "len") == 0) return syle_int((int64_t)m->len);
++    if (recv.tag == SYLA_T_MAP) {
++        SylaMap *m = recv.u.map;
++        if (strcmp(method, "len") == 0) return syla_int((int64_t)m->len);
 +        if (strcmp(method, "contains_key") == 0) {
-+            char *ks = syle_display(args[0]);
++            char *ks = syla_display(args[0]);
 +            bool found = false;
 +            for (size_t i = 0; i < m->len; i++) {
 +                if (strcmp(m->entries[i].key, ks) == 0) { found = true; break; }
 +            }
 +            free(ks);
-+            return syle_bool(found);
++            return syla_bool(found);
 +        }
 +        if (strcmp(method, "keys") == 0) {
-+            SyleVal out = syle_new_list(m->len);
-+            for (size_t i = 0; i < m->len; i++) syle_list_push(out, syle_str(m->entries[i].key));
++            SylaVal out = syla_new_list(m->len);
++            for (size_t i = 0; i < m->len; i++) syla_list_push(out, syla_str(m->entries[i].key));
 +            return out;
 +        }
 +        if (strcmp(method, "values") == 0) {
-+            SyleVal out = syle_new_list(m->len);
-+            for (size_t i = 0; i < m->len; i++) syle_list_push(out, m->entries[i].val);
++            SylaVal out = syla_new_list(m->len);
++            for (size_t i = 0; i < m->len; i++) syla_list_push(out, m->entries[i].val);
 +            return out;
 +        }
 +        if (strcmp(method, "remove") == 0) {
-+            char *ks = syle_display(args[0]);
++            char *ks = syla_display(args[0]);
 +            for (size_t i = 0; i < m->len; i++) {
 +                if (strcmp(m->entries[i].key, ks) == 0) {
-+                    SyleVal val = m->entries[i].val;
++                    SylaVal val = m->entries[i].val;
 +                    free(m->entries[i].key);
 +                    for (size_t j = i + 1; j < m->len; j++) m->entries[j - 1] = m->entries[j];
 +                    m->len--;
 +                    free(ks);
-+                    return syle_new_variant("Option", "Some", &val, 1);
++                    return syla_new_variant("Option", "Some", &val, 1);
 +                }
 +            }
 +            free(ks);
-+            return syle_new_variant("Option", "None", NULL, 0);
++            return syla_new_variant("Option", "None", NULL, 0);
 +        }
 +    }
-     if (recv.tag == SYLE_T_VARIANT) {
-         if (strcmp(method, "is_ok") == 0) return syle_bool(strcmp(recv.u.var->variant, "Ok") == 0);
-         if (strcmp(method, "is_err") == 0) return syle_bool(strcmp(recv.u.var->variant, "Err") == 0);
-diff --git a/crates/syle_codegen/src/native.rs b/crates/syle_codegen/src/native.rs
+     if (recv.tag == SYLA_T_VARIANT) {
+         if (strcmp(method, "is_ok") == 0) return syla_bool(strcmp(recv.u.var->variant, "Ok") == 0);
+         if (strcmp(method, "is_err") == 0) return syla_bool(strcmp(recv.u.var->variant, "Err") == 0);
+diff --git a/crates/syla_codegen/src/native.rs b/crates/syla_codegen/src/native.rs
 index cdf51d1..d31590f 100644
---- a/crates/syle_codegen/src/native.rs
-+++ b/crates/syle_codegen/src/native.rs
-@@ -1103,9 +1103,19 @@ fn syle_binop(op: &str, l: &SyleVal, r: &SyleVal) -> SyleVal {
-             "Add" => SyleVal::Int(a.wrapping_add(*b)),
-             "Sub" => SyleVal::Int(a.wrapping_sub(*b)),
-             "Mul" => SyleVal::Int(a.wrapping_mul(*b)),
--            "Div" => if *b == 0 { syle_fail("Runtime error: division by zero"); } else { SyleVal::Int(a / b) },
--            "Mod" => if *b == 0 { syle_fail("Runtime error: modulo by zero"); } else { SyleVal::Int(a % b) },
--            "Pow" => if *b < 0 { SyleVal::Float((*a as f64).powf(*b as f64)) } else { SyleVal::Int(a.wrapping_pow(*b as u32)) },
-+            "Div" => if *b == 0 { syle_fail("Runtime error: division by zero"); } else if *a == i64::MIN && *b == -1 { syle_fail("Runtime error: signed integer division overflow"); } else { SyleVal::Int(a.wrapping_div(*b)) },
-+            "Mod" => if *b == 0 { syle_fail("Runtime error: modulo by zero"); } else { SyleVal::Int(a.wrapping_rem(*b)) },
-+            "Pow" => if *b < 0 { syle_fail("Runtime error: negative exponent for integer power"); } else {
+--- a/crates/syla_codegen/src/native.rs
++++ b/crates/syla_codegen/src/native.rs
+@@ -1103,9 +1103,19 @@ fn syla_binop(op: &str, l: &SylaVal, r: &SylaVal) -> SylaVal {
+             "Add" => SylaVal::Int(a.wrapping_add(*b)),
+             "Sub" => SylaVal::Int(a.wrapping_sub(*b)),
+             "Mul" => SylaVal::Int(a.wrapping_mul(*b)),
+-            "Div" => if *b == 0 { syla_fail("Runtime error: division by zero"); } else { SylaVal::Int(a / b) },
+-            "Mod" => if *b == 0 { syla_fail("Runtime error: modulo by zero"); } else { SylaVal::Int(a % b) },
+-            "Pow" => if *b < 0 { SylaVal::Float((*a as f64).powf(*b as f64)) } else { SylaVal::Int(a.wrapping_pow(*b as u32)) },
++            "Div" => if *b == 0 { syla_fail("Runtime error: division by zero"); } else if *a == i64::MIN && *b == -1 { syla_fail("Runtime error: signed integer division overflow"); } else { SylaVal::Int(a.wrapping_div(*b)) },
++            "Mod" => if *b == 0 { syla_fail("Runtime error: modulo by zero"); } else { SylaVal::Int(a.wrapping_rem(*b)) },
++            "Pow" => if *b < 0 { syla_fail("Runtime error: negative exponent for integer power"); } else {
 +                let mut base = *a;
 +                let mut exp = *b as u64;
 +                let mut acc: i64 = 1;
@@ -328,33 +328,33 @@ index cdf51d1..d31590f 100644
 +                    exp >>= 1;
 +                    if exp > 0 { base = base.wrapping_mul(base); }
 +                }
-+                SyleVal::Int(acc)
++                SylaVal::Int(acc)
 +            },
-             "Eq" => SyleVal::Bool(a == b),
-             "NotEq" => SyleVal::Bool(a != b),
-             "Lt" => SyleVal::Bool(a < b),
-@@ -1176,7 +1186,7 @@ fn syle_cast(v: &SyleVal, target: &str) -> SyleVal {
+             "Eq" => SylaVal::Bool(a == b),
+             "NotEq" => SylaVal::Bool(a != b),
+             "Lt" => SylaVal::Bool(a < b),
+@@ -1176,7 +1186,7 @@ fn syla_cast(v: &SylaVal, target: &str) -> SylaVal {
      match target {
          "Int" => match v {
-             SyleVal::Int(i) => SyleVal::Int(*i),
--            SyleVal::Float(f) => SyleVal::Int(*f as i64),
-+            SyleVal::Float(f) => if !f.is_finite() || *f < -9223372036854775808.0 || *f >= 9223372036854775808.0 { syle_fail("Runtime error: cannot convert NaN or out-of-range Float to Integer"); } else { SyleVal::Int(*f as i64) },
-             SyleVal::Bool(b) => SyleVal::Int(if *b { 1 } else { 0 }),
-             SyleVal::Char(c) => SyleVal::Int(*c as i64),
-             SyleVal::Str(s) => SyleVal::Int(s.trim().parse().unwrap_or_else(|e| syle_fail(&format!("Invalid integer conversion: {}", e)))),
-@@ -1196,7 +1206,7 @@ fn syle_cast(v: &SyleVal, target: &str) -> SyleVal {
-         "String" => SyleVal::Str(v.display()),
+             SylaVal::Int(i) => SylaVal::Int(*i),
+-            SylaVal::Float(f) => SylaVal::Int(*f as i64),
++            SylaVal::Float(f) => if !f.is_finite() || *f < -9223372036854775808.0 || *f >= 9223372036854775808.0 { syla_fail("Runtime error: cannot convert NaN or out-of-range Float to Integer"); } else { SylaVal::Int(*f as i64) },
+             SylaVal::Bool(b) => SylaVal::Int(if *b { 1 } else { 0 }),
+             SylaVal::Char(c) => SylaVal::Int(*c as i64),
+             SylaVal::Str(s) => SylaVal::Int(s.trim().parse().unwrap_or_else(|e| syla_fail(&format!("Invalid integer conversion: {}", e)))),
+@@ -1196,7 +1206,7 @@ fn syla_cast(v: &SylaVal, target: &str) -> SylaVal {
+         "String" => SylaVal::Str(v.display()),
          "Char" => match v {
-             SyleVal::Char(c) => SyleVal::Char(*c),
--            SyleVal::Int(i) => SyleVal::Char(char::from_u32(*i as u32).unwrap_or_else(|| syle_fail("Invalid Unicode scalar value"))),
-+            SyleVal::Int(i) => SyleVal::Char(if *i >= 0 && *i <= 0x10FFFF { char::from_u32(*i as u32) } else { None }.unwrap_or_else(|| syle_fail("Invalid Unicode scalar value"))),
-             other => syle_fail(&format!("Cannot cast `{}` to Character", other.type_name())),
+             SylaVal::Char(c) => SylaVal::Char(*c),
+-            SylaVal::Int(i) => SylaVal::Char(char::from_u32(*i as u32).unwrap_or_else(|| syla_fail("Invalid Unicode scalar value"))),
++            SylaVal::Int(i) => SylaVal::Char(if *i >= 0 && *i <= 0x10FFFF { char::from_u32(*i as u32) } else { None }.unwrap_or_else(|| syla_fail("Invalid Unicode scalar value"))),
+             other => syla_fail(&format!("Cannot cast `{}` to Character", other.type_name())),
          },
          _ => v.clone(),
-diff --git a/crates/syle_codegen/src/wasm_rt.rs b/crates/syle_codegen/src/wasm_rt.rs
+diff --git a/crates/syla_codegen/src/wasm_rt.rs b/crates/syla_codegen/src/wasm_rt.rs
 index 7dc1012..3c5c0cc 100644
---- a/crates/syle_codegen/src/wasm_rt.rs
-+++ b/crates/syle_codegen/src/wasm_rt.rs
+--- a/crates/syla_codegen/src/wasm_rt.rs
++++ b/crates/syla_codegen/src/wasm_rt.rs
 @@ -1769,17 +1769,11 @@ fn build_val_eq(rt: &RtIndices) -> WasmFunc {
      let pb1 = b.local(ValType::I64);
      let pb2 = b.local(ValType::I64);
@@ -2028,10 +2028,10 @@ index 7dc1012..3c5c0cc 100644
      for (name, is_min) in [("math::min", true), ("math::max", false)] {
          if let Some(&id) = pool.ids.get(name) {
              b.emit(WInstr::LocalGet(0));
-diff --git a/crates/syle_ir/src/lib.rs b/crates/syle_ir/src/lib.rs
+diff --git a/crates/syla_ir/src/lib.rs b/crates/syla_ir/src/lib.rs
 index b919dbb..b685056 100644
---- a/crates/syle_ir/src/lib.rs
-+++ b/crates/syle_ir/src/lib.rs
+--- a/crates/syla_ir/src/lib.rs
++++ b/crates/syla_ir/src/lib.rs
 @@ -1334,14 +1334,15 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                              else_bb: guard_fail_bb,
                          });
@@ -2051,10 +2051,10 @@ index b919dbb..b685056 100644
                      } else {
                          self.terminate(Terminator::Branch {
                              cond,
-diff --git a/crates/syle_opt/src/lib.rs b/crates/syle_opt/src/lib.rs
+diff --git a/crates/syla_opt/src/lib.rs b/crates/syla_opt/src/lib.rs
 index a994d38..76793cd 100644
---- a/crates/syle_opt/src/lib.rs
-+++ b/crates/syle_opt/src/lib.rs
+--- a/crates/syla_opt/src/lib.rs
++++ b/crates/syla_opt/src/lib.rs
 @@ -268,11 +268,11 @@ fn eliminate_dead_pure_instrs(func: &mut IrFunction, stats: &mut OptStats) {
              | IrInstr::UnaryOp { dst, .. } => used.contains(dst),
              IrInstr::BinOp {
@@ -2096,10 +2096,10 @@ index a994d38..76793cd 100644
              BinaryOp::Eq => Some(IrConst::Bool(a == b)),
              BinaryOp::NotEq => Some(IrConst::Bool(a != b)),
              BinaryOp::Lt => Some(IrConst::Bool(a < b)),
-diff --git a/crates/syle_parser/src/lib.rs b/crates/syle_parser/src/lib.rs
+diff --git a/crates/syla_parser/src/lib.rs b/crates/syla_parser/src/lib.rs
 index 0eec734..9eb79ea 100644
---- a/crates/syle_parser/src/lib.rs
-+++ b/crates/syle_parser/src/lib.rs
+--- a/crates/syla_parser/src/lib.rs
++++ b/crates/syla_parser/src/lib.rs
 @@ -254,6 +254,16 @@ impl<'a> Parser<'a> {
                  )
              });
@@ -2135,10 +2135,10 @@ index 0eec734..9eb79ea 100644
          }
          let mut arms = Vec::new();
          while !self.is_eof() {
-diff --git a/crates/syle_sema/src/lib.rs b/crates/syle_sema/src/lib.rs
+diff --git a/crates/syla_sema/src/lib.rs b/crates/syla_sema/src/lib.rs
 index 305bb88..9ca1350 100644
---- a/crates/syle_sema/src/lib.rs
-+++ b/crates/syle_sema/src/lib.rs
+--- a/crates/syla_sema/src/lib.rs
++++ b/crates/syla_sema/src/lib.rs
 @@ -941,7 +941,22 @@ impl SemanticAnalyzer {
                          self.method_bounds
                              .insert((canon_target.clone(), m.name.clone()), mbounds);
@@ -2175,10 +2175,10 @@ index 305bb88..9ca1350 100644
                          );
                      }
                  }
-diff --git a/crates/syle_vm/src/lib.rs b/crates/syle_vm/src/lib.rs
+diff --git a/crates/syla_vm/src/lib.rs b/crates/syla_vm/src/lib.rs
 index f557472..9f9b470 100644
---- a/crates/syle_vm/src/lib.rs
-+++ b/crates/syle_vm/src/lib.rs
+--- a/crates/syla_vm/src/lib.rs
++++ b/crates/syla_vm/src/lib.rs
 @@ -935,7 +935,13 @@ fn eval_cast(v: &Value, target: &CastKind) -> Result<Value, String> {
      match target {
          CastKind::Int => match val {

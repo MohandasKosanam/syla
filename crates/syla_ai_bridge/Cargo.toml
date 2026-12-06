@@ -1,0 +1,12 @@
+[package]
+name = "syla_ai_bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+syla_diagnostics = { workspace = true }
+syla_lexer = { workspace = true }
+syla_parser = { workspace = true }
+syla_sema = { workspace = true }
+syla_safety = { workspace = true }

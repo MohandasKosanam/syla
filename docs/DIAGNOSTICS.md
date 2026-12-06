@@ -1,6 +1,6 @@
-# Syle Diagnostic Reference (`E0001`–`E0415`)
+# SYLA Diagnostic Reference (`E0001`–`E0415`)
 
-Every error produced by the Syle compiler and toolchain has a stable diagnostic code, structured byte/line/column span, human-readable message, and machine-readable JSON representation (`--diagnostic-format json`).
+Every error produced by the SYLA compiler and toolchain has a stable diagnostic code, structured byte/line/column span, human-readable message, and machine-readable JSON representation (`--diagnostic-format json`).
 
 ---
 
@@ -51,7 +51,7 @@ Let good be 12.5.
 | `E0150` | Invalid grammar extension syntax | Malformed `Extend grammar rule "..." => ...`. |
 | `E0151` | Unknown grammar extension | Unregistered `Use extension "..."` bundle. |
 | `E0152` | Ambiguous grammar extension | Rule collides with core keyword or duplicate rule. |
-| `E0160` | Edition mismatch | `.syla` `Edition` differs from `syle.toml` `[package].edition`. |
+| `E0160` | Edition mismatch | `.syla` `Edition` differs from `syla.toml` `[package].edition`. |
 | `W0001` | Deprecated `.syl` source extension | Explicit legacy `.syl` input or fallback module resolved; migrate file extension to `.syla`. |
 
 **Examples (`E0105`, `E0107`, `E0160`):**
@@ -155,9 +155,9 @@ End.
 
 | Code | Title | Cause |
 | --- | --- | --- |
-| `E0401` | Missing required capability | Calling `fs::*`, `net::*`, `sys::*`, `py::*`, `time::*`, `Channel::new`, or `Extern "C"` without required `Require capability ...` (`FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `PythonHost`, `Time`, `Concurrency`, `Ffi`, or `Console`) or outside `syle.toml` `[capabilities].allow`. |
-| `E0402` | Unknown security capability | Unrecognized capability name in `Require capability ...` or `syle.toml`. |
-| `E0403` | Capability denied by sandbox / audit | Capability blocked by `syle.toml` `[capabilities].deny`, `--deny-capability`, or a transitive `[dependencies]` capability policy violation. |
+| `E0401` | Missing required capability | Calling `fs::*`, `net::*`, `sys::*`, `py::*`, `time::*`, `Channel::new`, or `Extern "C"` without required `Require capability ...` (`FileRead`, `FileWrite`, `Network`, `SystemEnv`, `Process`, `PythonHost`, `Time`, `Concurrency`, `Ffi`, or `Console`) or outside `syla.toml` `[capabilities].allow`. |
+| `E0402` | Unknown security capability | Unrecognized capability name in `Require capability ...` or `syla.toml`. |
+| `E0403` | Capability denied by sandbox / audit | Capability blocked by `syla.toml` `[capabilities].deny`, `--deny-capability`, or a transitive `[dependencies]` capability policy violation. |
 | `E0412` | Unsupported WebAssembly execution profile | A program using `spawn`, `await` or channels is built for `wasm`/`wat` without `--execution-profile single-threaded`, or with `--execution-profile concurrent`, which WebAssembly cannot provide. |
 | `E0413` | Unsupported foreign ABI | A foreign declaration names an ABI other than `C` (for example `Extern "stdcall" ...`), which has no defined contract. Only the `C` ABI is supported. |
 | `E0414` | Unsupported foreign ABI type | A foreign parameter or return type has no defined C representation (`List`, `Map`, `Set`, `Option`, `Result`, `Record`, `Choice`, `Character`, `Task`, `Channel`, ...). Supported: `Integer`, `Float`, `Boolean`, `Text`/`String`, and `Unit` as a return type. Previously such a signature was silently lowered to an integer word. |

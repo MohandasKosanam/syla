@@ -1,5 +1,7 @@
 # SYLA-004 — God Mode Phase 4: Master Mission
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 Workspace: `C:\Users\mohan\Downloads\syla`
 Branch at start: `syle-autonomous-correction`, HEAD `84d1234`, clean tree.
 Baseline reported by SYLA-003: 178 workspace tests, Clippy clean, release build

@@ -1,4 +1,6 @@
 id	phase	area	backend_or_surface	cases	passed	failed	evidence
+
+# Identity note (SYLA-IDENTITY-001): this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
 1	A	source extension .syla	CLI + module resolver + LSP	2	2	0	cargo test --locked --test source_extension_migration
 2	A	canonical sources tracked	repository	51 files	51	0	git ls-files '*.syla' = 51, '*.syl' = 0
 3	A	formatter round trip	VM/format	5	5	0	cargo test --locked --test formatter_roundtrip

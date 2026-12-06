@@ -1,5 +1,7 @@
 # SYLA-006 — Engineering report
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 ## Summary
 
 WASM `Bytes` is now genuinely implemented (not stubbed) and verified by execution
@@ -19,11 +21,11 @@ engineering acceptance policy is persisted in `AGENTS.md`.
 | Programs executed | VM, native, WASM (Node 25.2.1), C99 (`native-c`) |
 | Semantics verified | 8 acceptance tests with independent expectations; 49-observation spec |
 | Cross-backend conformance | App 23 + spec identical on all four; app 24 identical on VM/native/C99 |
-| Regression qualification | 263 passed, 0 failed, 0 ignored with `SYLE_REQUIRE_CC=1` |
+| Regression qualification | 263 passed, 0 failed, 0 ignored with `SYLA_REQUIRE_CC=1` |
 
 Exact test counts:
 
-- `cargo test --workspace --locked --no-fail-fast` (with `SYLE_REQUIRE_CC=1`):
+- `cargo test --workspace --locked --no-fail-fast` (with `SYLA_REQUIRE_CC=1`):
   263 passed, 0 failed, 0 ignored across 58 test binaries.
 - New suite `wasm_bytes_semantics`: 8 tests, all passing, all stub-sensitive.
 
@@ -31,7 +33,7 @@ Gates:
 
 - `cargo check --workspace --locked`: exit 0
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`: exit 0
-- `cargo build --release --locked --bin syle`: exit 0
+- `cargo build --release --locked --bin syla`: exit 0
 
 ## Classification
 

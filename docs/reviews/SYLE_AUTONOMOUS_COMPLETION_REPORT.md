@@ -1,5 +1,7 @@
 # Syle Autonomous Completion Report
 
+> **Identity note (SYLA-IDENTITY-001):** this record predates the SYLA identity migration. Commands, crate names, environment variables and project file names quoted below are the historical `syle` spellings that were actually executed at the time. Current equivalents use `syla` — see `docs/IDENTITY_MIGRATION.md`.
+
 **Final Status:** `AUTONOMOUS_COMPLETION_VERIFIED`  
 *(All locally verifiable compiler, language-core, security, architecture, documentation, WASM/VM/Native, and CI objectives completed and verified; host C99 binary execution was skipped locally solely because no C compiler is installed on this Windows host and is enforced on Linux/macOS in CI via `SYLE_REQUIRE_CC=1`.)*
 

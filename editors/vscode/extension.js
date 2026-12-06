@@ -1,20 +1,20 @@
-// Zero-dependency VS Code stdio client for `syle lsp` (JSON-RPC 2.0 with Content-Length framing).
+// Zero-dependency VS Code stdio client for `syla lsp` (JSON-RPC 2.0 with Content-Length framing).
 const cp = require('child_process');
 const vscode = require('vscode');
 
-class SyleLspClient {
+class SylaLspClient {
   constructor(command, workspaceFolders) {
     this.command = command;
     this.workspaceFolders = workspaceFolders || [];
     this.nextId = 1;
     this.pending = new Map();
     this.buffer = Buffer.alloc(0);
-    this.diagnostics = vscode.languages.createDiagnosticCollection('syle');
+    this.diagnostics = vscode.languages.createDiagnosticCollection('syla');
     this.proc = cp.spawn(this.command, ['lsp'], { stdio: ['pipe', 'pipe', 'pipe'] });
 
     this.proc.stdout.on('data', (chunk) => this._onData(chunk));
     this.proc.stderr.on('data', (chunk) => {
-      console.error('[syle-lsp]', chunk.toString('utf8'));
+      console.error('[syla-lsp]', chunk.toString('utf8'));
     });
   }
 
@@ -37,7 +37,7 @@ class SyleLspClient {
       try {
         this._handleMessage(JSON.parse(body));
       } catch (e) {
-        console.error('[syle-lsp] invalid JSON:', e);
+        console.error('[syla-lsp] invalid JSON:', e);
       }
     }
   }
@@ -64,7 +64,7 @@ class SyleLspClient {
           : vscode.DiagnosticSeverity.Error;
         const diag = new vscode.Diagnostic(range, d.message, sev);
         diag.code = d.code;
-        diag.source = 'syle';
+        diag.source = 'syla';
         return diag;
       });
       this.diagnostics.set(uri, list);
@@ -142,17 +142,17 @@ function toWorkspaceEdit(we) {
 }
 
 async function activate(context) {
-  const cfg = vscode.workspace.getConfiguration('syle');
-  const serverPath = cfg.get('server.path', 'syle');
-  client = new SyleLspClient(serverPath, vscode.workspace.workspaceFolders);
+  const cfg = vscode.workspace.getConfiguration('syla');
+  const serverPath = cfg.get('server.path', 'syla');
+  client = new SylaLspClient(serverPath, vscode.workspace.workspaceFolders);
   await client.start();
 
   for (const doc of vscode.workspace.textDocuments) {
-    if (doc.languageId === 'syle') {
+    if (doc.languageId === 'syla') {
       client.notify('textDocument/didOpen', {
         textDocument: {
           uri: doc.uri.toString(),
-          languageId: 'syle',
+          languageId: 'syla',
           version: doc.version,
           text: doc.getText(),
         },
@@ -160,17 +160,17 @@ async function activate(context) {
     }
   }
 
-  const selector = { language: 'syle', scheme: 'file' };
+  const selector = { language: 'syla', scheme: 'file' };
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((doc) => {
-      if (doc.languageId === 'syle') {
+      if (doc.languageId === 'syla') {
         client.notify('textDocument/didOpen', {
-          textDocument: { uri: doc.uri.toString(), languageId: 'syle', version: doc.version, text: doc.getText() },
+          textDocument: { uri: doc.uri.toString(), languageId: 'syla', version: doc.version, text: doc.getText() },
         });
       }
     }),
     vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.languageId === 'syle') {
+      if (e.document.languageId === 'syla') {
         client.notify('textDocument/didChange', {
           textDocument: { uri: e.document.uri.toString(), version: e.document.version },
           contentChanges: [{ text: e.document.getText() }],
@@ -178,7 +178,7 @@ async function activate(context) {
       }
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      if (doc.languageId === 'syle') {
+      if (doc.languageId === 'syla') {
         client.notify('textDocument/didClose', {
           textDocument: { uri: doc.uri.toString() },
         });
