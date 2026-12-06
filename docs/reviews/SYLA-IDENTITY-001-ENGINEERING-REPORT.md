@@ -5,7 +5,9 @@
 canonical SYLA across compiler, runtime, CLI, crates, environment, tooling,
 documentation and build infrastructure — with no change to language semantics.
 **Local result:** `SYLA_IDENTITY_MIGRATION_VERIFIED`
-**Remote result:** `SYLA_GITHUB_IDENTITY_MIGRATION_PENDING_AUTHORIZATION`
+**Remote result:** `SYLA_GITHUB_IDENTITY_MIGRATION_VERIFIED` (rename executed
+under SYLA-IDENTITY-002). Push and CI evidence live in
+`docs/reviews/SYLA-IDENTITY-002-ENGINEERING-REPORT.md`
 
 ## 1. Method
 
@@ -175,9 +177,10 @@ editor language identity or packaging configuration.
 
 ## 5. Honest limitations
 
-- The GitHub rename, remote settings, push and CI execution were **not** performed;
-  they need explicit authorization. Remote status is therefore
-  `SYLA_GITHUB_IDENTITY_MIGRATION_PENDING_AUTHORIZATION`.
+- The GitHub rename and settings were performed later, under SYLA-IDENTITY-002,
+  once the founder authorized them; this report describes the local half of the
+  work. Remote push and CI evidence are recorded in the 002 report rather than here,
+  so this record never claims remote facts it did not observe.
 - The legacy compatibility paths exist because removing them immediately would
   break existing local projects and build scripts; they are scheduled for removal
   and their removal is a single helper plus tests.

@@ -3,7 +3,9 @@
 **Updated:** 2026-12-06
 **Branch:** `syle-autonomous-correction` (name pre-migration, retained)
 **Status:** `SYLA_IDENTITY_MIGRATION_VERIFIED` (local)
-**Remote status:** `SYLA_GITHUB_IDENTITY_MIGRATION_PENDING_AUTHORIZATION`
+**Remote status:** `SYLA_GITHUB_IDENTITY_MIGRATION_VERIFIED` (renamed to
+`MohandasKosanam/syla` under SYLA-IDENTITY-002; push and CI evidence are recorded
+in `docs/reviews/SYLA-IDENTITY-002-ENGINEERING-REPORT.md`)
 
 ## Starting state
 
@@ -69,13 +71,15 @@ workspace suite; `syla fmt` formats; `syla lsp` starts on stdio.
 
 ## Not done / open items
 
-- GitHub repository rename, remote settings, push and CI observation — need explicit
-  authorization. Careful preparation is complete.
+- GitHub repository rename is **done** (SYLA-IDENTITY-002):
+  `MohandasKosanam/syla`, description, homepage and `origin` updated, active URLs
+  migrated. Push and CI observation are recorded separately in the 002 report.
 - Development branch still named `syle-autonomous-correction` because the remote
-  branch carries that name.
-- Repository URLs in `Cargo.toml`, README, installers, the VS Code manifest and
-  `docs/SOURCE_EXTENSION_MIGRATION.md` intentionally keep the literal `syle-a` slug
-  until the rename happens.
+  branch carries that name; renaming it would need its own authorization.
+- `docs/SOURCE_EXTENSION_MIGRATION.md` mentions that branch name, not the old
+  repository slug.
+- Archived verification logs under `docs/reviews/logs/` deliberately keep the
+  `syle` commands they were captured with (see the README there).
 
 ## Local checkpoints
 

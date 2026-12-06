@@ -102,26 +102,45 @@ actually executed at the time. That applies to `docs/reviews/SYLA-002-*` through
 migration. Each carries or is covered by a note that it predates the rename.
 Commands quoted there are historical; the current equivalents use `syla`.
 
-## 6. Repository rename: prepared, not executed
+## 6. Repository rename: executed (SYLA-IDENTITY-002)
 
-The GitHub repository is still `MohandasKosanam/syle-a`. The intended canonical
-repository is `MohandasKosanam/syla`. Everything below is prepared locally and
-requires explicit authorization before any remote action:
+The GitHub repository `MohandasKosanam/syle-a` was **renamed**, not recreated, so
+its identity, stars, issues, releases and history are preserved. It is now:
 
-1. Confirm `MohandasKosanam/syla` is available (or that the existing repository
-   is the one being renamed) — the GitHub rename keeps redirects for the old URL.
-2. Rename the repository in GitHub settings; do not create a second repository
-   and do not change visibility.
-3. Update, in one commit: `[workspace.package] repository`/`homepage` in
-   `Cargo.toml`, README install and playground links, installer `SYLA_REPO`
-   defaults, the VS Code `repository` field, workflow badges and any
-   `raw.githubusercontent.com/.../syle-a/...` URLs.
-4. Decide on the development branch name. `syle-autonomous-correction` is
-   referenced by `.github/workflows/ci.yml`; renaming it locally without renaming
-   it remotely would desynchronize CI, so it keeps its name until the push is
-   authorized.
-5. Push nothing until the founder authorizes the push; CI results can only be
-   claimed after observing an actual workflow run.
+- Canonical URL: <https://github.com/MohandasKosanam/syla>
+- Canonical git remote: `https://github.com/MohandasKosanam/syla.git`
+- Default branch: `main` (unchanged)
+- Visibility: public (unchanged)
+- Description: *SYLA — Human Expression. Machine Precision. Deterministic compiled
+  language with Controlled English, mathematical and conventional syntax on one
+  static type system.*
+- Homepage: <https://mohandaskosanam.github.io/syla/>
+
+Performed with explicit founder authorization, in this order: audit of the outgoing
+commit range for secrets and sensitive artifacts, confirmation that the target name
+was free, rename through the GitHub CLI, local `origin` re-pointed at the canonical
+URL, repository description and homepage updated, then every active URL updated in
+one commit.
+
+### What changed and what did not
+
+| Item | State |
+| --- | --- |
+| Repository name | `syle-a` → `syla` |
+| `origin` remote | re-pointed at the canonical URL |
+| GitHub Pages | moved with the repository: `mohandaskosanam.github.io/syla/` answers 200, the old `/syle-a/` path answers 404, so every playground link was updated |
+| `github.com/MohandasKosanam/syle-a` web URL | redirects 301 to the new name |
+| `raw.githubusercontent.com/.../syle-a/...` | **not** updated automatically — README install one-liners now use `.../syla/...` |
+| Default branch | unchanged (`main`) |
+| Development branch name | unchanged (`syle-autonomous-correction`); it is remote-backed and referenced by `.github/workflows/ci.yml` |
+| Active URLs in `Cargo.toml`, README, installers, VS Code manifest | canonical `syla` |
+| Historical records (`SYLA-002`…`SYLA-006`, `SYLE_*`) | keep the literal `syle-a` they were written with |
+
+Renaming the development branch, publishing packages or extensions, creating
+releases, or merging into `main` were **not** performed and are not authorized.
 
 **Local migration status:** `SYLA_IDENTITY_MIGRATION_VERIFIED`.
-**Remote status:** `SYLA_GITHUB_IDENTITY_MIGRATION_PENDING_AUTHORIZATION`.
+**Remote rename status:** `SYLA_GITHUB_IDENTITY_MIGRATION_VERIFIED`.
+**Push status:** `PENDING` (development branch only; `main` untouched).
+**Remote CI status:** recorded in
+`docs/reviews/SYLA-IDENTITY-002-ENGINEERING-REPORT.md`.

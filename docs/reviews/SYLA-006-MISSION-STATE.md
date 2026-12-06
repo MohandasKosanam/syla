@@ -298,3 +298,18 @@ exit 0.
 
 Next objective: mutable caller-owned output buffers for foreign calls, then
 opaque foreign-resource handles with ownership and cleanup.
+
+## Repository identity synchronized (2026-12-06, SYLA-IDENTITY-002)
+
+The GitHub repository was renamed from `MohandasKosanam/syle-a` to
+`MohandasKosanam/syla` with explicit founder authorization, and this development
+branch is now published to it. Local `origin`, `Cargo.toml` repository/homepage,
+README install and playground links, installer `SYLA_REPO` defaults and the VS Code
+manifest use the canonical URL. Archived logs keep the commands they were captured
+with, and the historical mission records keep the repository spelling they were
+written under.
+
+This changes where the code lives, not what it does: the gates for this checkpoint
+were re-run with the canonical `syla` compiler and `SYLA_REQUIRE_CC=1`, and the
+SYLA-006 objective queue is unchanged. Next objective remains mutable caller-owned
+output buffers for foreign calls, then opaque foreign-resource handles.

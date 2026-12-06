@@ -5,7 +5,7 @@
 set -eu
 
 VERSION="${SYLA_VERSION:-v1.0.0}"
-REPO="${SYLA_REPO:-MohandasKosanam/syle-a}"
+REPO="${SYLA_REPO:-MohandasKosanam/syla}"
 INSTALL_DIR="${SYLA_INSTALL_DIR:-$HOME/.local/bin}"
 FROM_SOURCE=0
 

@@ -8,7 +8,7 @@
 param(
     [switch]$FromSource,
     [string]$Version = "v1.0.0",
-    [string]$Repo = "MohandasKosanam/syle-a",
+    [string]$Repo = "MohandasKosanam/syla",
     [string]$InstallDir = "$env:LOCALAPPDATA\syla\bin"
 )
 

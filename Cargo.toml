@@ -22,8 +22,8 @@ members = [
 version = "1.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/MohandasKosanam/syle-a"
-homepage = "https://mohandaskosanam.github.io/syle-a/"
+repository = "https://github.com/MohandasKosanam/syla"
+homepage = "https://mohandaskosanam.github.io/syla/"
 
 [workspace.dependencies]
 syla_diagnostics = { path = "crates/syla_diagnostics" }

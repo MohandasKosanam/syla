@@ -22,8 +22,9 @@ Set by SYLA-IDENTITY-001; see `docs/IDENTITY_MIGRATION.md` and
   explicit migration documentation and justified compatibility code. A change that
   reintroduces it into active branding, crates, commands, environment variables or
   tooling is a defect; `crates/syla_cli/tests/identity.rs` guards it.
-- The GitHub repository is still `syle-a`; repository URLs keep that literal slug
-  until the rename is authorized.
+- Canonical repository: `https://github.com/MohandasKosanam/syla` (formerly
+  `syle-a`; the old web URL redirects). Active URLs must use `syla`. Historical
+  engineering records keep the `syle-a` spelling they were written with.
 
 ## Language and layout
 

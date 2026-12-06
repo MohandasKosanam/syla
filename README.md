@@ -2,8 +2,8 @@
 
 **Human Expression. Machine Precision.**
 
-- **Repository**: [github.com/MohandasKosanam/syle-a](https://github.com/MohandasKosanam/syle-a)
-- **Live Browser WASM Playground**: [mohandaskosanam.github.io/syle-a](https://mohandaskosanam.github.io/syle-a/)
+- **Repository**: [github.com/MohandasKosanam/syla](https://github.com/MohandasKosanam/syla)
+- **Live Browser WASM Playground**: [mohandaskosanam.github.io/syla](https://mohandaskosanam.github.io/syla/)
 
 SYLA is a general-purpose, deterministic, **zero-external-Cargo-dependency** programming language toolchain implemented in Rust (Rust standard library only). It unifies three core statement dialects (**Controlled English**, **mathematical notation**, and **conventional syntax**) — composable statement-by-statement in **hybrid** programs — on top of a single static type system, move/borrow checker with NLL expiry, capability authorization model, Common Register/CFG IR, deterministic VM, handwritten WebAssembly 1.0 binary backend, Rust-emitted native compiler backend (requires `rustc`), portable ISO C99 emitter (`native-c` requires host `cc`/`clang`/`gcc`/`cl`), and Language Server Protocol (`syla lsp`).
 
@@ -15,12 +15,12 @@ SYLA is a general-purpose, deterministic, **zero-external-Cargo-dependency** pro
 
 **Linux / macOS:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syle-a/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/MohandasKosanam/syle-a/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex
 ```
 
 **Or build from source (Rust toolchain, zero external crates):**
@@ -111,7 +111,7 @@ Measured via `syla bench benchmarks --iterations 5` (process-per-run wall time f
 - [Diagnostic Code Reference (`E0001`–`E0415`)](docs/DIAGNOSTICS.md)
 - [Compiler Architecture & Bootstrap Status](docs/ARCHITECTURE.md)
 - [Benchmarks](docs/BENCHMARKS.md)
-- [Live Browser WASM Playground (GitHub Pages)](https://mohandaskosanam.github.io/syle-a/) / [Source](playground/index.html)
+- [Live Browser WASM Playground (GitHub Pages)](https://mohandaskosanam.github.io/syla/) / [Source](playground/index.html)
 - [VS Code Extension](editors/vscode/)
 - [Conformance Suite](conformance/spec_suite.syla)
 - [Application Qualification Suite](examples/apps/) — 22 applications + dual English/concise pairs
