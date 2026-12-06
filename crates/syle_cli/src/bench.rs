@@ -73,6 +73,11 @@ pub fn cmd_bench(args: &[String]) -> i32 {
     let mut iterations: usize = 5;
     let mut out_file: Option<PathBuf> = None;
     let mut show_timings = false;
+    // One untimed execution before the measured runs. Without it the first run
+    // of a freshly written executable is dominated by OS/AV first-touch cost
+    // (measured at 3-4x the steady-state time on this host), which made the
+    // baseline in `SYLA-006-PERFORMANCE-BASELINE.md` incomparable to anything.
+    let mut warmup: usize = 1;
 
     let mut i = 0;
     while i < args.len() {
@@ -102,6 +107,20 @@ pub fn cmd_bench(args: &[String]) -> i32 {
             "--timings" => {
                 show_timings = true;
                 i += 1;
+            }
+            "--warmup" => {
+                if i + 1 >= args.len() {
+                    eprintln!("Missing count after `--warmup`");
+                    return 1;
+                }
+                match args[i + 1].parse::<usize>() {
+                    Ok(n) => warmup = n,
+                    Err(_) => {
+                        eprintln!("Invalid warm-up count `{}`", args[i + 1]);
+                        return 1;
+                    }
+                }
+                i += 2;
             }
             "--help" | "-h" => {
                 print_bench_help();
@@ -142,7 +161,7 @@ pub fn cmd_bench(args: &[String]) -> i32 {
 
     let mut rows: Vec<BenchRow> = Vec::new();
     for file in files {
-        match run_single_benchmark(&file, &temp_dir, iterations, has_node, has_cc) {
+        match run_single_benchmark(&file, &temp_dir, iterations, warmup, has_node, has_cc) {
             Ok(row) => rows.push(row),
             Err(e) => {
                 let _ = fs::remove_dir_all(&temp_dir);
@@ -159,7 +178,7 @@ pub fn cmd_bench(args: &[String]) -> i32 {
         }
     }
 
-    let report = render_report(&rows, iterations, has_node, has_cc);
+    let report = render_report(&rows, iterations, warmup, has_node, has_cc);
     print!("{}", report);
 
     if let Some(out) = out_file
@@ -173,7 +192,7 @@ pub fn cmd_bench(args: &[String]) -> i32 {
 
 fn print_bench_help() {
     println!(
-        "Usage: syle bench [<file_or_dir>] [--iterations N] [--out <report.md>] [--timings]"
+        "Usage: syle bench [<file_or_dir>] [--iterations N] [--warmup N] [--out <report.md>] [--timings]"
     );
     println!("  Build time and run time are measured separately; see the report header.");
 }
@@ -240,6 +259,7 @@ fn run_single_benchmark(
     file: &Path,
     temp_dir: &Path,
     iterations: usize,
+    warmup: usize,
     has_node: bool,
     has_cc: bool,
 ) -> Result<BenchRow, String> {
@@ -281,7 +301,7 @@ fn run_single_benchmark(
     let t = Instant::now();
     native::compile_native_binary(&ir_unopt, &exe_o0, 0)?;
     let native_o0_build_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let (native_o0_run_ms, o0_out) = run_process(&exe_o0, iterations, "Native -O0", None)
+    let (native_o0_run_ms, o0_out) = run_process(&exe_o0, iterations, warmup, "Native -O0", None)
         .map_err(|e| match e {
             BackendError::Defect(m) | BackendError::Limitation(m) => m,
         })?;
@@ -296,7 +316,7 @@ fn run_single_benchmark(
     let t = Instant::now();
     native::compile_native_binary(&ir_opt, &exe_o2, 2)?;
     let native_o2_build_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let (native_o2_run_ms, o2_out) = run_process(&exe_o2, iterations, "Native -O2", None)
+    let (native_o2_run_ms, o2_out) = run_process(&exe_o2, iterations, warmup, "Native -O2", None)
         .map_err(|e| match e {
             BackendError::Defect(m) | BackendError::Limitation(m) => m,
         })?;
@@ -324,7 +344,13 @@ fn run_single_benchmark(
             Ok(()) => {
                 c99_build_ms = Some(t.elapsed().as_secs_f64() * 1000.0);
                 c99_bytes = fsize(&exe_c);
-                match run_process(&exe_c, iterations, "C99 -O2", Some(C99_LIMITATION_PREFIX)) {
+                match run_process(
+                    &exe_c,
+                    iterations,
+                    warmup,
+                    "C99 -O2",
+                    Some(C99_LIMITATION_PREFIX),
+                ) {
                     Ok((mean, out)) => {
                         if out != vm_out {
                             return Err(format!(
@@ -356,7 +382,7 @@ fn run_single_benchmark(
             .map_err(|e| format!("Failed writing `{}`: {}", wasm_path.display(), e))?;
         wasm_build_ms = Some(t.elapsed().as_secs_f64() * 1000.0);
         wasm_bytes = Some(bytes.len() as u64);
-        let (mean, out) = run_wasm(&wasm_path, iterations)?;
+        let (mean, out) = run_wasm(&wasm_path, iterations, warmup)?;
         if out != vm_out {
             return Err(format!(
                 "Output parity mismatch (VM=`{}`, WASM=`{}`)",
@@ -394,10 +420,26 @@ fn run_single_benchmark(
 fn run_process(
     exe: &Path,
     iterations: usize,
+    warmup: usize,
     label: &str,
     limitation_prefix: Option<&str>,
 ) -> Result<(f64, String), BackendError> {
     let mut last = String::new();
+    for _ in 0..warmup {
+        let out = Command::new(exe).output().map_err(|e| {
+            BackendError::Defect(format!("Failed running `{}`: {}", exe.display(), e))
+        })?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            if let Some(prefix) = limitation_prefix
+                && stderr.contains(prefix)
+            {
+                return Err(BackendError::Limitation(stderr));
+            }
+            return Err(BackendError::Defect(format!("{} crashed: {}", label, stderr)));
+        }
+        last = normalize_stdout(&out.stdout);
+    }
     let t = Instant::now();
     for _ in 0..iterations {
         let out = Command::new(exe).output().map_err(|e| {
@@ -420,8 +462,23 @@ fn run_process(
     ))
 }
 
-fn run_wasm(wasm_path: &Path, iterations: usize) -> Result<(f64, String), String> {
+fn run_wasm(wasm_path: &Path, iterations: usize, warmup: usize) -> Result<(f64, String), String> {
     let mut last = String::new();
+    for _ in 0..warmup {
+        let out = Command::new("node")
+            .arg("-e")
+            .arg(WASM_NODE_RUNNER)
+            .arg(wasm_path)
+            .output()
+            .map_err(|e| format!("Failed running node on WASM: {}", e))?;
+        if !out.status.success() {
+            return Err(format!(
+                "WASM execution failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        last = normalize_stdout(&out.stdout);
+    }
     let t = Instant::now();
     for _ in 0..iterations {
         let out = Command::new("node")
@@ -450,23 +507,32 @@ fn opt_size(v: Option<u64>) -> String {
     v.map(|b| b.to_string()).unwrap_or_else(|| "N/A".to_string())
 }
 
-fn render_report(rows: &[BenchRow], iterations: usize, has_node: bool, has_cc: bool) -> String {
+fn render_report(
+    rows: &[BenchRow],
+    iterations: usize,
+    warmup: usize,
+    has_node: bool,
+    has_cc: bool,
+) -> String {
     let mut report = String::new();
     let _ = writeln!(report, "# Syle Multi-Backend Benchmark Suite\n");
     let _ = writeln!(
         report,
-        "Iterations per backend: `{}` | Backends: `syle_vm`, Native (`-O0`), Native (`-O2`), C99 (`-O2`), WebAssembly (`node`)\n",
-        iterations
+        "Iterations per backend: `{}` (plus `{}` untimed warm-up run(s)) | Backends: `syle_vm`, Native (`-O0`), Native (`-O2`), C99 (`-O2`), WebAssembly (`node`)\n",
+        iterations, warmup
     );
     let _ = writeln!(
         report,
         "**Method.** Build time is one measurement of producing the artifact, including the \
-         backend toolchain (`rustc` / host C compiler). Run time is the mean of `{}` executions of \
-         that artifact. The VM executes an in-memory IR module in-process; native, C99 and WASM \
-         launch a process, so their run times include process creation while the VM figure does \
-         not. Subtract the startup baseline in `docs/reviews/SYLA-006-PERFORMANCE-BASELINE.md` \
-         before comparing VM run time to process-based backends.\n",
-        iterations
+         backend toolchain (`rustc` / host C compiler). Run time is the mean of `{}` timed \
+         executions after `{}` untimed warm-up run(s); the warm-up removes first-touch cost of a \
+         freshly written executable (measured at 3-4x steady state on the development host). The \
+         VM executes an in-memory IR module in-process; native, C99 and WASM launch a process, so \
+         their run times include process creation while the VM figure does not. Subtract the \
+         startup baseline in `docs/reviews/SYLA-006-PERFORMANCE-BASELINE.md` before comparing VM \
+         run time to process-based backends. Comparisons are only valid at equal `-n` and \
+         `--warmup`.\n",
+        iterations, warmup
     );
     if !has_cc {
         let _ = writeln!(

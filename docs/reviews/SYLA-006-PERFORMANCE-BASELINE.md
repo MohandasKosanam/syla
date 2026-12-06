@@ -173,3 +173,44 @@ a measured, attributable cost — the target for the next optimization increment
 | Build vs execution separated in `syle bench` | **Closed.** Two tables; method stated in the report header. |
 | C99 absent from the harness | **Closed.** C99 column plus explicit limitation notes. |
 | Memory usage not measured | **Open.** Needs allocator instrumentation; no number is claimed. |
+
+## 9. Native call/frame optimization (2026-12-05, measured before/after)
+
+§7 was recorded without a warm-up; the first execution of a freshly written
+executable costs 3–4× its steady-state time on this host (OS/AV first touch), so
+those numbers measure startup and first-touch, not execution. `syle bench` now
+performs one untimed warm-up run per process-based backend (`--warmup`, default
+1) and states it in the report header. **§9 supersedes §7.**
+
+### 9.1 What changed
+
+In `crates/syle_codegen/src/native.rs`:
+
+1. Generated functions take `args: &[SyleVal]`; a call site passes a borrowed
+   temporary array. Previously each call built a `Vec` for the arguments.
+2. The register file is `[SyleVal; N] = [const { SyleVal::Unit }; N]` with `N`
+   fixed at code-generation time, instead of a heap `vec![SyleVal::Unit; N]`.
+   Functions with more than 512 registers keep the `Vec`.
+3. A named call to a function of the same module is a direct Rust call, not
+   `syle_dispatch("<name>", …)` with a string match. The dispatcher remains for
+   closures, methods, spawn and non-module names.
+
+### 9.2 Measurement
+
+`benchmarks/fib_recursive.syla`, `-n 10`, `--warmup 1`, two runs each, same host,
+same compiler binary path, output `46368` on every backend:
+
+| State | VM | Native -O0 | Native -O2 | C99 -O2 |
+| --- | ---: | ---: | ---: | ---: |
+| Before (run 1 / run 2) | 149.1 / 155.1 | 360.4 / 346.0 | 169.3 / 187.6 | 59.5 / 64.1 |
+| After (run 1 / run 2) | 152.3 / 156.7 | 212.0 / 203.0 | 121.0 / 122.9 | 58.5 / 61.6 |
+
+| Backend | Mean before | Mean after | Change |
+| --- | ---: | ---: | --- |
+| Native `-O0` | 353.2 ms | 207.5 ms | **1.70×** (−41%) |
+| Native `-O2` | 178.5 ms | 122.0 ms | **1.46×** (−32%) |
+| VM (control) | 152.1 ms | 154.5 ms | unchanged, within noise |
+| C99 `-O2` (control) | 61.8 ms | 60.1 ms | unchanged, within noise |
+
+The two control backends are unaffected, which is what the claim requires: the
+change is confined to native code generation.

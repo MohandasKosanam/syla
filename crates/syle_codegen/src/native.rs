@@ -1,11 +1,16 @@
 //! Native-binary compiler backend lowering Syle Common IR to standalone Rust
 //! source code and invoking `rustc` (`find_rustc()`).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 use syle_ast::{BinaryOp, UnaryOp};
 use syle_ir::{CallTarget, CastKind, IrConst, IrFunction, IrInstr, IrModule, Terminator};
+
+/// Largest register file emitted as a stack array. Frames above this keep the
+/// `Vec` backing store so a pathological function cannot overflow the stack.
+const REGS_STACK_LIMIT: usize = 512;
 
 /// Generates a complete, self-contained Rust source file for the given Syle IR module.
 pub fn emit_rust(module: &IrModule) -> String {
@@ -21,7 +26,7 @@ pub fn emit_rust(module: &IrModule) -> String {
     for (idx, func) in module.functions.iter().enumerate() {
         let rust_name = sanitize_fn_name(idx, &func.name);
         out.push_str(&format!(
-            "        {:?} => {}(args),\n",
+            "        {:?} => {}(&args),\n",
             func.name, rust_name
         ));
     }
@@ -31,13 +36,22 @@ pub fn emit_rust(module: &IrModule) -> String {
     out.push_str("        other => syle_builtin(other, args),\n");
     out.push_str("    }\n}\n\n");
 
+    // Direct call table: a named call to a function in this module is emitted as
+    // a direct Rust call, so the common case skips `syle_dispatch`'s name match.
+    let direct_calls: HashMap<String, String> = module
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(idx, f)| (f.name.clone(), sanitize_fn_name(idx, &f.name)))
+        .collect();
+
     for (idx, func) in module.functions.iter().enumerate() {
-        emit_function(&mut out, idx, func);
+        emit_function(&mut out, idx, func, &direct_calls);
     }
 
     let main_rust = sanitize_fn_name(module.main_fn, &module.functions[module.main_fn].name);
     out.push_str(&format!(
-        "fn main() {{\n    let _ = {}(Vec::new());\n}}\n",
+        "fn main() {{\n    let _ = {}(&[]);\n}}\n",
         main_rust
     ));
     out
@@ -245,17 +259,34 @@ fn sanitize_fn_name(idx: usize, name: &str) -> String {
     s
 }
 
-fn emit_function(out: &mut String, idx: usize, func: &IrFunction) {
+fn emit_function(
+    out: &mut String,
+    idx: usize,
+    func: &IrFunction,
+    direct_calls: &HashMap<String, String>,
+) {
     let rname = sanitize_fn_name(idx, &func.name);
-    let _ = writeln!(out, "fn {}(args: Vec<SyleVal>) -> SyleVal {{", rname);
+    // Parameters arrive as a borrowed slice: the caller builds a temporary array
+    // of already-cloned registers, so a call allocates nothing. The register
+    // file is a fixed-size array rather than a `Vec`, which removes the second
+    // per-call heap allocation; functions with a very large register file fall
+    // back to `Vec` to keep the frame off the stack limit.
+    let nregs = func.num_regs.max(func.params.len()).max(1);
+    let _ = writeln!(out, "fn {}(args: &[SyleVal]) -> SyleVal {{", rname);
+    if nregs <= REGS_STACK_LIMIT {
+        // Inline-const array literal: one fill of a unit-tagged array, with no
+        // per-element closure call (which made `-O0` builds slower than the `Vec`).
+        let _ = writeln!(
+            out,
+            "    let mut regs: [SyleVal; {}] = [const {{ SyleVal::Unit }}; {}];",
+            nregs, nregs
+        );
+    } else {
+        let _ = writeln!(out, "    let mut regs = vec![SyleVal::Unit; {}];", nregs);
+    }
     let _ = writeln!(
         out,
-        "    let mut regs = vec![SyleVal::Unit; {}];",
-        func.num_regs.max(func.params.len()).max(1)
-    );
-    let _ = writeln!(
-        out,
-        "    for (i, a) in args.into_iter().enumerate() {{ if i < regs.len() {{ regs[i] = a; }} }}"
+        "    for (i, a) in args.iter().enumerate() {{ if i < regs.len() {{ regs[i] = a.clone(); }} }}"
     );
     let _ = writeln!(out, "    let mut bb: usize = 0;");
     let _ = writeln!(out, "    loop {{");
@@ -264,7 +295,7 @@ fn emit_function(out: &mut String, idx: usize, func: &IrFunction) {
     for block in &func.blocks {
         let _ = writeln!(out, "            {} => {{", block.id);
         for instr in &block.instrs {
-            emit_instr(out, instr);
+            emit_instr(out, instr, direct_calls);
         }
         match &block.terminator {
             Terminator::Jump(next) => {
@@ -297,7 +328,7 @@ fn emit_function(out: &mut String, idx: usize, func: &IrFunction) {
     let _ = writeln!(out, "}}\n");
 }
 
-fn emit_instr(out: &mut String, instr: &IrInstr) {
+fn emit_instr(out: &mut String, instr: &IrInstr, direct_calls: &HashMap<String, String>) {
     match instr {
         IrInstr::LoadConst { dst, value } => {
             let val_code = match value {
@@ -515,13 +546,27 @@ fn emit_instr(out: &mut String, instr: &IrInstr) {
             let arg_list: Vec<String> = args.iter().map(|r| format!("regs[{}].clone()", r)).collect();
             match callee {
                 CallTarget::Named(name) => {
-                    let _ = writeln!(
-                        out,
-                        "                regs[{}] = syle_dispatch({:?}, vec![{}]);",
-                        dst,
-                        name,
-                        arg_list.join(", ")
-                    );
+                    match direct_calls.get(name.as_str()) {
+                        Some(rust_name) => {
+                            // Borrowed-array argument: no heap allocation per call.
+                            let _ = writeln!(
+                                out,
+                                "                regs[{}] = {}(&[{}]);",
+                                dst,
+                                rust_name,
+                                arg_list.join(", ")
+                            );
+                        }
+                        None => {
+                            let _ = writeln!(
+                                out,
+                                "                regs[{}] = syle_dispatch({:?}, vec![{}]);",
+                                dst,
+                                name,
+                                arg_list.join(", ")
+                            );
+                        }
+                    }
                 }
                 CallTarget::Dynamic(creg) => {
                     let _ = writeln!(

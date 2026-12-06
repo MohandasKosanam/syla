@@ -204,3 +204,54 @@ Recorded WASM limitation (unchanged capability, now honest): `text::replace`,
 after the 103 ms startup baseline). Every Syle call in the native backend becomes
 `syle_dispatch("<name>", Vec<SyleVal>)`: one `Vec` allocation plus a string
 comparison per call. Direct static dispatch for named calls is the measured fix.
+
+## Increment 2026-12-05: native call and frame cost (measured optimization)
+
+The baseline in `SYLA-006-PERFORMANCE-BASELINE.md` §7.2 attributed the native
+backend's slowness on call-heavy code to two per-call costs. Both are removed in
+`crates/syle_codegen/src/native.rs`:
+
+1. **Every call allocated two `Vec`s** — one at the call site for the argument
+   list, one in the callee for its register file. Generated functions now take
+   `args: &[SyleVal]` and the call site passes a borrowed temporary array, so a
+   call allocates nothing.
+2. **The register file was a heap `Vec`.** It is now a fixed-size array
+   `[SyleVal; N] = [const { SyleVal::Unit }; N]` (`N` is `num_regs`, known at code
+   generation time); the inline-const literal fills in one pass. Functions with
+   more than 512 registers keep the `Vec` so a pathological frame cannot overflow
+   the stack.
+3. **Named calls skipped the dispatcher.** A call to a function of the same
+   module is emitted as a direct Rust call instead of
+   `syle_dispatch("<name>", …)` with a string match; `syle_dispatch` remains for
+   closures, methods, spawn and non-module (builtin/extern) names.
+
+### Measurement (same binary, same host, interleaved, warm-up 1, `-n 10`)
+
+`benchmarks/fib_recursive.syla`, output parity `46368` on every backend:
+
+| Run | VM | Native -O0 | Native -O2 | C99 -O2 |
+| --- | ---: | ---: | ---: | ---: |
+| Before (2 runs) | 149.1, 155.1 | 360.4, 346.0 | 169.3, 187.6 | 59.5, 64.1 |
+| After (2 runs) | 152.3, 156.7 | 212.0, 203.0 | 121.0, 122.9 | 58.5, 61.6 |
+
+- Native `-O0`: 353.2 ms → 207.5 ms (**1.70×**, −41%).
+- Native `-O2`: 178.5 ms → 122.0 ms (**1.46×**, −32%).
+- VM and C99 are unchanged within noise, which is the control: the change is in
+  the native backend only.
+
+This is the first speedup claim in SYLA-006 and it is backed by comparable
+measurements: the before and after runs interleave the same compiler binary path,
+the same benchmark, the same iteration count and warm-up. Semantic equality is
+enforced by the harness (a differing output fails the run) and by the full test
+suite.
+
+## Increment 2026-12-05: benchmark warm-up (harness defect)
+
+The first execution of a freshly written executable costs 3–4× its steady-state
+time on this host (OS/AV first touch). With no warm-up, `-n 5` numbers were
+dominated by that effect: `json_pipeline`, `prime_sieve` and `selfhost_lex_parse`
+reported 300–430 ms per run although they execute in ~20 ms. `syle bench` now
+performs one untimed warm-up run per process-based backend (`--warmup N`), states
+this in the report header, and instructs that comparisons are only valid at equal
+`-n` and `--warmup`. §7 of the performance baseline was recorded before this fix
+and is superseded by the warm-up table in §9.
