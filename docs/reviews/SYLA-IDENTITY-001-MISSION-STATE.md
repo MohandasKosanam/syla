@@ -77,7 +77,19 @@ workspace suite; `syla fmt` formats; `syla lsp` starts on stdio.
   `docs/SOURCE_EXTENSION_MIGRATION.md` intentionally keep the literal `syle-a` slug
   until the rename happens.
 
+## Local checkpoints
+
+| Commit | Content |
+| --- | --- |
+| `bdf4d12` | SYLA-006 native call-cost optimization, committed before the rename so the migration started from a verified tree |
+| `a4343d3` | SYLA-IDENTITY-001 — the identity migration itself (203 files) |
+| `bf75894` | SYLA-006 resumption: structural IR verification (`E0900`), suite at 297 tests |
+
+Nothing was pushed. The remote still holds the pre-migration history.
+
 ## Next
 
 Continue SYLA-006 under the canonical identity. See
-`docs/reviews/SYLA-006-MISSION-STATE.md` for the objective queue.
+`docs/reviews/SYLA-006-MISSION-STATE.md` for the objective queue; the next queued
+increment is mutable caller-owned output buffers for foreign calls, followed by
+opaque foreign-resource handles with ownership and cleanup.
