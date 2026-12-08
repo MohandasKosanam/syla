@@ -1,0 +1,17 @@
+10
+HelloWorld
+48656c6c6f576f726c64
+101
+-1
+false
+48656c6c6f
+576f726c64
+syla
+odd-length hex string
+invalid hex character
+198
+Hi!
+byte value out of range
+bad: invalid UTF-8
+<Bytes 0>
+true

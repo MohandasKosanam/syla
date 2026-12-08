@@ -519,6 +519,204 @@ long long syla_optint_unwrap_or(SylaChoice *o, long long dflt) {
     return dflt;
 }
 
+/* ---------- bytes ---------- */
+
+static SylaBytes *bytes_new(long long len) {
+    SylaBytes *b = (SylaBytes *)syla_alloc((long long)sizeof(SylaBytes));
+    b->len = len < 0 ? 0 : len;
+    b->cap = b->len == 0 ? 4 : b->len;
+    b->data = (unsigned char *)syla_alloc(b->cap);
+    return b;
+}
+
+SylaBytes *syla_bytes_empty(void) { return bytes_new(0); }
+
+SylaBytes *syla_bytes_from_text(SylaStr *s) {
+    SylaBytes *b = bytes_new(s->len);
+    if (s->len > 0) memcpy(b->data, s->p, (size_t)s->len);
+    b->len = s->len;
+    return b;
+}
+
+long long syla_bytes_len(SylaBytes *b) { return b == NULL ? 0 : b->len; }
+
+SylaStr *syla_bytes_hex(SylaBytes *b) {
+    static const char hexd[] = "0123456789abcdef";
+    long long n = b->len;
+    SylaStr *s = str_new(n * 2);
+    for (long long i = 0; i < n; i++) {
+        unsigned char v = b->data[i];
+        s->p[i * 2] = hexd[v >> 4];
+        s->p[i * 2 + 1] = hexd[v & 0x0F];
+    }
+    s->p[s->len] = '\0';
+    return s;
+}
+
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+SylaChoice *syla_bytes_from_hex(SylaStr *hex) {
+    SylaStr *t = syla_trim(hex);
+    long long n = t->len;
+    if (n % 2 != 0) {
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_str("odd-length hex string"));
+        return syla_new_choice(syla_str("Err"), pl);
+    }
+    SylaBytes *b = bytes_new(n / 2);
+    b->len = n / 2;
+    for (long long i = 0; i < b->len; i++) {
+        int hi = hex_val(t->p[i * 2]);
+        int lo = hex_val(t->p[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            SylaPtrList *pl = syla_ptrlist_of(1, syla_str("invalid hex character"));
+            return syla_new_choice(syla_str("Err"), pl);
+        }
+        b->data[i] = (unsigned char)((hi << 4) | lo);
+    }
+    SylaPtrList *pl = syla_ptrlist_of(1, b);
+    return syla_new_choice(syla_str("Ok"), pl);
+}
+
+SylaIntList *syla_bytes_to_list(SylaBytes *b) {
+    SylaIntList *l = syla_intlist_new();
+    for (long long i = 0; i < b->len; i++) syla_intlist_push(l, (long long)b->data[i]);
+    return l;
+}
+
+SylaChoice *syla_bytes_from_list(SylaIntList *vals) {
+    SylaBytes *b = bytes_new(vals->len);
+    b->len = vals->len;
+    for (long long i = 0; i < vals->len; i++) {
+        long long v = vals->p[i];
+        if (v < 0 || v > 255) {
+            SylaPtrList *pl = syla_ptrlist_of(1, syla_str("byte value out of range"));
+            return syla_new_choice(syla_str("Err"), pl);
+        }
+        b->data[i] = (unsigned char)v;
+    }
+    SylaPtrList *pl = syla_ptrlist_of(1, b);
+    return syla_new_choice(syla_str("Ok"), pl);
+}
+
+SylaBytes *syla_bytes_concat(SylaBytes *a, SylaBytes *b) {
+    SylaBytes *o = bytes_new(a->len + b->len);
+    o->len = a->len + b->len;
+    if (a->len > 0) memcpy(o->data, a->data, (size_t)a->len);
+    if (b->len > 0) memcpy(o->data + a->len, b->data, (size_t)b->len);
+    return o;
+}
+
+SylaChoice *syla_bytes_slice(SylaBytes *b, long long start, long long end) {
+    long long lo = start < 0 ? 0 : start;
+    long long hi = end < 0 ? 0 : end;
+    if (lo > b->len) lo = b->len;
+    if (hi > b->len) hi = b->len;
+    if (hi < lo) hi = lo;
+    SylaBytes *o = bytes_new(hi - lo);
+    o->len = hi - lo;
+    if (o->len > 0) memcpy(o->data, b->data + lo, (size_t)o->len);
+    SylaPtrList *pl = syla_ptrlist_of(1, o);
+    return syla_new_choice(syla_str("Ok"), pl);
+}
+
+static int utf8_valid(const unsigned char *d, long long n) {
+    long long i = 0;
+    while (i < n) {
+        unsigned char c = d[i];
+        if (c <= 0x7F) { i++; continue; }
+        long long need = 0;
+        if ((c & 0xE0) == 0xC0) need = 1;
+        else if ((c & 0xF0) == 0xE0) need = 2;
+        else if ((c & 0xF8) == 0xF0) need = 3;
+        else return 0;
+        if (i + need >= n) return 0;
+        for (long long k = 1; k <= need; k++) {
+            if ((d[i + k] & 0xC0) != 0x80) return 0;
+        }
+        // reject overlong and surrogates
+        if (need == 1) {
+            unsigned int cp = ((c & 0x1F) << 6) | (d[i+1] & 0x3F);
+            if (cp < 0x80) return 0;
+        } else if (need == 2) {
+            unsigned int cp = ((c & 0x0F) << 12) | ((d[i+1] & 0x3F) << 6) | (d[i+2] & 0x3F);
+            if (cp < 0x800) return 0;
+            if (cp >= 0xD800 && cp <= 0xDFFF) return 0;
+        } else if (need == 3) {
+            unsigned int cp = ((c & 0x07) << 18) | ((d[i+1] & 0x3F) << 12) | ((d[i+2] & 0x3F) << 6) | (d[i+3] & 0x3F);
+            if (cp < 0x10000) return 0;
+            if (cp > 0x10FFFF) return 0;
+        }
+        i += need + 1;
+    }
+    return 1;
+}
+
+SylaChoice *syla_bytes_to_text(SylaBytes *b) {
+    if (!utf8_valid(b->data, b->len)) {
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_str("invalid UTF-8"));
+        return syla_new_choice(syla_str("Err"), pl);
+    }
+    SylaStr *s = str_from((const char *)b->data, b->len);
+    SylaPtrList *pl = syla_ptrlist_of(1, s);
+    return syla_new_choice(syla_str("Ok"), pl);
+}
+
+SylaChoice *syla_bytes_get_opt(SylaBytes *b, long long i) {
+    if (i < 0 || i >= b->len) {
+        return syla_new_choice(syla_str("None"), syla_ptrlist_new());
+    }
+    SylaPtrList *pl = syla_ptrlist_of(1, syla_box_int((long long)b->data[i]));
+    return syla_new_choice(syla_str("Some"), pl);
+}
+
+SylaChoice *syla_read_bytes(SylaStr *path) {
+    FILE *f = fopen(path->p, "rb");
+    if (f == NULL) {
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_str("cannot open file"));
+        return syla_new_choice(syla_str("Err"), pl);
+    }
+    // read all
+    long long cap = 4096, len = 0;
+    unsigned char *buf = (unsigned char *)syla_alloc(cap);
+    for (;;) {
+        if (len + 4096 > cap) {
+            long long ncap = cap * 2;
+            unsigned char *nb = (unsigned char *)syla_alloc(ncap);
+            if (len > 0) memcpy(nb, buf, (size_t)len);
+            buf = nb; cap = ncap;
+        }
+        size_t got = fread(buf + len, 1, 4096, f);
+        if (got == 0) break;
+        len = len + (long long)got;
+    }
+    fclose(f);
+    SylaBytes *b = bytes_new(len);
+    b->len = len;
+    if (len > 0) memcpy(b->data, buf, (size_t)len);
+    SylaPtrList *pl = syla_ptrlist_of(1, b);
+    return syla_new_choice(syla_str("Ok"), pl);
+}
+
+SylaChoice *syla_write_bytes(SylaStr *path, SylaBytes *content) {
+    FILE *f = fopen(path->p, "wb");
+    if (f == NULL) {
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_str("cannot open file for writing"));
+        return syla_new_choice(syla_str("Err"), pl);
+    }
+    if (content->len > 0) fwrite(content->data, 1, (size_t)content->len, f);
+    fclose(f);
+    return syla_new_choice(syla_str("Ok"), syla_ptrlist_new());
+}
+
+void syla_print_bytes(SylaBytes *b) {
+    printf("<Bytes %lld>\n", b == NULL ? 0 : b->len);
+}
+
 /* ---------- output / failure ---------- */
 
 void syla_print_str(SylaStr *s) {

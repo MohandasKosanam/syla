@@ -1412,7 +1412,7 @@ fn result_err(ty: String) -> String {
 }
 
 fn type_ok(&mut p: P, ty: String) -> Boolean {
-    if ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Unit" {
+    if ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Bytes" || ty == "Unit" {
         return true.
     }
     if is_list_type(Clone ty) {
@@ -1515,6 +1515,12 @@ fn builtin_arity(name: String) -> Integer {
     if name == "fs::write_file" {
         return 2.
     }
+    if name == "bytes::from_text" || name == "bytes::to_text" || name == "bytes::hex" || name == "bytes::from_hex" || name == "bytes::to_list" || name == "bytes::from_list" || name == "fs::read_bytes" {
+        return 1.
+    }
+    if name == "fs::write_bytes" {
+        return 2.
+    }
     if name == "sys::args" {
         return 0.
     }
@@ -1542,6 +1548,30 @@ fn builtin_ret(name: String) -> String {
     }
     if name == "fs::read_file" || name == "fs::write_file" {
         return "Result<String,String>".
+    }
+    if name == "bytes::from_text" {
+        return "Bytes".
+    }
+    if name == "bytes::to_text" {
+        return "Result<String,String>".
+    }
+    if name == "bytes::hex" {
+        return "String".
+    }
+    if name == "bytes::from_hex" {
+        return "Result<Bytes,String>".
+    }
+    if name == "bytes::to_list" {
+        return "List<Integer>".
+    }
+    if name == "bytes::from_list" {
+        return "Result<Bytes,String>".
+    }
+    if name == "fs::read_bytes" {
+        return "Result<Bytes,String>".
+    }
+    if name == "fs::write_bytes" {
+        return "Result<Unit,String>".
     }
     if name == "parse_int" {
         return "Result<Integer,String>".
@@ -1588,6 +1618,30 @@ fn builtin_param(name: String, i: Integer) -> String {
     }
     if name == "fs::write_file" {
         return "String".
+    }
+    if name == "bytes::from_text" {
+        return "String".
+    }
+    if name == "bytes::to_text" || name == "bytes::hex" {
+        return "Bytes".
+    }
+    if name == "bytes::from_hex" {
+        return "String".
+    }
+    if name == "bytes::to_list" {
+        return "Bytes".
+    }
+    if name == "bytes::from_list" {
+        return "List<Integer>".
+    }
+    if name == "fs::read_bytes" {
+        return "String".
+    }
+    if name == "fs::write_bytes" {
+        if i == 0 {
+            return "String".
+        }
+        return "Bytes".
     }
     return "".
 }
@@ -1816,7 +1870,7 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
         return "Boolean".
     }
     if mname == "len" {
-        if recv == "String" || is_list_type(Clone recv) {
+        if recv == "String" || recv == "Bytes" || is_list_type(Clone recv) {
             return "Integer".
         }
         diag(p, "E2021", "method 'len' requires Text or a List, found '" + Clone recv + "'", pline(p), pcol(p)).
@@ -1833,6 +1887,66 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
             return "Error".
         }
         return et.
+    }
+    if recv == "Bytes" {
+        if mname == "is_empty" {
+            if nargs != 0 {
+                diag(p, "E2060", "method 'is_empty' takes no arguments", pline(p), pcol(p)).
+                return "Error".
+            }
+            return "Boolean".
+        }
+        if mname == "get" {
+            if nargs != 1 {
+                diag(p, "E2061", "method 'get' expects 1 argument", pline(p), pcol(p)).
+                return "Error".
+            }
+            let at = chk_expr(p, env, ekid(p, eid, 1), "Integer").
+            if at != "Integer" {
+                diag(p, "E2062", "method 'get' expects Integer, found '" + Clone at + "'", pline(p), pcol(p)).
+                return "Error".
+            }
+            return "Option<Integer>".
+        }
+        if mname == "slice" {
+            if nargs != 2 {
+                diag(p, "E2063", "method 'slice' expects 2 arguments", pline(p), pcol(p)).
+                return "Error".
+            }
+            let a1 = chk_expr(p, env, ekid(p, eid, 1), "Integer").
+            let a2 = chk_expr(p, env, ekid(p, eid, 2), "Integer").
+            if a1 != "Integer" || a2 != "Integer" {
+                diag(p, "E2064", "method 'slice' expects Integer arguments", pline(p), pcol(p)).
+                return "Error".
+            }
+            return "Result<Bytes,String>".
+        }
+        if mname == "concat" {
+            if nargs != 1 {
+                diag(p, "E2065", "method 'concat' expects 1 argument", pline(p), pcol(p)).
+                return "Error".
+            }
+            let at = chk_expr(p, env, ekid(p, eid, 1), "Bytes").
+            if at != "Bytes" {
+                diag(p, "E2066", "method 'concat' expects Bytes, found '" + Clone at + "'", pline(p), pcol(p)).
+                return "Error".
+            }
+            return "Bytes".
+        }
+        if mname == "to_text" {
+            if nargs != 0 {
+                diag(p, "E2067", "method 'to_text' takes no arguments", pline(p), pcol(p)).
+                return "Error".
+            }
+            return "Result<String,String>".
+        }
+        if mname == "hex" {
+            if nargs != 0 {
+                diag(p, "E2068", "method 'hex' takes no arguments", pline(p), pcol(p)).
+                return "Error".
+            }
+            return "String".
+        }
     }
     if mname == "unwrap_or" {
         if nargs != 1 {
@@ -2135,8 +2249,8 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
         }
     } else if tag == "yield" {
         let vt = chk_expr(p, env, stkid(p, sid, 0), "").
-        if vt != "String" && vt != "Integer" && vt != "Float" && vt != "Character" && vt != "Boolean" {
-            diag(p, "E2044", "Yield requires Text, Integer or Boolean, found '" + Clone vt + "'", pline(p), pcol(p)).
+        if vt != "String" && vt != "Integer" && vt != "Float" && vt != "Character" && vt != "Bytes" && vt != "Boolean" {
+            diag(p, "E2044", "Yield requires Text, Integer, Float, Character, Bytes or Boolean, found '" + Clone vt + "'", pline(p), pcol(p)).
         }
     } else if tag == "if" {
         let ct = chk_expr(p, env, stkid(p, sid, 0), "Boolean").
@@ -2419,6 +2533,9 @@ fn c_type(&mut p: P, ty: String) -> String {
     }
     if ty == "String" {
         return "SylaStr*".
+    }
+    if ty == "Bytes" {
+        return "SylaBytes*".
     }
     if ty == "Unit" {
         return "void".
@@ -2769,6 +2886,30 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     if name == "sys::args" {
         return "syla_args()".
     }
+    if name == "bytes::from_text" {
+        return "syla_bytes_from_text(" + args + ")".
+    }
+    if name == "bytes::to_text" {
+        return "syla_bytes_to_text(" + args + ")".
+    }
+    if name == "bytes::hex" {
+        return "syla_bytes_hex(" + args + ")".
+    }
+    if name == "bytes::from_hex" {
+        return "syla_bytes_from_hex(" + args + ")".
+    }
+    if name == "bytes::to_list" {
+        return "syla_bytes_to_list(" + args + ")".
+    }
+    if name == "bytes::from_list" {
+        return "syla_bytes_from_list(" + args + ")".
+    }
+    if name == "fs::read_bytes" {
+        return "syla_read_bytes(" + args + ")".
+    }
+    if name == "fs::write_bytes" {
+        return "syla_write_bytes(" + args + ")".
+    }
     if name == "parse_int" {
         return "syla_parse_int(" + args + ")".
     }
@@ -2791,6 +2932,9 @@ fn emit_method(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         if recv_t == "String" {
             return "syla_len_str(" + r + ")".
         }
+        if recv_t == "Bytes" {
+            return "(" + r + ")->len".
+        }
         return list_len(elem_type(Clone recv_t)) + "(" + r + ")".
     }
     if mname == "pop" {
@@ -2799,6 +2943,33 @@ fn emit_method(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
             return list_pop(Clone et) + "(" + r + ")".
         }
         return "((" + et + "*)" + list_pop(Clone et) + "(" + r + "))".
+    }
+    if recv_t == "Bytes" {
+        if mname == "len" {
+            return "(" + r + ")->len".
+        }
+        if mname == "is_empty" {
+            return "(" + r + ")->len == 0".
+        }
+        if mname == "get" {
+            let a = emit_expr(p, cg, ekid(p, eid, 1)).
+            return "syla_bytes_get_opt(" + r + ", " + a + ")".
+        }
+        if mname == "slice" {
+            let a = emit_expr(p, cg, ekid(p, eid, 1)).
+            let b = emit_expr(p, cg, ekid(p, eid, 2)).
+            return "syla_bytes_slice(" + r + ", " + a + ", " + b + ")".
+        }
+        if mname == "concat" {
+            let a = emit_expr(p, cg, ekid(p, eid, 1)).
+            return "syla_bytes_concat(" + r + ", " + a + ")".
+        }
+        if mname == "to_text" {
+            return "syla_bytes_to_text(" + r + ")".
+        }
+        if mname == "hex" {
+            return "syla_bytes_hex(" + r + ")".
+        }
     }
     if mname == "unwrap_or" {
         let a = emit_expr(p, cg, ekid(p, eid, 1)).
@@ -3026,6 +3197,8 @@ fn emit_stmt(&mut p: P, &mut cg: Cg, sid: Integer) {
             cg_line(cg, "syla_print_f64(" + v + ");").
         } else if at == "Character" {
             cg_line(cg, "syla_print_char(" + v + ");").
+        } else if at == "Bytes" {
+            cg_line(cg, "syla_print_bytes(" + v + ");").
         } else {
             cg_line(cg, "syla_print_bool(" + v + ");").
         }

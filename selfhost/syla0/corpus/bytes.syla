@@ -1,0 +1,72 @@
+Edition 2026.
+
+fn text_of(b: Bytes) -> String {
+    match b.to_text() {
+        case Ok(s) => { return s. }
+        case Err(e) => { return "bad: " + e. }
+    }
+    return "".
+}
+
+fn slice_hex(b: Bytes, a: Integer, z: Integer) -> String {
+    match b.slice(a, z) {
+        case Ok(s) => { return s.hex(). }
+        case Err(e) => { return e. }
+    }
+    return "".
+}
+
+fn hex_to_text(h: String) -> String {
+    match bytes::from_hex(h) {
+        case Ok(b) => { return text_of(b). }
+        case Err(e) => { return e. }
+    }
+    return "".
+}
+
+fn from_byte_list(hi: Integer) -> String {
+    match bytes::from_list([72, 105, hi]) {
+        case Ok(b) => { return text_of(b). }
+        case Err(e) => { return e. }
+    }
+    return "".
+}
+
+fn bad_utf8() -> String {
+    match bytes::from_list([255]) {
+        case Ok(b) => { return text_of(b). }
+        case Err(e) => { return e. }
+    }
+    return "".
+}
+
+fn list_sum(b: Bytes) -> Integer {
+    let xs = bytes::to_list(b).
+    Let mutable total be 0.
+    for each x in xs do:
+        total = total + x.
+    End.
+    return total.
+}
+
+let hello = bytes::from_text("Hello").
+let world = bytes::from_text("World").
+let joined = hello.concat(world).
+
+Yield to_string(joined.len()).
+Yield text_of(joined).
+Yield joined.hex().
+Yield to_string(hello.get(1).unwrap_or(-1)).
+Yield to_string(hello.get(99).unwrap_or(-1)).
+Yield to_string(hello.is_empty()).
+Yield slice_hex(joined, 0, 5).
+Yield slice_hex(joined, 5, 10).
+Yield hex_to_text("73796c61").
+Yield hex_to_text("abc").
+Yield hex_to_text("zz").
+Yield to_string(list_sum(bytes::from_text("ABC"))).
+Yield from_byte_list(33).
+Yield from_byte_list(300).
+Yield bad_utf8().
+Yield bytes::from_text("").
+Yield to_string(bytes::from_text("").is_empty()).

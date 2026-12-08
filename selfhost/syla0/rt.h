@@ -24,6 +24,12 @@ typedef struct SylaStr {
     char *p;
 } SylaStr;
 
+typedef struct SylaBytes {
+    long long len;
+    long long cap;
+    unsigned char *data;
+} SylaBytes;
+
 typedef struct SylaStrList {
     long long len;
     long long cap;
@@ -148,6 +154,22 @@ void syla_print_int(long long v);
 void syla_print_bool(int v);
 void syla_print_f64(double v);
 void syla_print_char(int v);
+void syla_print_bytes(SylaBytes *b);
 void syla_die(void);
+
+/* ---------- bytes ---------- */
+SylaBytes *syla_bytes_empty(void);
+SylaBytes *syla_bytes_from_text(SylaStr *s);
+SylaStr *syla_bytes_hex(SylaBytes *b);
+SylaChoice *syla_bytes_from_hex(SylaStr *hex);
+SylaIntList *syla_bytes_to_list(SylaBytes *b);
+SylaChoice *syla_bytes_from_list(SylaIntList *vals);
+SylaBytes *syla_bytes_concat(SylaBytes *a, SylaBytes *b);
+SylaChoice *syla_bytes_slice(SylaBytes *b, long long start, long long end);
+SylaChoice *syla_bytes_to_text(SylaBytes *b);
+SylaChoice *syla_bytes_get_opt(SylaBytes *b, long long i);
+SylaChoice *syla_read_bytes(SylaStr *path);
+SylaChoice *syla_write_bytes(SylaStr *path, SylaBytes *content);
+long long syla_bytes_len(SylaBytes *b);
 
 #endif /* SYLA0_RT_H */
