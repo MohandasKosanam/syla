@@ -72,7 +72,7 @@ an arithmetic interpreter: the compiler that implements it is 2 400 lines with
 | Integer semantics | 64-bit two's complement, truncating `/` and `%`, zero divisor traps (`syla_div`/`syla_mod`) |
 | Diagnostics | `E1xxx` syntax, `E2xxx` semantic, `E2058` nesting limit |
 
-Deliberately **not** in SYLA/0: modules and packages, generics and traits,
+Deliberately **not** in SYLA/0: general generics and traits,
 closures and higher-order functions, floating point and `Character`, `Map`/`Set`,
 structured concurrency and channels, capabilities enforcement, FFI and foreign
 handles, reactive signals, and multi-file compilation units. Programs are single
@@ -80,7 +80,8 @@ handles, reactive signals, and multi-file compilation units. Programs are single
 
 SYLA-007B increments: choice declarations, variant constructors, and `match`
 statements; native `Option<T>` and `Result<T,E>` abstractions represented as
-choices (see corpus `choice.syla`, `option_result.syla`).
+choices; token-level multi-module compilation with cycle detection and path
+confinement (see `sh_expand_tokens`).
 
 These omissions are why SYLA/0 self-hosting is **subset** self-hosting. Closing
 them (§9) is the path to full-language self-hosting.
@@ -105,8 +106,8 @@ strings, three list kinds, text operations, file/args access, output and traps.
 
 - `scripts/bootstrap.sh all` builds Stage 1, Stage 2 and Stage 3 and compares the
   generated C. Recorded fixpoint hash (this run):
-  `890d56cdafc516b822da02dffe790ef9ec6c61cf05894888a35fa09a92c3cbc7` for a
-  125 819-byte artifact. Fixpoint is asserted at the **C artifact** level; the
+  `9fdb82d658b87fbec1fff0de86d264c5b1094b72814e3ce843b7561730936c25` for a
+  175 840-byte artifact. Fixpoint is asserted at the **C artifact** level; the
   Stage 2 and Stage 3 PE executables are the same size but not byte-identical,
   because MSVC embeds a link timestamp (no `/Brepro`). Binary reproducibility is
   therefore not claimed.

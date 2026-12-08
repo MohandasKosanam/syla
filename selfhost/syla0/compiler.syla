@@ -64,6 +64,12 @@ Define record ChoiceDef with
     vpayloads: List<String>
 End.
 
+Define record ModCtx with
+    visited: List<String>,
+    toks: List<Tok>,
+    errors: List<String>
+End.
+
 Define record P with
     toks: List<Tok>,
     exprs: List<Expr>,
@@ -1178,6 +1184,10 @@ fn parse_prog(&mut p: P) {
             while !p_at_end(p) && !p_is(p, ".") && !p_is(p, ";") {
                 p_adv(p).
             }
+            p_term(p).
+        } else if p_is(p, "module") {
+            p_adv(p).
+            p_adv(p).
             p_term(p).
         } else if p_is(p, "use") || p_is(p, "import") {
             p_adv(p).
@@ -3249,6 +3259,169 @@ fn emit_prog(&mut p: P) -> String {
 
 // ---------------------------------------------------------------- driver
 
+fn sh_parent_dir(path: String) -> String {
+    Let mutable last be -1.
+    Let mutable i be 0.
+    while i < len(path) {
+        let ch = text::substring(path, i, i + 1).
+        if ch == "/" || ch == "\\" {
+            last = i.
+        }
+        i = i + 1.
+    }
+    if last < 0 {
+        return "".
+    }
+    return text::substring(path, 0, last + 1).
+}
+
+fn sh_is_builtin_mod(name: String) -> Boolean {
+    if name == "std" || name == "math" || name == "text" || name == "collections" || name == "fs" || name == "json" || name == "time" || name == "sys" || name == "net" || name == "concurrency" || name == "py" {
+        return true.
+    }
+    return false.
+}
+
+fn sh_valid_seg(s: String) -> Boolean {
+    if len(s) == 0 {
+        return false.
+    }
+    Let mutable i be 0.
+    while i < len(s) {
+        let c = text::substring(s, i, i + 1).
+        if !(is_alpha(c) || is_digit(c)) {
+            return false.
+        }
+        i = i + 1.
+    }
+    return true.
+}
+
+fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip_eof: Boolean) {
+    if !fs::exists(file_path) {
+        ctx.errors.push("error[E0120]: cannot read module '" + file_path + "'").
+        return.
+    }
+    let src = fs::read_file(file_path).unwrap_or("").
+    if len(src) == 0 {
+        ctx.errors.push("error[E0120]: cannot read module '" + file_path + "'").
+        return.
+    }
+    Let mutable fp be new_p().
+    lex(Mutably borrow fp, src).
+    Let mutable i be 0.
+    let n = len(fp.toks).
+    while i < n {
+        let t = Clone fp.toks[i].
+        if t.kind == "id" && text::lower(t.text) == "use" && i + 1 < n {
+            Let mutable j be i + 1.
+            if j < n && text::lower(fp.toks[j].text) == "module" {
+                j = j + 1.
+            }
+            if j < n && fp.toks[j].kind == "id" {
+                Let mutable modname be Clone fp.toks[j].text.
+                Let mutable k be j + 1.
+                Let mutable bad be false.
+                while k + 1 < n && fp.toks[k].kind == "op" && fp.toks[k].text == "::" {
+                    if k + 1 >= n || fp.toks[k + 1].kind != "id" {
+                        bad = true.
+                        break.
+                    }
+                    modname = modname + "::" + Clone fp.toks[k + 1].text.
+                    k = k + 2.
+                }
+                if bad {
+                    ctx.errors.push("error[E0120]: invalid module path in '" + file_path + "'").
+                    i = k.
+                    continue.
+                }
+                if k < n && text::lower(fp.toks[k].text) == "as" {
+                    k = k + 2.
+                }
+                while k < n && !(fp.toks[k].kind == "op" && (fp.toks[k].text == "." || fp.toks[k].text == ";")) && fp.toks[k].kind != "eof" {
+                    k = k + 1.
+                }
+                if k < n && fp.toks[k].kind == "op" && (fp.toks[k].text == "." || fp.toks[k].text == ";") {
+                    k = k + 1.
+                }
+                let firstseg = text::split(modname, "::")[0].
+                if sh_is_builtin_mod(firstseg) {
+                    i = k.
+                    continue.
+                }
+                Let mutable segs be text::split(modname, "::").
+                Let mutable valid be true.
+                for each seg in segs do:
+                    if !sh_valid_seg(seg) {
+                        valid = false.
+                    }
+                End.
+                if !valid {
+                    ctx.errors.push("error[E0122]: module path escapes permitted root").
+                    i = k.
+                    continue.
+                }
+                Let mutable rel be "".
+                for each seg in segs do:
+                    if rel != "" {
+                        rel = rel + "/".
+                    }
+                    rel = rel + seg.
+                End.
+                let dep_path = base_dir + rel + ".syla".
+                Let mutable already be false.
+                for each v in ctx.visited do:
+                    if v == dep_path {
+                        already = true.
+                    }
+                End.
+                if already {
+                    ctx.errors.push("error[E0123]: circular module dependency").
+                    i = k.
+                    continue.
+                }
+                if !fs::exists(dep_path) {
+                    ctx.errors.push("error[E0121]: module not found '" + dep_path + "'").
+                    i = k.
+                    continue.
+                }
+                ctx.visited.push(Clone dep_path).
+                sh_expand_tokens(dep_path, Clone base_dir, ctx, true).
+                i = k.
+                continue.
+            } else {
+                ctx.errors.push("error[E0122]: module path escapes permitted root").
+                Let mutable sk be j.
+                while sk < n && !(fp.toks[sk].kind == "op" && (fp.toks[sk].text == "." || fp.toks[sk].text == ";")) && fp.toks[sk].kind != "eof" {
+                    sk = sk + 1.
+                }
+                if sk < n && fp.toks[sk].kind == "op" && (fp.toks[sk].text == "." || fp.toks[sk].text == ";") {
+                    sk = sk + 1.
+                }
+                i = sk.
+                continue.
+            }
+        }
+        if t.kind == "id" && text::lower(t.text) == "edition" {
+            Let mutable eei be i.
+            while eei < n && !(fp.toks[eei].kind == "op" && (fp.toks[eei].text == "." || fp.toks[eei].text == ";")) && fp.toks[eei].kind != "eof" {
+                eei = eei + 1.
+            }
+            if eei < n && fp.toks[eei].kind == "op" && (fp.toks[eei].text == "." || fp.toks[eei].text == ";") {
+                eei = eei + 1.
+            }
+            i = eei.
+            continue.
+        }
+        if strip_eof && t.kind == "eof" {
+            i = i + 1.
+            continue.
+        }
+        ctx.toks.push(t).
+        i = i + 1.
+    }
+}
+
 fn compile_main() -> Integer {
     let args = sys::args().
     if len(args) == 0 {
@@ -3262,14 +3435,22 @@ fn compile_main() -> Integer {
     }
     let src = fs::read_file(path).unwrap_or("").
     if len(src) == 0 {
-        // An unreadable file (including a non-UTF-8 one) and an empty file are
-        // indistinguishable through the host read builtin; both are reported
-        // rather than silently compiled into an empty program.
         Yield "error[E0003]: cannot read source text from '" + path + "'".
         return 1.
     }
     Let mutable p be new_p().
-    lex(Mutably borrow p, src).
+    if !(text::contains(text::lower(src), "use module") || text::contains(text::lower(src), "import module")) {
+        lex(Mutably borrow p, src).
+    } else {
+        let base_dir = sh_parent_dir(Clone path).
+        Let mutable ctx be ModCtx { visited: no_strs(), toks: no_toks(), errors: no_strs() }.
+        ctx.visited.push(Clone path).
+        sh_expand_tokens(Clone path, base_dir, Mutably borrow ctx, false).
+        p.toks = Clone ctx.toks.
+        for each e in ctx.errors do:
+            p.errors.push(e).
+        End.
+    }
     parse_prog(Mutably borrow p).
     check_prog(Mutably borrow p).
     if len(p.errors) > 0 {
