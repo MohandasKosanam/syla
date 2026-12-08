@@ -127,6 +127,60 @@ impl Type {
         matches!(self, Type::Integer | Type::Float)
     }
 
+    /// True when this type is (or contains) an opaque foreign handle.
+    ///
+    /// Handles are single-ownership values: cloning them would duplicate a
+    /// foreign resource identity, and moving one into a spawned task would
+    /// transfer it across a thread boundary the foreign library never agreed
+    /// to. Semantic analysis and ownership analysis use this predicate to
+    /// reject both operations.
+    pub fn contains_handle(&self) -> bool {
+        match self {
+            Type::Handle => true,
+            Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Task(t) | Type::Channel(t) => {
+                t.contains_handle()
+            }
+            Type::Map(k, v) | Type::Result(k, v) => k.contains_handle() || v.contains_handle(),
+            Type::Tuple(ts) => ts.iter().any(Type::contains_handle),
+            Type::Reference { inner, .. } => inner.contains_handle(),
+            Type::Record { type_args, .. } | Type::Choice { type_args, .. } => {
+                type_args.iter().any(Type::contains_handle)
+            }
+            Type::Function { params, ret } => {
+                params.iter().any(Type::contains_handle) || ret.contains_handle()
+            }
+            _ => false,
+        }
+    }
+
+    /// Canonical C-ABI scalar name for a type that is passed to or returned
+    /// from a foreign function by value, or `None` when the type has no scalar
+    /// ABI representation and must be marshalled explicitly.
+    ///
+    /// This is the single source of truth shared by semantic analysis, IR
+    /// lowering and the runtime FFI dispatcher, so the compiler and the runtime
+    /// cannot disagree about which types cross the boundary and how.
+    pub fn ffi_scalar_name(&self) -> Option<&'static str> {
+        match self {
+            Type::Integer => Some("Integer"),
+            Type::Float => Some("Float"),
+            Type::Boolean => Some("Boolean"),
+            Type::String => Some("String"),
+            Type::Error => Some("Error"),
+            // A handle crosses the ABI as the integer word the foreign library
+            // returned or accepts. The integer is never a language-level `Integer`:
+            // it can only be produced by a foreign `Handle` declaration and is
+            // tracked as a non-Copy language value on the SYLA side.
+            Type::Handle => Some("Integer"),
+            _ => None,
+        }
+    }
+
+    /// True when the type crosses the foreign boundary as a scalar word.
+    pub fn is_ffi_scalar(&self) -> bool {
+        self.ffi_scalar_name().is_some()
+    }
+
     pub fn substitute(&self, subst: &HashMap<String, Type>) -> Type {
         match self {
             Type::GenericParam(name) => subst.get(name).cloned().unwrap_or_else(|| self.clone()),

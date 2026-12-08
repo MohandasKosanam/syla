@@ -318,14 +318,12 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                 .cloned()
                 .unwrap_or_else(|| ("C".to_string(), None));
             let ffi_ty = |ty: &syla_types::Type| -> String {
-                match ty {
-                    syla_types::Type::Integer => "Integer".to_string(),
-                    syla_types::Type::Handle => "Integer".to_string(),
-                    syla_types::Type::Float => "Float".to_string(),
-                    syla_types::Type::Boolean => "Boolean".to_string(),
-                    syla_types::Type::String => "String".to_string(),
-                    syla_types::Type::Unit => "Unit".to_string(),
-                    other => other.to_string(),
+                if let Some(name) = ty.ffi_scalar_name() {
+                    name.to_string()
+                } else if matches!(ty, syla_types::Type::Unit) {
+                    "Unit".to_string()
+                } else {
+                    ty.to_string()
                 }
             };
             extern_sigs.push(IrExternFn {

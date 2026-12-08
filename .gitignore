@@ -1,5 +1,7 @@
 /target/
 /dist/
+/.syla-cache/
+.syla-cache/
 **/*.rs.bk
 *.exe
 *.dll

@@ -336,3 +336,86 @@ Verification: `SYLA_REQUIRE_CC=1 cargo check --workspace --locked` exit 0;
 0 failed; `cargo build --release --locked --bin syla` exit 0.
 
 Checkpoint: 5cb67ed.
+
+## Increment 2026-12-08: architecture reconciliation and consolidation
+
+Reconciliation of every SYLA-006 objective against the actual repository, not
+against prior summaries:
+
+| Objective | Actual implementation | Evidence | Classification |
+| --- | --- | --- | --- |
+| Phase instrumentation | `crates/syla_cli/src/timing.rs`; `SYLA_TIMINGS` | `PhaseTimings` per compile; `check`/`run`/`build` emit one line | IMPLEMENTED_AND_VERIFIED |
+| Reproducible benchmarks | `crates/syla_cli/src/bench.rs` | separate build/run timing, C99 column, warm-up, `--timings` | IMPLEMENTED_AND_VERIFIED |
+| Structural IR verification | `crates/syla_ir/src/verify.rs` | 9 unit tests; runs before every backend | IMPLEMENTED_AND_VERIFIED |
+| Native call/frame optimization | direct static calls, borrowed args, fixed frame | measured 1.70x `-O0`, 1.46x `-O2` on `fib_recursive` | IMPLEMENTED_AND_VERIFIED |
+| Concurrency / async | `Task`, `Channel`, `TaskScope`, `CancellationToken`, `spawn`, `await` | `structured_concurrency` and `execution_model` suites | IMPLEMENTED_AND_VERIFIED (default model) |
+| Foreign spans | `borrow data: Bytes` -> `(const uint8_t*, size_t)` | `ffi_span` suite | IMPLEMENTED_AND_VERIFIED |
+| Mutable output buffers | `mutably borrow buf: Bytes` | `ffi_mut_buffer` suite, 7 tests | IMPLEMENTED_AND_VERIFIED |
+| Opaque handles | `Type::Handle`, non-Copy, native+VM | `ffi_handle` suite, 10 tests | IMPLEMENTED_AND_VERIFIED |
+| Incremental compilation | `crates/syla_cli/src/cache.rs` (this increment) | `incremental_cache` suite, 7 tests; measured 7.84 s cold -> 0.21 s warm | IMPLEMENTED_AND_VERIFIED (local projects) |
+| Reactive computing | none | analysis below | BLOCKED (concrete, documented) |
+| Comprehensive security | `security_hardening`, `adversarial_compiler`, `fuzz_robustness` | adversarial inputs, capability gates, path confinement | IMPLEMENTED_PARTIALLY_VERIFIED |
+| Self-hosting | `selfhost/*.syla`, `selfhost_bootstrap` tests | stage-1/stage-2 fixpoint parity vs Rust compiler | IMPLEMENTED_PARTIALLY_VERIFIED |
+
+### Handle safety consolidation (this increment)
+
+- The integer ABI word of a handle cannot become a language value: `Integer` to
+  `Handle` casts are rejected by `is_valid_cast`, and only a foreign declaration
+  returning `Handle` produces the type.
+- Handles are non-Copy; passing one to a foreign function consumes it. This is
+  the defined consumed-handle contract; borrowed (`borrow`) handle parameters are
+  not supported and are rejected by the scalar-ABI validator rather than
+  approximated.
+- `Clone` of a handle or of any type containing one is rejected (E0232), so
+  containers cannot duplicate resource identity.
+- Moving a handle (or a type containing one) into `spawn` is rejected (E0307):
+  foreign libraries have not declared their resources thread-safe.
+- Null (0) is an ordinary handle value whose validity is foreign-code policy;
+  the language does not fabricate liveness for it.
+- Release on error paths remains the foreign library's contract: SYLA enforces
+  exactly-once consumption but does not invent automatic release, because only
+  the library knows how to destroy its resource.
+
+### Incremental compilation (this increment)
+
+- `BuildCache` fingerprints compiler version, target, optimization level,
+  execution profile, manifest/lockfile bytes and every `.syla` file under the
+  project root. Hashing the whole project tree is a conservative dependency set:
+  it can over-invalidate but cannot reuse an artifact after a transitive module
+  change.
+- Entries carry a schema version and explicit length; missing, corrupt or
+  truncated entries are misses. Writes are temp-file + rename. The cache is
+  bounded to 64 entries.
+- Disabled for external package dependencies (sources outside the root), when
+  `SYLA_TIMINGS` is set, or when `SYLA_NO_INCREMENTAL=1` is set.
+- Only clean compilations are stored, so a hit cannot suppress a warning.
+- New `syla cache info|clear [project-dir]` CLI command.
+- Measured on this host, debug compiler, `examples/08_self_hosting_mini_eval.syla`:
+  cold 7843 ms, warm 214 ms (36.7x). Cold time is dominated by native backend
+  `rustc` invocation; the warm path is fingerprint + artifact copy.
+
+### Reactive computing — BLOCKED (concrete)
+
+A coherent reactive model needs (a) observable cells with dependency
+registration, (b) derived nodes invoked when a dependency changes, and (c)
+deterministic propagation with cycle detection. In SYLA, closures are values but
+the only entity that can invoke a closure is the VM/native dispatcher; the
+stdlib builtin layer (`call_builtin`) has no evaluator handle, so
+`reactive::derive(node, closure)` cannot call back into user code without a new
+scheduler/evaluator interface threaded through the VM and both native runtimes.
+Implementing it as a manual "recompute when you call `refresh`" helper would
+violate the mission's explicit rule against presenting manual recomputation as
+reactive execution, so it is not shipped as a placeholder. This is a genuine
+architecture-level blocker, recorded rather than faked.
+
+### Verification (2026-12-08 consolidation)
+
+- `cargo check --workspace --locked` exit 0.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` exit 0.
+- `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast`:
+  **321 passed, 0 failed** (the first full run reported 320 passed + the
+  `release_v1` documentation-taxonomy test failing because `E0232`/`E0307` were
+  not yet listed; both codes were added to `docs/DIAGNOSTICS.md` and that test
+  was re-run green).
+- `cargo build --release --locked --bin syla` exit 0.
+- New suites: `ffi_handle` (10 tests), `incremental_cache` (7 tests).

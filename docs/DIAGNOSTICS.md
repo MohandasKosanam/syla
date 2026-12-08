@@ -99,6 +99,7 @@ Let ok be 1 < x and x < 10.
 | `E0225` | Private module item is inaccessible | Item marked `private` / `priv` accessed outside its defining module. |
 | `E0226` | Duplicate declaration | Duplicate trait, type, function, or trait implementation declaration in scope. |
 | `E0227` | Unsupported map key type | `Map<K, V>` or a map literal uses a key type other than `String`, `Integer`, `Boolean` or `Character` (for example `Float`, a tuple, a record); map keys are canonical scalars at runtime. |
+| `E0232` | Cannot duplicate a foreign handle | `Clone` applied to a `Handle` or to a container/record that contains one. A handle identifies exactly one foreign resource and must be consumed once. |
 
 **Example (`E0205`):**
 ```syla
@@ -113,7 +114,7 @@ Set count to 2.
 
 ---
 
-## Ownership, Borrow & Lifetime Errors (`E0301`–`E0306`)
+## Ownership, Borrow & Lifetime Errors (`E0301`–`E0307`)
 
 | Code | Title | Cause |
 | --- | --- | --- |
@@ -123,6 +124,7 @@ Set count to 2.
 | `E0304` | Move while borrowed | Attempt to move/consume or reassign a currently borrowed value. |
 | `E0305` | Loop move is not restored | A non-Copy variable or field is moved inside a loop and not reinitialized on every continuing path (`continue` or normal body completion) before the next iteration. A move already in effect at loop entry is not reported. |
 | `E0306` | Dangling reference escape | Returning a local reference or capturing a reference in `spawn`. |
+| `E0307` | Foreign handle crosses into `spawn` | A `Handle` (or a type containing one) is captured by `spawn`. Foreign libraries have not declared their resources thread-safe, so a handle must stay on its owning task. |
 
 **Example (`E0301` & `E0305`):**
 ```syla

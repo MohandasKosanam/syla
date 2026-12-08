@@ -1499,6 +1499,20 @@ impl<'a> SafetyAnalyzer<'a> {
                 continue;
             }
 
+            if ty.contains_handle() {
+                self.error(
+                    "E0307",
+                    "Cannot move a foreign handle into `spawn`",
+                    format!(
+                        "Opaque foreign handle `{}` cannot cross into a spawned task: the foreign library has not declared its resources thread-safe, and a handle must be released by the thread that owns it.",
+                        cap_name
+                    ),
+                    cap_span,
+                    Some("Release the handle in the owning task, or keep all use on one task."),
+                );
+                continue;
+            }
+
             if matches!(
                 ty,
                 Type::Channel(_) | Type::TaskScope | Type::CancellationToken

@@ -1,6 +1,7 @@
 //! SYLA CLI (`syla`) — Compiler, VM Runner, Builder, Formatter, Test Runner, and REPL.
 
 mod bench;
+mod cache;
 mod manifest;
 mod pipeline;
 mod pkg;
@@ -45,6 +46,7 @@ fn main() {
         "pkg" => pkg::cmd_pkg(rest),
         "playground" => playground::cmd_playground(rest),
         "bench" => bench::cmd_bench(rest),
+        "cache" => cmd_cache(rest),
         "doc" => tools::cmd_doc(rest),
         "graph" => tools::cmd_graph(rest),
         "lsp" => {
@@ -113,6 +115,8 @@ fn print_help() {
     println!("  playground [--port <N>] [--export-static <dir>]");
     println!("      Start the interactive browser WASM playground server or export static bundle");
     println!("  bench [<file_or_dir>] [--iterations N] [--out <file.md>]");
+    println!("  cache <info|clear> [project-dir]");
+    println!("      Inspect or clear the incremental build cache");
     println!("      Benchmark VM vs Native (-O0/-O2) vs WebAssembly across `.syla` workloads");
     println!("  doc [<file_or_dir>] [-o <out.md>]");
     println!("      Extract doc comments, signatures, and capabilities into Markdown docs");
@@ -458,33 +462,12 @@ fn cmd_build(args: &[String]) -> i32 {
         }
     };
 
-    let unit = match compile_file_with_manifest(&target_path, opt, manifest.as_ref()) {
-        Ok(u) => u,
-        Err(e) => {
-            eprintln!("{}", e);
-            return 1;
-        }
-    };
-    timing::emit("build", &unit.timings);
-    if unit.diagnostics.has_errors() {
-        eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
-        return 1;
-    }
-    print_warnings(&unit);
-    let ir = unit.ir.expect("verified compilation produces IR");
-
     let is_wasm_target = matches!(target.as_str(), "wasm" | "wat");
     if execution_profile.is_some() && !is_wasm_target {
         eprintln!(
             "`--execution-profile` applies only to the `wasm` and `wat` targets; the VM and native \
              targets use the default concurrent execution model."
         );
-        return 1;
-    }
-    if is_wasm_target
-        && let Err(message) = check_wasm_execution_profile(&ir, execution_profile.as_deref())
-    {
-        eprintln!("{}", message);
         return 1;
     }
 
@@ -503,6 +486,57 @@ fn cmd_build(args: &[String]) -> i32 {
         }
     };
     let final_out = out_path.map(PathBuf::from).unwrap_or(default_out);
+
+    let cache = if cache::BuildCache::disabled_by_env() {
+        None
+    } else {
+        cache::BuildCache::for_entry(&target_path, manifest.as_ref())
+    };
+    let cache_key = cache.as_ref().and_then(|c| {
+        c.fingerprint(&target_path, &target, opt, execution_profile.as_deref())
+            .ok()
+    });
+    if let (Some(cache), Some(key)) = (&cache, &cache_key)
+        && let Some(bytes) = cache.load(key, &target)
+    {
+        if let Err(e) = std::fs::write(&final_out, &bytes) {
+            eprintln!("Write failed: {}", e);
+            return 1;
+        }
+        println!(
+            "Built `{}` -> `{}` (target: {}, cached)",
+            target_path.display(),
+            final_out.display(),
+            target
+        );
+        return 0;
+    }
+
+    let unit = match compile_file_with_manifest(&target_path, opt, manifest.as_ref()) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
+    timing::emit("build", &unit.timings);
+    if unit.diagnostics.has_errors() {
+        eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+        return 1;
+    }
+    print_warnings(&unit);
+    let cache_storable = !unit
+        .diagnostics
+        .items()
+        .iter()
+        .any(|d| d.severity == syla_diagnostics::Severity::Warning);
+    let ir = unit.ir.expect("verified compilation produces IR");
+    if is_wasm_target
+        && let Err(message) = check_wasm_execution_profile(&ir, execution_profile.as_deref())
+    {
+        eprintln!("{}", message);
+        return 1;
+    }
 
     match target.as_str() {
         "native" => {
@@ -560,8 +594,48 @@ fn cmd_build(args: &[String]) -> i32 {
         }
     }
 
+    if cache_storable
+        && let (Some(cache), Some(key)) = (&cache, &cache_key)
+        && let Ok(bytes) = std::fs::read(&final_out)
+    {
+        // A cache failure must never fail an otherwise successful build.
+        let _ = cache.store(key, &target, &bytes);
+    }
+
     println!("Built `{}` -> `{}` (target: {})", target_path.display(), final_out.display(), target);
     0
+}
+
+fn cmd_cache(args: &[String]) -> i32 {
+    let action = args.first().map(String::as_str).unwrap_or("info");
+    let root = args
+        .get(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    match action {
+        "info" => {
+            let stats = cache::stats(&root);
+            let dir = root.join(".syla-cache");
+            println!("Incremental cache: {}", dir.display());
+            println!("  entries: {}", stats.entries);
+            println!("  bytes:   {}", stats.bytes);
+            0
+        }
+        "clear" => match cache::clear(&root) {
+            Ok(n) => {
+                println!("Removed {} incremental cache entr{}.", n, if n == 1 { "y" } else { "ies" });
+                0
+            }
+            Err(e) => {
+                eprintln!("{}", e);
+                1
+            }
+        },
+        other => {
+            eprintln!("Usage: syla cache <info|clear> [project-dir] (got `{}`)", other);
+            1
+        }
+    }
 }
 
 fn cmd_emit(args: &[String]) -> i32 {

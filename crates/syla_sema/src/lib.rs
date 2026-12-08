@@ -1203,12 +1203,7 @@ impl SemanticAnalyzer {
                 );
             }
         }
-        let abi_ok = |ty: &Type| {
-            matches!(
-                ty,
-                Type::Integer | Type::Float | Type::Boolean | Type::String | Type::Error | Type::Handle
-            )
-        };
+        let abi_ok = |ty: &Type| ty.is_ffi_scalar();
         // `Bytes` is accepted as a parameter only. A read-only borrowed
         // parameter (`borrow x: Bytes`) expands to two physical arguments
         // (`const unsigned char*`, `size_t`); a mutable caller-owned parameter
@@ -2838,7 +2833,26 @@ impl SemanticAnalyzer {
                     inner: Box::new(it),
                 }
             }
-            ExprKind::Move(inner) | ExprKind::Clone(inner) => self.check_expr(inner),
+            ExprKind::Move(inner) => self.check_expr(inner),
+            ExprKind::Clone(inner) => {
+                let inner_ty = self.check_expr(inner);
+                let resolved = self.tctx.resolve(&inner_ty);
+                if resolved.contains_handle() {
+                    self.error(
+                        "E0232",
+                        "Cannot duplicate a foreign handle",
+                        format!(
+                            "`{}` contains an opaque foreign handle, which cannot be cloned: a handle identifies exactly one foreign resource and must be consumed once.",
+                            resolved
+                        ),
+                        expr.span,
+                        Some("Move the handle into its release call instead of cloning it."),
+                    );
+                    Type::Error
+                } else {
+                    inner_ty
+                }
+            }
             ExprKind::Try(inner) => {
                 let it = self.check_expr(inner);
                 match self.tctx.resolve(&it) {
