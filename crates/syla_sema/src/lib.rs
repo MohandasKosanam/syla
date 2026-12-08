@@ -1164,7 +1164,7 @@ impl SemanticAnalyzer {
         span: Span,
     ) {
         const SUPPORTED: &str =
-            "`Integer`, `Float`, `Boolean`, `Text`/`String`, borrowed `Bytes` as a read-only pointer-length span `(const uint8_t*, size_t)`, mutable caller-owned `Bytes` as an output buffer `(uint8_t*, size_t capacity)` (and `Unit` as a return type)";
+            "`Integer`, `Float`, `Boolean`, `Text`/`String`, borrowed `Bytes` as a read-only pointer-length span `(const uint8_t*, size_t)`, mutable caller-owned `Bytes` as an output buffer `(uint8_t*, size_t capacity)`, opaque `Handle` (and `Unit` as a return type)";
         if !abi.eq_ignore_ascii_case("C") {
             self.error(
                 "E0413",
@@ -1206,7 +1206,7 @@ impl SemanticAnalyzer {
         let abi_ok = |ty: &Type| {
             matches!(
                 ty,
-                Type::Integer | Type::Float | Type::Boolean | Type::String | Type::Error
+                Type::Integer | Type::Float | Type::Boolean | Type::String | Type::Error | Type::Handle
             )
         };
         // `Bytes` is accepted as a parameter only. A read-only borrowed
@@ -1414,6 +1414,7 @@ impl SemanticAnalyzer {
                     "Character" => Type::Character,
                     "String" => Type::String,
                     "Bytes" => Type::Bytes,
+                    "Handle" => Type::Handle,
                     "Unit" => Type::Unit,
                     "Any" => Type::Any,
                     "List" => {

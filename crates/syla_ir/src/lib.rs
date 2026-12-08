@@ -320,6 +320,7 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
             let ffi_ty = |ty: &syla_types::Type| -> String {
                 match ty {
                     syla_types::Type::Integer => "Integer".to_string(),
+                    syla_types::Type::Handle => "Integer".to_string(),
                     syla_types::Type::Float => "Float".to_string(),
                     syla_types::Type::Boolean => "Boolean".to_string(),
                     syla_types::Type::String => "String".to_string(),

@@ -83,6 +83,9 @@ pub enum Type {
     GenericParam(String),
     Any,
     Error,
+    /// An opaque, non-Copy foreign resource handle. Created by a foreign
+    /// function returning `Handle` and consumed by an explicit release.
+    Handle,
 }
 
 impl Type {
@@ -115,7 +118,8 @@ impl Type {
             | Type::Record { .. }
             | Type::Choice { .. }
             | Type::TypeVar(_)
-            | Type::GenericParam(_) => false,
+            | Type::GenericParam(_)
+            | Type::Handle => false,
         }
     }
 
@@ -201,6 +205,7 @@ impl fmt::Display for Type {
             Type::GenericParam(name) => f.write_str(name),
             Type::Any => f.write_str("Any"),
             Type::Error => f.write_str("<error>"),
+            Type::Handle => f.write_str("Handle"),
         }
     }
 }
@@ -429,6 +434,7 @@ impl TypeCtx {
             (Type::Character, Type::Character) => Ok(Type::Character),
             (Type::String, Type::String) => Ok(Type::String),
             (Type::Bytes, Type::Bytes) => Ok(Type::Bytes),
+            (Type::Handle, Type::Handle) => Ok(Type::Handle),
             (Type::Unit, Type::Unit) => Ok(Type::Unit),
             (Type::GenericParam(x), Type::GenericParam(y)) if x == y => Ok(a),
             (Type::List(x), Type::List(y)) => Ok(Type::List(Box::new(self.unify(x, y)?))),

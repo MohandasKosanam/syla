@@ -35,7 +35,7 @@ enum FfiType {
 impl FfiType {
     fn parse(name: &str, allow_unit: bool) -> Result<Self, String> {
         match name {
-            "Integer" | "Int" | "i64" => Ok(FfiType::Int),
+            "Integer" | "Int" | "i64" | "Handle" => Ok(FfiType::Int),
             "Float" | "f64" => Ok(FfiType::Float),
             "Boolean" | "Bool" | "bool" => Ok(FfiType::Bool),
             "String" | "Text" | "str" => Ok(FfiType::Str),
