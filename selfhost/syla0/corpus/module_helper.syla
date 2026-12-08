@@ -1,0 +1,6 @@
+Edition 2026.
+Module Helper.
+
+fn helper_value() -> Integer {
+    return 11.
+}
