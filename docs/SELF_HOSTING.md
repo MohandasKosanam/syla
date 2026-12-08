@@ -63,7 +63,7 @@ an arithmetic interpreter: the compiler that implements it is 2 400 lines with
 
 | Capability | Support |
 | --- | --- |
-| Types | `Integer`, `Boolean`, `String`, `List<T>` (`T` = `String`, `Integer`, or a record), records, choice types with tagged variants and payloads |
+| Types | `Integer`, `Boolean`, `String`, `List<T>` (`T` = `String`, `Integer`, or a record), records, choice types, native `Option<T>` and `Result<T,E>` |
 | Declarations | `fn name(p: T) -> T { … }`, `Define record R with … End.` |
 | Statements | `let`/`Let mutable`, assignment (incl. field and index targets), `if`/`else if`/`else`, `while`, `for each … do: … End.`, `break`, `continue`, `return`, `Yield`, `Assert` |
 | Expressions | `+ - * / %`, `== != < <= > >=`, `&& \|\| !`, unary `-`, calls, method calls, field access, indexing, record literals, list literals |
@@ -78,9 +78,9 @@ structured concurrency and channels, capabilities enforcement, FFI and foreign
 handles, reactive signals, and multi-file compilation units. Programs are single
 `.syla` files.
 
-SYLA-007B increment: choice declarations, variant constructors, and `match`
-statements with payload destructuring and exhaustiveness checking are now
-implemented in the self-hosted compiler (see corpus `choice.syla`).
+SYLA-007B increments: choice declarations, variant constructors, and `match`
+statements; native `Option<T>` and `Result<T,E>` abstractions represented as
+choices (see corpus `choice.syla`, `option_result.syla`).
 
 These omissions are why SYLA/0 self-hosting is **subset** self-hosting. Closing
 them (§9) is the path to full-language self-hosting.

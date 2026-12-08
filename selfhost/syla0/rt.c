@@ -433,34 +433,28 @@ static SylaStr *read_all(FILE *f) {
     return s;
 }
 
-SylaResStr *syla_read_file(SylaStr *path) {
-    SylaResStr *r = (SylaResStr *)syla_alloc((long long)sizeof(SylaResStr));
+SylaChoice *syla_read_file(SylaStr *path) {
     FILE *f = fopen(path->p, "rb");
     if (f == NULL) {
-        r->ok = 0;
-        r->s = syla_str("");
-        return r;
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_str(""));
+        return syla_new_choice(syla_str("Err"), pl);
     }
     SylaStr *content = read_all(f);
     fclose(f);
-    r->ok = 1;
-    r->s = content;
-    return r;
+    SylaPtrList *pl = syla_ptrlist_of(1, content);
+    return syla_new_choice(syla_str("Ok"), pl);
 }
 
-SylaResStr *syla_write_file(SylaStr *path, SylaStr *content) {
-    SylaResStr *r = (SylaResStr *)syla_alloc((long long)sizeof(SylaResStr));
+SylaChoice *syla_write_file(SylaStr *path, SylaStr *content) {
     FILE *f = fopen(path->p, "wb");
     if (f == NULL) {
-        r->ok = 0;
-        r->s = syla_str("cannot open file for writing");
-        return r;
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_str("cannot open file for writing"));
+        return syla_new_choice(syla_str("Err"), pl);
     }
     if (content->len > 0) fwrite(content->p, 1, (size_t)content->len, f);
     fclose(f);
-    r->ok = 1;
-    r->s = content;
-    return r;
+    SylaPtrList *pl = syla_ptrlist_of(1, content);
+    return syla_new_choice(syla_str("Ok"), pl);
 }
 
 int syla_file_exists(SylaStr *path) {
@@ -470,8 +464,7 @@ int syla_file_exists(SylaStr *path) {
     return 1;
 }
 
-SylaResInt *syla_parse_int(SylaStr *s) {
-    SylaResInt *r = (SylaResInt *)syla_alloc((long long)sizeof(SylaResInt));
+SylaChoice *syla_parse_int(SylaStr *s) {
     SylaStr *t = syla_trim(s);
     long long i = 0;
     int neg = 0;
@@ -480,46 +473,50 @@ SylaResInt *syla_parse_int(SylaStr *s) {
         i++;
     }
     if (i >= t->len) {
-        r->ok = 0;
-        r->v = 0;
-        r->e = syla_str("empty integer literal");
-        return r;
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_str("empty integer literal"));
+        return syla_new_choice(syla_str("Err"), pl);
     }
     unsigned long long acc = 0;
     for (; i < t->len; i++) {
         char c = t->p[i];
         if (c < '0' || c > '9') {
-            r->ok = 0;
-            r->v = 0;
-            r->e = syla_str("invalid integer literal");
-            return r;
+            SylaPtrList *pl = syla_ptrlist_of(1, syla_str("invalid integer literal"));
+            return syla_new_choice(syla_str("Err"), pl);
         }
         acc = acc * 10ULL + (unsigned long long)(c - '0');
     }
-    r->ok = 1;
-    r->v = neg ? -(long long)acc : (long long)acc;
-    r->e = syla_str("");
-    return r;
+    SylaPtrList *pl = syla_ptrlist_of(1, syla_box_int(neg ? -(long long)acc : (long long)acc));
+    return syla_new_choice(syla_str("Ok"), pl);
 }
 
-SylaOptInt *syla_index_of_opt(SylaStr *s, SylaStr *sub) {
-    SylaOptInt *o = (SylaOptInt *)syla_alloc((long long)sizeof(SylaOptInt));
+SylaChoice *syla_index_of_opt(SylaStr *s, SylaStr *sub) {
     long long i = syla_index_of(s, sub);
-    o->some = i >= 0 ? 1 : 0;
-    o->v = i;
-    return o;
+    if (i >= 0) {
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_box_int(i));
+        return syla_new_choice(syla_str("Some"), pl);
+    }
+    return syla_new_choice(syla_str("None"), syla_ptrlist_new());
 }
 
-SylaStr *syla_resstr_unwrap_or(SylaResStr *r, SylaStr *dflt) {
-    return r->ok ? r->s : dflt;
+SylaStr *syla_resstr_unwrap_or(SylaChoice *r, SylaStr *dflt) {
+    if (syla_is_choice(r, syla_str("Ok"))) {
+        return (SylaStr *)syla_choice_field(r, 0);
+    }
+    return dflt;
 }
 
-long long syla_resint_unwrap_or(SylaResInt *r, long long dflt) {
-    return r->ok ? r->v : dflt;
+long long syla_resint_unwrap_or(SylaChoice *r, long long dflt) {
+    if (syla_is_choice(r, syla_str("Ok"))) {
+        return *(long long *)syla_choice_field(r, 0);
+    }
+    return dflt;
 }
 
-long long syla_optint_unwrap_or(SylaOptInt *o, long long dflt) {
-    return o->some ? o->v : dflt;
+long long syla_optint_unwrap_or(SylaChoice *o, long long dflt) {
+    if (syla_is_choice(o, syla_str("Some"))) {
+        return *(long long *)syla_choice_field(o, 0);
+    }
+    return dflt;
 }
 
 /* ---------- output / failure ---------- */

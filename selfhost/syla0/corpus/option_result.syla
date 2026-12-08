@@ -1,0 +1,19 @@
+Edition 2026.
+
+fn f(x: Integer) -> Option<Integer> {
+    if x < 0 {
+        return None.
+    }
+    return Some(x).
+}
+
+fn g(x: Option<Integer>) -> Integer {
+    match x {
+        case Some(v) => { return v. }
+        case None => { return 0. }
+    }
+    return 0.
+}
+
+Yield to_string(g(f(5))).
+Yield to_string(g(f(-1))).

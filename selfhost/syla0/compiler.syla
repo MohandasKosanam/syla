@@ -439,6 +439,20 @@ fn p_term(&mut p: P) {
 fn parse_type(&mut p: P) -> String {
     let base = ptext(p).
     p_adv(p).
+    if base == "Option" && p_is(p, "<") {
+        p_adv(p).
+        let inner = parse_type(p).
+        p_expect(p, ">").
+        return "Option<" + inner + ">".
+    }
+    if base == "Result" && p_is(p, "<") {
+        p_adv(p).
+        let okt = parse_type(p).
+        p_expect(p, ",").
+        let errt = parse_type(p).
+        p_expect(p, ">").
+        return "Result<" + okt + "," + errt + ">".
+    }
     if p_is(p, "<") {
         p_adv(p).
         let inner = parse_type(p).
@@ -1268,12 +1282,80 @@ fn is_list_type(ty: String) -> Boolean {
     return text::starts_with(ty, "List<").
 }
 
+fn is_option_type(ty: String) -> Boolean {
+    return text::starts_with(ty, "Option<").
+}
+
+fn option_elem(ty: String) -> String {
+    if !text::starts_with(ty, "Option<") {
+        return "".
+    }
+    return text::substring(ty, 7, len(ty) - 1).
+}
+
+fn is_result_type(ty: String) -> Boolean {
+    return text::starts_with(ty, "Result<").
+}
+
+fn result_ok(ty: String) -> String {
+    if !text::starts_with(ty, "Result<") {
+        return "".
+    }
+    let rest = text::substring(ty, 7, len(ty) - 1).
+    // split at top-level comma
+    Let mutable depth be 0.
+    Let mutable i be 0.
+    while i < len(rest) {
+        let c = text::substring(rest, i, i + 1).
+        if c == "<" {
+            depth = depth + 1.
+        } else if c == ">" {
+            depth = depth - 1.
+        } else if c == "," && depth == 0 {
+            return text::trim(text::substring(rest, 0, i)).
+        }
+        i = i + 1.
+    }
+    return rest.
+}
+
+fn result_err(ty: String) -> String {
+    if !text::starts_with(ty, "Result<") {
+        return "".
+    }
+    let rest = text::substring(ty, 7, len(ty) - 1).
+    Let mutable depth be 0.
+    Let mutable i be 0.
+    Let mutable comma be -1.
+    while i < len(rest) {
+        let c = text::substring(rest, i, i + 1).
+        if c == "<" {
+            depth = depth + 1.
+        } else if c == ">" {
+            depth = depth - 1.
+        } else if c == "," && depth == 0 {
+            comma = i.
+        }
+        i = i + 1.
+    }
+    if comma < 0 {
+        return "".
+    }
+    return text::trim(text::substring(rest, comma + 1, len(rest))).
+}
+
 fn type_ok(&mut p: P, ty: String) -> Boolean {
     if ty == "Integer" || ty == "Boolean" || ty == "String" || ty == "Unit" {
         return true.
     }
     if is_list_type(Clone ty) {
         return type_ok(p, elem_type(Clone ty)).
+    }
+    if is_option_type(Clone ty) {
+        return type_ok(p, option_elem(Clone ty)).
+    }
+    if is_result_type(Clone ty) {
+        return type_ok(p, result_ok(Clone ty)) && type_ok(p, result_err(Clone ty)).
     }
     if rec_index(p, Clone ty) >= 0 {
         return true.
@@ -1476,7 +1558,7 @@ fn chk_bin(&mut p: P, &mut env: Env, eid: Integer) -> String {
     return "Integer".
 }
 
-fn chk_call(&mut p: P, &mut env: Env, eid: Integer) -> String {
+fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String {
     let name = esval(p, eid).
     let n = ekid_count(p, eid).
     // Variant constructor: `Choice::Variant(...)` or a bare variant name.
@@ -1488,6 +1570,33 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer) -> String {
             cname = Clone parts[0].
             vname = Clone parts[1].
         }
+    } else if name == "Some" && n == 1 {
+        let at = chk_expr(p, env, ekid(p, eid, 0), "").
+        cname = "Option<" + Clone at + ">".
+        vname = "Some".
+    } else if name == "None" && n == 0 {
+        if text::starts_with(expected, "Option<") {
+            cname = Clone expected.
+        } else {
+            cname = "Option<Integer>".
+        }
+        vname = "None".
+    } else if name == "Ok" && n == 1 {
+        let at = chk_expr(p, env, ekid(p, eid, 0), "").
+        Let mutable ety be "String".
+        if text::starts_with(expected, "Result<") {
+            ety = result_err(Clone expected).
+        }
+        cname = "Result<" + Clone at + "," + Clone ety + ">".
+        vname = "Ok".
+    } else if name == "Err" && n == 1 {
+        let at = chk_expr(p, env, ekid(p, eid, 0), "").
+        Let mutable oty be "Integer".
+        if text::starts_with(expected, "Result<") {
+            oty = result_ok(Clone expected).
+        }
+        cname = "Result<" + Clone oty + "," + Clone at + ">".
+        vname = "Err".
     } else {
         Let mutable ci be 0.
         while ci < len(p.choices) {
@@ -1500,13 +1609,35 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer) -> String {
         }
     }
     if cname != "" {
-        let ci = choice_index(p, Clone cname).
+        Let mutable ci be -1.
         Let mutable vi be -1.
-        if ci >= 0 {
-            vi = choice_variant_index(p, ci, Clone vname).
+        if is_option_type(Clone cname) {
+            if vname == "Some" { vi = 0. }
+            else if vname == "None" { vi = 1. }
+        } else if is_result_type(Clone cname) {
+            if vname == "Ok" { vi = 0. }
+            else if vname == "Err" { vi = 1. }
+        } else {
+            ci = choice_index(p, Clone cname).
+            if ci >= 0 {
+                vi = choice_variant_index(p, ci, Clone vname).
+            }
         }
-        if ci >= 0 && vi >= 0 {
-            let payload_str = Clone p.choices[ci].vpayloads[vi].
+        if (is_option_type(Clone cname) || is_result_type(Clone cname) || ci >= 0) && vi >= 0 {
+            Let mutable payload_str be "".
+            if is_option_type(Clone cname) {
+                if vname == "Some" {
+                    payload_str = option_elem(Clone cname).
+                }
+            } else if is_result_type(Clone cname) {
+                if vname == "Ok" {
+                    payload_str = result_ok(Clone cname).
+                } else if vname == "Err" {
+                    payload_str = result_err(Clone cname).
+                }
+            } else {
+                payload_str = Clone p.choices[ci].vpayloads[vi].
+            }
             Let mutable payloads: List<String> be [].
             if payload_str != "" {
                 payloads = text::split(payload_str, ",").
@@ -1684,32 +1815,41 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
                     vname = Clone parts[1].
                 }
             } else {
-                Let mutable ci be 0.
-                while ci < len(p.choices) {
-                    if choice_variant_index(p, ci, Clone name) >= 0 {
-                        cname = Clone p.choices[ci].name.
-                        vname = Clone name.
+                if name == "None" && text::starts_with(expected, "Option<") {
+                    cname = Clone expected.
+                    vname = "None".
+                } else {
+                    Let mutable ci be 0.
+                    while ci < len(p.choices) {
+                        if choice_variant_index(p, ci, Clone name) >= 0 {
+                            cname = Clone p.choices[ci].name.
+                            vname = Clone name.
+                        }
+                        ci = ci + 1.
                     }
-                    ci = ci + 1.
                 }
             }
             if cname != "" {
-                let ci = choice_index(p, Clone cname).
-                Let mutable vi be -1.
-                if ci >= 0 {
-                    vi = choice_variant_index(p, ci, Clone vname).
-                }
-                if ci >= 0 && vi >= 0 {
-                    let payload_str = Clone p.choices[ci].vpayloads[vi].
-                    if payload_str == "" {
-                        ty = Clone cname.
+                if is_option_type(Clone cname) && vname == "None" {
+                    ty = Clone cname.
+                } else {
+                    let ci = choice_index(p, Clone cname).
+                    Let mutable vi be -1.
+                    if ci >= 0 {
+                        vi = choice_variant_index(p, ci, Clone vname).
+                    }
+                    if ci >= 0 && vi >= 0 {
+                        let payload_str = Clone p.choices[ci].vpayloads[vi].
+                        if payload_str == "" {
+                            ty = Clone cname.
+                        } else {
+                            diag(p, "E2001", "unknown variable '" + Clone name + "'", pline(p), pcol(p)).
+                            ty = "Error".
+                        }
                     } else {
                         diag(p, "E2001", "unknown variable '" + Clone name + "'", pline(p), pcol(p)).
                         ty = "Error".
                     }
-                } else {
-                    diag(p, "E2001", "unknown variable '" + Clone name + "'", pline(p), pcol(p)).
-                    ty = "Error".
                 }
             } else {
                 diag(p, "E2001", "unknown variable '" + Clone name + "'", pline(p), pcol(p)).
@@ -1735,7 +1875,7 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             }
         }
     } else if tag == "call" {
-        ty = chk_call(p, env, eid).
+        ty = chk_call(p, env, eid, Clone expected).
     } else if tag == "method" {
         ty = chk_method(p, env, eid).
     } else if tag == "field" {
@@ -1962,22 +2102,50 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
                     vcname = Clone parts[0].
                     vvname = Clone parts[1].
                 } else {
-                    Let mutable ci be 0.
-                    while ci < len(p.choices) {
-                        if choice_variant_index(p, ci, Clone vpath) >= 0 {
-                            vcname = Clone p.choices[ci].name.
+                    if is_option_type(Clone scrut_ty) && (vpath == "Some" || vpath == "None") {
+                        vcname = Clone scrut_ty.
+                    } else if is_result_type(Clone scrut_ty) && (vpath == "Ok" || vpath == "Err") {
+                        vcname = Clone scrut_ty.
+                    } else {
+                        Let mutable ci be 0.
+                        while ci < len(p.choices) {
+                            if choice_variant_index(p, ci, Clone vpath) >= 0 {
+                                vcname = Clone p.choices[ci].name.
+                            }
+                            ci = ci + 1.
                         }
-                        ci = ci + 1.
                     }
                 }
-                let ci = choice_index(p, Clone vcname).
+                Let mutable ci be -1.
                 Let mutable vi be -1.
-                if ci >= 0 {
-                    vi = choice_variant_index(p, ci, Clone vvname).
+                if is_option_type(Clone vcname) {
+                    if vvname == "Some" { vi = 0. }
+                    else if vvname == "None" { vi = 1. }
+                } else if is_result_type(Clone vcname) {
+                    if vvname == "Ok" { vi = 0. }
+                    else if vvname == "Err" { vi = 1. }
+                } else {
+                    ci = choice_index(p, Clone vcname).
+                    if ci >= 0 {
+                        vi = choice_variant_index(p, ci, Clone vvname).
+                    }
                 }
-                if ci >= 0 && vi >= 0 {
+                if (is_option_type(Clone vcname) || is_result_type(Clone vcname) || ci >= 0) && vi >= 0 {
                     covered.push(Clone vvname).
-                    let payload_str = Clone p.choices[ci].vpayloads[vi].
+                    Let mutable payload_str be "".
+                    if is_option_type(Clone vcname) {
+                        if vvname == "Some" {
+                            payload_str = option_elem(Clone vcname).
+                        }
+                    } else if is_result_type(Clone vcname) {
+                        if vvname == "Ok" {
+                            payload_str = result_ok(Clone vcname).
+                        } else if vvname == "Err" {
+                            payload_str = result_err(Clone vcname).
+                        }
+                    } else {
+                        payload_str = Clone p.choices[ci].vpayloads[vi].
+                    }
                     Let mutable payloads: List<String> be [].
                     if payload_str != "" {
                         payloads = text::split(payload_str, ",").
@@ -2011,10 +2179,16 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
             env_release(env, mark).
         End.
         // exhaustiveness for choice scrutinee
-        let ci = choice_index(p, Clone scrut_ty).
-        if ci >= 0 && !has_default {
-            if len(covered) < len(p.choices[ci].vnames) {
+        if (is_option_type(Clone scrut_ty) || is_result_type(Clone scrut_ty)) && !has_default {
+            if len(covered) < 2 {
                 diag(p, "E0222", "non-exhaustive match on '" + Clone scrut_ty + "'", pline(p), pcol(p)).
+            }
+        } else {
+            let ci = choice_index(p, Clone scrut_ty).
+            if ci >= 0 && !has_default {
+                if len(covered) < len(p.choices[ci].vnames) {
+                    diag(p, "E0222", "non-exhaustive match on '" + Clone scrut_ty + "'", pline(p), pcol(p)).
+                }
             }
         }
     } else if tag == "while" {
@@ -2171,14 +2345,8 @@ fn c_type(&mut p: P, ty: String) -> String {
     if ty == "List<Integer>" {
         return "SylaIntList*".
     }
-    if ty == "Result<String,String>" {
-        return "SylaResStr*".
-    }
-    if ty == "Result<Integer,String>" {
-        return "SylaResInt*".
-    }
-    if ty == "Option<Integer>" {
-        return "SylaOptInt*".
+    if is_option_type(Clone ty) || is_result_type(Clone ty) {
+        return "SylaChoice*".
     }
     if is_list_type(Clone ty) {
         return "SylaPtrList*".
@@ -2369,6 +2537,19 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
             vcname = Clone parts[0].
             vvname = Clone parts[1].
         }
+    } else if name == "Some" {
+        vcname = Clone etype(p, eid).
+        // etype already Option<T>; keep as is
+        vvname = "Some".
+    } else if name == "None" {
+        vcname = Clone etype(p, eid).
+        vvname = "None".
+    } else if name == "Ok" {
+        vcname = Clone etype(p, eid).
+        vvname = "Ok".
+    } else if name == "Err" {
+        vcname = Clone etype(p, eid).
+        vvname = "Err".
     } else {
         Let mutable ci be 0.
         while ci < len(p.choices) {
@@ -2380,13 +2561,35 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         }
     }
     if vcname != "" {
-        let ci = choice_index(p, Clone vcname).
+        Let mutable ci be -1.
         Let mutable vi be -1.
-        if ci >= 0 {
-            vi = choice_variant_index(p, ci, Clone vvname).
+        if is_option_type(Clone vcname) {
+            if vvname == "Some" { vi = 0. }
+            else if vvname == "None" { vi = 1. }
+        } else if is_result_type(Clone vcname) {
+            if vvname == "Ok" { vi = 0. }
+            else if vvname == "Err" { vi = 1. }
+        } else {
+            ci = choice_index(p, Clone vcname).
+            if ci >= 0 {
+                vi = choice_variant_index(p, ci, Clone vvname).
+            }
         }
-        if ci >= 0 && vi >= 0 {
-            let payload_str = Clone p.choices[ci].vpayloads[vi].
+        if (is_option_type(Clone vcname) || is_result_type(Clone vcname) || ci >= 0) && vi >= 0 {
+            Let mutable payload_str be "".
+            if is_option_type(Clone vcname) {
+                if vvname == "Some" {
+                    payload_str = option_elem(Clone vcname).
+                }
+            } else if is_result_type(Clone vcname) {
+                if vvname == "Ok" {
+                    payload_str = result_ok(Clone vcname).
+                } else if vvname == "Err" {
+                    payload_str = result_err(Clone vcname).
+                }
+            } else {
+                payload_str = Clone p.choices[ci].vpayloads[vi].
+            }
             Let mutable payloads: List<String> be [].
             if payload_str != "" {
                 payloads = text::split(payload_str, ",").
@@ -2408,7 +2611,7 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
                 }
                 plist = plist + ")".
             }
-            return "((" + Clone vcname + "*)syla_new_choice(syla_str(\"" + Clone vvname + "\"), " + plist + "))".
+            return "((SylaChoice*)syla_new_choice(syla_str(\"" + Clone vvname + "\"), " + plist + "))".
         }
     }
     if fn_index(p, Clone name) >= 0 {
@@ -2552,16 +2755,24 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
                 vname = Clone parts[1].
             }
         } else {
-            Let mutable ci be 0.
-            while ci < len(p.choices) {
-                if choice_variant_index(p, ci, Clone name) >= 0 {
-                    cname = Clone p.choices[ci].name.
-                    vname = Clone name.
+            if name == "None" && is_option_type(Clone etype(p, eid)) {
+                cname = Clone etype(p, eid).
+                vname = "None".
+            } else {
+                Let mutable ci be 0.
+                while ci < len(p.choices) {
+                    if choice_variant_index(p, ci, Clone name) >= 0 {
+                        cname = Clone p.choices[ci].name.
+                        vname = Clone name.
+                    }
+                    ci = ci + 1.
                 }
-                ci = ci + 1.
             }
         }
         if cname != "" {
+            if is_option_type(Clone cname) && vname == "None" {
+                return "((SylaChoice*)syla_new_choice(syla_str(\"None\"), syla_ptrlist_new()))".
+            }
             let ci = choice_index(p, Clone cname).
             Let mutable vi be -1.
             if ci >= 0 {
@@ -2570,7 +2781,7 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
             if ci >= 0 && vi >= 0 {
                 let payload_str = Clone p.choices[ci].vpayloads[vi].
                 if payload_str == "" {
-                    return "((" + Clone cname + "*)syla_new_choice(syla_str(\"" + Clone vname + "\"), syla_ptrlist_new()))".
+                    return "((SylaChoice*)syla_new_choice(syla_str(\"" + Clone vname + "\"), syla_ptrlist_new()))".
                 }
             }
         }
@@ -2798,21 +3009,49 @@ fn emit_stmt(&mut p: P, &mut cg: Cg, sid: Integer) {
                     vcname = Clone parts[0].
                     vvname = Clone parts[len(parts) - 1].
                 } else {
-                    Let mutable ci be 0.
-                    while ci < len(p.choices) {
-                        if choice_variant_index(p, ci, Clone vpath) >= 0 {
-                            vcname = Clone p.choices[ci].name.
+                    if is_option_type(Clone scrut_ty) && (vpath == "Some" || vpath == "None") {
+                        vcname = Clone scrut_ty.
+                    } else if is_result_type(Clone scrut_ty) && (vpath == "Ok" || vpath == "Err") {
+                        vcname = Clone scrut_ty.
+                    } else {
+                        Let mutable ci be 0.
+                        while ci < len(p.choices) {
+                            if choice_variant_index(p, ci, Clone vpath) >= 0 {
+                                vcname = Clone p.choices[ci].name.
+                            }
+                            ci = ci + 1.
                         }
-                        ci = ci + 1.
                     }
                 }
-                let ci = choice_index(p, Clone vcname).
+                Let mutable ci be -1.
                 Let mutable vi be -1.
-                if ci >= 0 {
-                    vi = choice_variant_index(p, ci, Clone vvname).
+                if is_option_type(Clone vcname) {
+                    if vvname == "Some" { vi = 0. }
+                    else if vvname == "None" { vi = 1. }
+                } else if is_result_type(Clone vcname) {
+                    if vvname == "Ok" { vi = 0. }
+                    else if vvname == "Err" { vi = 1. }
+                } else {
+                    ci = choice_index(p, Clone vcname).
+                    if ci >= 0 {
+                        vi = choice_variant_index(p, ci, Clone vvname).
+                    }
                 }
-                if ci >= 0 && vi >= 0 {
-                    let payload_str = Clone p.choices[ci].vpayloads[vi].
+                if (is_option_type(Clone vcname) || is_result_type(Clone vcname) || ci >= 0) && vi >= 0 {
+                    Let mutable payload_str be "".
+                    if is_option_type(Clone vcname) {
+                        if vvname == "Some" {
+                            payload_str = option_elem(Clone vcname).
+                        }
+                    } else if is_result_type(Clone vcname) {
+                        if vvname == "Ok" {
+                            payload_str = result_ok(Clone vcname).
+                        } else if vvname == "Err" {
+                            payload_str = result_err(Clone vcname).
+                        }
+                    } else {
+                        payload_str = Clone p.choices[ci].vpayloads[vi].
+                    }
                     Let mutable payloads: List<String> be [].
                     if payload_str != "" {
                         payloads = text::split(payload_str, ",").

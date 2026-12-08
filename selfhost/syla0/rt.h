@@ -125,10 +125,10 @@ long long syla_ptrlist_len(SylaPtrList *l);
 /* ---------- host boundary ---------- */
 void syla_init_args(int argc, char **argv);
 SylaStrList *syla_args(void);
-SylaResStr *syla_read_file(SylaStr *path);
-SylaResStr *syla_write_file(SylaStr *path, SylaStr *content);
-SylaResInt *syla_parse_int(SylaStr *s);
-SylaOptInt *syla_index_of_opt(SylaStr *s, SylaStr *sub);
+SylaChoice *syla_read_file(SylaStr *path);
+SylaChoice *syla_write_file(SylaStr *path, SylaStr *content);
+SylaChoice *syla_parse_int(SylaStr *s);
+SylaChoice *syla_index_of_opt(SylaStr *s, SylaStr *sub);
 int syla_file_exists(SylaStr *path);
 
 /* ---------- choices ---------- */
@@ -138,9 +138,9 @@ void *syla_choice_field(SylaChoice *v, long long i);
 void *syla_box_int(long long v);
 
 /* ---------- results / options ---------- */
-SylaStr *syla_resstr_unwrap_or(SylaResStr *r, SylaStr *dflt);
-long long syla_resint_unwrap_or(SylaResInt *r, long long dflt);
-long long syla_optint_unwrap_or(SylaOptInt *o, long long dflt);
+SylaStr *syla_resstr_unwrap_or(SylaChoice *r, SylaStr *dflt);
+long long syla_resint_unwrap_or(SylaChoice *r, long long dflt);
+long long syla_optint_unwrap_or(SylaChoice *o, long long dflt);
 
 /* ---------- output / failure ---------- */
 void syla_print_str(SylaStr *s);
