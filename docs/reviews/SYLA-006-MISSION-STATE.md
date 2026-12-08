@@ -316,3 +316,23 @@ without force (tip `ce630221c2b2107ae394ee62ad0396d86b93939f`) and remote CI
 is green on ubuntu, macos and windows (run `47600232157`). Next objective remains
 mutable caller-owned output buffers for foreign calls, then opaque
 foreign-resource handles.
+
+## Increment 2026-12-08: mutable foreign buffers and opaque foreign handles
+
+- Mutable caller-owned foreign output buffers: `mutably borrow buf: Bytes` syntax,
+  `BorrowMut` ownership, native codegen expansion to `*mut u8` + capacity,
+  returned-length validation, caller buffer truncation, VM refusal. Qualification
+  tests cover zero-capacity, negative and overflowing lengths, repeated calls,
+  capability denial, caller-visible writes and VM refusal.
+- Opaque foreign-resource handles: `Type::Handle` (non-Copy), sema resolution
+  and unification, IR ffi_ty mapping to Integer, native + VM execution, ownership
+  prevents use-after-release and double-release at compile time. Tests cover
+  create/release with observable counters, use-after-release and double-release
+  rejection, and VM parity.
+
+Verification: `SYLA_REQUIRE_CC=1 cargo check --workspace --locked` exit 0;
+`cargo clippy --workspace --all-targets --locked -- -D warnings` exit 0;
+`SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast` = 308 passed,
+0 failed; `cargo build --release --locked --bin syla` exit 0.
+
+Checkpoint: 5cb67ed.
