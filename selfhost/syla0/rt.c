@@ -530,6 +530,17 @@ void syla_print_int(long long v) { printf("%lld\n", v); }
 
 void syla_print_bool(int v) { printf("%s\n", v ? "true" : "false"); }
 void syla_print_f64(double v) { printf("%.17g\n", v); }
+void syla_print_char(int v) {
+    unsigned int cp = (unsigned int)v;
+    char buf[8];
+    int n = 0;
+    if (cp <= 0x7F) { buf[n++] = (char)cp; }
+    else if (cp <= 0x7FF) { buf[n++] = (char)(0xC0 | (cp >> 6)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
+    else if (cp <= 0xFFFF) { buf[n++] = (char)(0xE0 | (cp >> 12)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
+    else { buf[n++] = (char)(0xF0 | (cp >> 18)); buf[n++] = (char)(0x80 | ((cp >> 12) & 0x3F)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
+    buf[n] = '\0';
+    printf("%s\n", buf);
+}
 
 void syla_die(void) {
     fflush(stdout);

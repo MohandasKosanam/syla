@@ -324,6 +324,26 @@ fn lex(&mut p: P, borrow src: String) {
             let started = i.
             i = lex_string(p, src, i, sl, sc).
             col = col + (i - started).
+        } else if c == "'" {
+            let sl = line.
+            let sc = col.
+            let start = i.
+            i = i + 1.
+            col = col + 1.
+            if i < n && text::substring(src, i, i + 1) == "\\" && i + 1 < n {
+                i = i + 2.
+                col = col + 2.
+            } else if i < n {
+                i = i + 1.
+                col = col + 1.
+            }
+            if i < n && text::substring(src, i, i + 1) == "'" {
+                i = i + 1.
+                col = col + 1.
+            }
+            let lexeme = text::substring(src, start, i).
+            let t = Tok { kind: "char", text: lexeme, line: sl, col: sc }.
+            p.toks.push(t).
         } else if is_digit(c) {
             let sl = line.
             let sc = col.
@@ -593,6 +613,12 @@ fn parse_primary(&mut p: P) -> Integer {
         let digits = ptext(p).
         p_adv(p).
         let e = Expr { tag: "num", sval: digits, ty: "", ival: 0, kids: no_ints(), names: no_strs() }.
+        return add_expr(p, e).
+    }
+    if kind == "char" {
+        let lexeme = ptext(p).
+        p_adv(p).
+        let e = Expr { tag: "char", sval: lexeme, ty: "", ival: 0, kids: no_ints(), names: no_strs() }.
         return add_expr(p, e).
     }
     if kind == "str" {
@@ -927,6 +953,11 @@ fn parse_pattern(&mut p: P) -> Integer {
         let digits = ptext(p).
         p_adv(p).
         return add_expr(p, Expr { tag: "num", sval: digits, ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
+    }
+    if kind == "char" {
+        let lexeme = ptext(p).
+        p_adv(p).
+        return add_expr(p, Expr { tag: "char", sval: lexeme, ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
     }
     if kind == "str" {
         let s = ptext(p).
@@ -1381,7 +1412,7 @@ fn result_err(ty: String) -> String {
 }
 
 fn type_ok(&mut p: P, ty: String) -> Boolean {
-    if ty == "Integer" || ty == "Float" || ty == "Boolean" || ty == "String" || ty == "Unit" {
+    if ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Unit" {
         return true.
     }
     if is_list_type(Clone ty) {
@@ -1840,6 +1871,8 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
         } else {
             ty = "Integer".
         }
+    } else if tag == "char" {
+        ty = "Character".
     } else if tag == "str" {
         ty = "String".
     } else if tag == "bool" {
@@ -2102,7 +2135,7 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
         }
     } else if tag == "yield" {
         let vt = chk_expr(p, env, stkid(p, sid, 0), "").
-        if vt != "String" && vt != "Integer" && vt != "Float" && vt != "Boolean" {
+        if vt != "String" && vt != "Integer" && vt != "Float" && vt != "Character" && vt != "Boolean" {
             diag(p, "E2044", "Yield requires Text, Integer or Boolean, found '" + Clone vt + "'", pline(p), pcol(p)).
         }
     } else if tag == "if" {
@@ -2377,6 +2410,9 @@ fn c_type(&mut p: P, ty: String) -> String {
     }
     if ty == "Float" {
         return "double".
+    }
+    if ty == "Character" {
+        return "int".
     }
     if ty == "Boolean" {
         return "int".
@@ -2785,6 +2821,9 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         }
         return to_string(p.exprs[eid].ival).
     }
+    if tag == "char" {
+        return Clone p.exprs[eid].sval.
+    }
     if tag == "str" {
         return "syla_str(" + c_quote(esval(p, eid)) + ")".
     }
@@ -2985,6 +3024,8 @@ fn emit_stmt(&mut p: P, &mut cg: Cg, sid: Integer) {
             cg_line(cg, "syla_print_int(" + v + ");").
         } else if at == "Float" {
             cg_line(cg, "syla_print_f64(" + v + ");").
+        } else if at == "Character" {
+            cg_line(cg, "syla_print_char(" + v + ");").
         } else {
             cg_line(cg, "syla_print_bool(" + v + ");").
         }
