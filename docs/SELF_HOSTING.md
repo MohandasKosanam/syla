@@ -63,7 +63,7 @@ an arithmetic interpreter: the compiler that implements it is 2 400 lines with
 
 | Capability | Support |
 | --- | --- |
-| Types | `Integer`, `Boolean`, `String`, `List<T>` (`T` = `String`, `Integer`, or a record), records |
+| Types | `Integer`, `Boolean`, `String`, `List<T>` (`T` = `String`, `Integer`, or a record), records, choice types with tagged variants and payloads |
 | Declarations | `fn name(p: T) -> T { … }`, `Define record R with … End.` |
 | Statements | `let`/`Let mutable`, assignment (incl. field and index targets), `if`/`else if`/`else`, `while`, `for each … do: … End.`, `break`, `continue`, `return`, `Yield`, `Assert` |
 | Expressions | `+ - * / %`, `== != < <= > >=`, `&& \|\| !`, unary `-`, calls, method calls, field access, indexing, record literals, list literals |
@@ -73,10 +73,14 @@ an arithmetic interpreter: the compiler that implements it is 2 400 lines with
 | Diagnostics | `E1xxx` syntax, `E2xxx` semantic, `E2058` nesting limit |
 
 Deliberately **not** in SYLA/0: modules and packages, generics and traits,
-closures and higher-order functions, choice types and pattern matching, floating
-point and `Character`, `Map`/`Set`, structured concurrency and channels,
-capabilities enforcement, FFI and foreign handles, reactive signals, and
-multi-file compilation units. Programs are single `.syla` files.
+closures and higher-order functions, floating point and `Character`, `Map`/`Set`,
+structured concurrency and channels, capabilities enforcement, FFI and foreign
+handles, reactive signals, and multi-file compilation units. Programs are single
+`.syla` files.
+
+SYLA-007B increment: choice declarations, variant constructors, and `match`
+statements with payload destructuring and exhaustiveness checking are now
+implemented in the self-hosted compiler (see corpus `choice.syla`).
 
 These omissions are why SYLA/0 self-hosting is **subset** self-hosting. Closing
 them (§9) is the path to full-language self-hosting.
@@ -155,8 +159,8 @@ the self-hosted compiler have their types checked by it, but not their aliasing.
 
 ## 9. Remaining work toward full-language self-hosting
 
-1. Choice types + `match` in SYLA/0 (needed by Stage 0's `Result`/`Option` style).
-2. Modules/multi-file units, generics and traits.
+1. Modules/multi-file units, generics and traits.
+2. Closures and higher-order functions.
 3. Closures and higher-order functions.
 4. Floating point, `Character`, and Unicode-correct text indexing.
 5. `Map`/`Set` and richer collections.

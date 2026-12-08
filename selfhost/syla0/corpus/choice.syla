@@ -1,0 +1,20 @@
+Edition 2026.
+
+Define choice Color with
+    Red,
+    Green(Integer),
+    Blue(Integer, Integer)
+End.
+
+fn show(c: Color) -> Integer {
+    match c {
+        case Red => { return 0. }
+        case Green(x) => { return x. }
+        case Blue(a, b) => { return a + b. }
+    }
+    return 0.
+}
+
+Yield to_string(show(Red)).
+Yield to_string(show(Green(5))).
+Yield to_string(show(Blue(2, 3))).

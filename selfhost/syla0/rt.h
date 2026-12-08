@@ -61,6 +61,12 @@ typedef struct SylaOptInt {
     long long v;
 } SylaOptInt;
 
+/* Choice value — tagged variant with a payload pointer list. */
+typedef struct SylaChoice {
+    SylaStr *variant;
+    SylaPtrList *payload;
+} SylaChoice;
+
 /* ---------- allocation ---------- */
 void *syla_alloc(long long n);
 
@@ -124,6 +130,12 @@ SylaResStr *syla_write_file(SylaStr *path, SylaStr *content);
 SylaResInt *syla_parse_int(SylaStr *s);
 SylaOptInt *syla_index_of_opt(SylaStr *s, SylaStr *sub);
 int syla_file_exists(SylaStr *path);
+
+/* ---------- choices ---------- */
+SylaChoice *syla_new_choice(SylaStr *variant, SylaPtrList *payload);
+int syla_is_choice(SylaChoice *v, SylaStr *variant);
+void *syla_choice_field(SylaChoice *v, long long i);
+void *syla_box_int(long long v);
 
 /* ---------- results / options ---------- */
 SylaStr *syla_resstr_unwrap_or(SylaResStr *r, SylaStr *dflt);

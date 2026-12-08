@@ -538,3 +538,29 @@ void syla_die(void) {
     fputs("Assertion failure: Assertion failed\n", stderr);
     exit(1);
 }
+
+/* ---------- choices ---------- */
+
+SylaChoice *syla_new_choice(SylaStr *variant, SylaPtrList *payload) {
+    SylaChoice *c = (SylaChoice *)syla_alloc((long long)sizeof(SylaChoice));
+    c->variant = variant;
+    if (payload == NULL) payload = syla_ptrlist_new();
+    c->payload = payload;
+    return c;
+}
+
+int syla_is_choice(SylaChoice *v, SylaStr *variant) {
+    if (v == NULL || v->variant == NULL || variant == NULL) return 0;
+    return syla_eq_str(v->variant, variant);
+}
+
+void *syla_choice_field(SylaChoice *v, long long i) {
+    if (v == NULL || v->payload == NULL) return NULL;
+    return syla_ptrlist_at(v->payload, i);
+}
+
+void *syla_box_int(long long v) {
+    long long *p = (long long *)syla_alloc((long long)sizeof(long long));
+    *p = v;
+    return (void *)p;
+}
