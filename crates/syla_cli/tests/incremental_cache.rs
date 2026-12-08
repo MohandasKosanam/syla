@@ -168,6 +168,67 @@ fn cache_can_be_disabled() {
 }
 
 #[test]
+fn different_entries_in_one_root_do_not_collide() {
+    let dir = temp_dir("syla_incremental_entries");
+    fs::write(dir.join("a.syla"), "Edition 2026.\nYield 1.\n").unwrap();
+    fs::write(dir.join("b.syla"), "Edition 2026.\nYield 2.\n").unwrap();
+
+    let out_a = dir.join(if cfg!(windows) { "a.exe" } else { "a" });
+    let out_b = dir.join(if cfg!(windows) { "b.exe" } else { "b" });
+    for (entry, out) in [("a.syla", &out_a), ("b.syla", &out_b)] {
+        let out_str = out.to_string_lossy().to_string();
+        let res = Command::new(syla_bin())
+            .current_dir(&dir)
+            .args(["build", entry, "-o", out_str.as_str()])
+            .output()
+            .expect("build");
+        assert!(res.status.success(), "{}", String::from_utf8_lossy(&res.stderr));
+    }
+    let run_a = Command::new(&out_a).output().unwrap();
+    let run_b = Command::new(&out_b).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run_a.stdout).trim(), "1");
+    assert_eq!(String::from_utf8_lossy(&run_b.stdout).trim(), "2");
+
+    // Rebuilding `a` must hit its own entry, never `b`'s artifact.
+    let out_str = out_a.to_string_lossy().to_string();
+    let res = Command::new(syla_bin())
+        .current_dir(&dir)
+        .args(["build", "a.syla", "-o", out_str.as_str()])
+        .output()
+        .expect("build");
+    assert!(res.status.success());
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(log.contains("cached"), "same entry should hit: {}", log);
+    let rerun = Command::new(&out_a).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&rerun.stdout).trim(), "1");
+}
+
+#[test]
+fn same_length_artifact_corruption_is_detected() {
+    let dir = temp_dir("syla_incremental_same_len");
+    fs::write(dir.join("main.syla"), "Edition 2026.\nYield 6.\n").unwrap();
+    let (ok, _) = build(&dir, &[]);
+    assert!(ok);
+    let bins = cache_files(&dir);
+    assert!(!bins.is_empty());
+    let mut bytes = fs::read(&bins[0]).unwrap();
+    assert!(bytes.len() > 4, "artifact should be non-trivial");
+    // Flip one byte without changing the length: only a content digest can catch this.
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xff;
+    fs::write(&bins[0], &bytes).unwrap();
+
+    let (ok, log) = build(&dir, &[]);
+    assert!(ok, "tampered cache must fall back to a rebuild: {}", log);
+    assert!(!log.contains("cached"), "same-length corruption must not be served: {}", log);
+    assert_eq!(run(&dir), "6");
+}
+
+#[test]
 fn cache_cli_reports_and_clears_entries() {
     let dir = temp_dir("syla_incremental_cli");
     fs::write(dir.join("main.syla"), "Edition 2026.\nYield 9.\n").unwrap();

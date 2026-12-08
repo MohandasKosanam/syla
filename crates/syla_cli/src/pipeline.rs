@@ -855,7 +855,7 @@ fn module_path_is_permitted(
 fn is_builtin_std_module(name: &str) -> bool {
     matches!(
         name,
-        "math" | "text" | "collections" | "fs" | "json" | "time" | "sys" | "net" | "concurrency" | "py" | "path"
+        "math" | "text" | "collections" | "fs" | "json" | "time" | "sys" | "net" | "concurrency" | "py" | "path" | "reactive"
     )
 }
 

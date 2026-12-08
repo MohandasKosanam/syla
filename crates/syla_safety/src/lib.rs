@@ -1513,6 +1513,20 @@ impl<'a> SafetyAnalyzer<'a> {
                 continue;
             }
 
+            if matches!(ty, Type::Signal(_)) {
+                self.error(
+                    "E0308",
+                    "Reactive signal captured in `spawn`",
+                    format!(
+                        "Reactive signal `{}` cannot cross into a spawned task: reactive evaluation and invalidation are serialized on the owning VM, so cross-task use has no deterministic propagation order.",
+                        cap_name
+                    ),
+                    cap_span,
+                    Some("Read or update the signal on the owning task and pass the resulting value."),
+                );
+                continue;
+            }
+
             if matches!(
                 ty,
                 Type::Channel(_) | Type::TaskScope | Type::CancellationToken

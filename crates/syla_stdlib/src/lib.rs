@@ -515,6 +515,8 @@ pub enum Value {
     Channel(ChannelHandle),
     TaskScope(Arc<SylaTaskScope>),
     CancelToken(Arc<SylaCancelToken>),
+    /// An opaque reactive signal identifier owned by the VM reactive graph.
+    Signal(u64),
     /// Borrowed wrapper referencing an underlying value cleanly.
     Ref {
         mutable: bool,
@@ -665,6 +667,7 @@ impl Value {
             Value::Channel(_) => "<Channel>".to_string(),
             Value::TaskScope(_) => "<TaskScope>".to_string(),
             Value::CancelToken(_) => "<CancellationToken>".to_string(),
+            Value::Signal(_) => "<Signal>".to_string(),
             Value::Ref { inner, .. } => inner.lock().unwrap().display_str(),
         }
     }
@@ -697,6 +700,7 @@ impl Value {
             Value::Channel(_) => "Channel",
             Value::TaskScope(_) => "TaskScope",
             Value::CancelToken(_) => "CancellationToken",
+            Value::Signal(_) => "Signal",
             Value::Ref { .. } => "Reference",
         }
     }
@@ -1499,6 +1503,7 @@ pub fn cmp_values_total(a: &Value, b: &Value) -> std::cmp::Ordering {
             Value::CancelToken(_) => 16,
             Value::Ref { .. } => 17,
             Value::Bytes(_) => 18,
+            Value::Signal(_) => 19,
         }
     }
     fn cmp_slices(xs: &[Value], ys: &[Value]) -> Ordering {

@@ -353,7 +353,7 @@ against prior summaries:
 | Mutable output buffers | `mutably borrow buf: Bytes` | `ffi_mut_buffer` suite, 7 tests | IMPLEMENTED_AND_VERIFIED |
 | Opaque handles | `Type::Handle`, non-Copy, native+VM | `ffi_handle` suite, 10 tests | IMPLEMENTED_AND_VERIFIED |
 | Incremental compilation | `crates/syla_cli/src/cache.rs` (this increment) | `incremental_cache` suite, 7 tests; measured 7.84 s cold -> 0.21 s warm | IMPLEMENTED_AND_VERIFIED (local projects) |
-| Reactive computing | none | analysis below | BLOCKED (concrete, documented) |
+| Reactive computing | VM signals (`Type::Signal`, `reactive::*`) | `reactive` suite, 6 VM tests; native explicit failure | IMPLEMENTED_PARTIALLY_VERIFIED (VM Integer slice) |
 | Comprehensive security | `security_hardening`, `adversarial_compiler`, `fuzz_robustness` | adversarial inputs, capability gates, path confinement | IMPLEMENTED_PARTIALLY_VERIFIED |
 | Self-hosting | `selfhost/*.syla`, `selfhost_bootstrap` tests | stage-1/stage-2 fixpoint parity vs Rust compiler | IMPLEMENTED_PARTIALLY_VERIFIED |
 
@@ -419,3 +419,98 @@ architecture-level blocker, recorded rather than faked.
   was re-run green).
 - `cargo build --release --locked --bin syla` exit 0.
 - New suites: `ffi_handle` (10 tests), `incremental_cache` (7 tests).
+
+## Increment 2026-12-08: blocker resolution and final consolidation
+
+### Reactive computing — no longer blocked
+
+The earlier blocker was that `call_builtin` has no evaluator handle. That is a
+limitation of the *builtin layer*, not of the VM: `Vm::dispatch_call` is the
+evaluator and can invoke closures. The reactive slice therefore lives in the VM
+dispatch path, before the builtin fallback, and needs no new IR operation.
+
+Implemented (`crates/syla_vm/src/lib.rs`, `Type::Signal`, `Value::Signal`):
+
+- `Type::Signal<T>` with display/unification/non-Copy classification.
+- `reactive::cell(Integer) -> Signal<Integer>`
+- `reactive::derive(Signal<Integer>, (Integer)->Integer) -> Signal<Integer>`
+- `reactive::get(Signal<Integer>) -> Integer` (evaluates dirty nodes)
+- `reactive::set(Signal<Integer>, Integer)` (invalidates transitive dependents)
+- Runtime graph with recorded dependencies, dependent lists, dirty flags,
+  evaluating flags, cycle guard and depth bound.
+- Deterministic BFS invalidation and DFS evaluation over insertion order.
+- `E0308`: a `Signal` cannot be captured by `spawn`.
+
+Evidence: `crates/syla_cli/tests/reactive.rs`, 6 tests executed on the VM:
+automatic update without refresh (20 -> 14), two-level chain (20 -> 50), two
+derivations from one source (103/9 -> 105/25), repeated set consistency, spawn
+rejection, and explicit native-backend failure with no fabricated value.
+Documented in `docs/EXECUTION_MODEL.md` §10, including the fixed-dependency and
+single-backend limitations.
+
+Classification: `IMPLEMENTED_PARTIALLY_VERIFIED` — VM Integer slice verified,
+other backends and dynamic dependencies explicitly unsupported.
+
+### Incremental cache trust boundary and integrity
+
+- Schema is now `syla-build-cache-v2`.
+- Every entry stores an explicit length **and a SHA-256 digest**; load verifies
+  both. Same-length corruption is now a miss (test
+  `same_length_artifact_corruption_is_detected`).
+- Fingerprint now covers the running compiler binary's size and mtime, OS and
+  architecture, the `rustc -V` / C compiler `--version` output for the selected
+  backend, and `RUSTC`/`CC`/`CFLAGS`/`SYLA_OPT` environment values, in addition
+  to target, opt level, execution profile, manifests and project sources.
+- Project root is canonicalized; a filesystem root is refused; `store` refuses
+  to write outside the canonical project root.
+- Stale `.tmp` files from interrupted writers are pruned; cache files are
+  bounded to 64 entries.
+- Trust boundary documented in `crates/syla_cli/src/cache.rs`: project-local,
+  not a defence against a local attacker who can rewrite metadata too; `build`
+  only writes cached bytes and never executes them.
+- Measured again with the stronger fingerprint (debug compiler, same benchmark):
+  cold 10286 ms, warm 317–355 ms (≈29–32x).
+- Fine-grained reuse assessment: `syla check` (parse + sema + safety + lowering
+  + optimization) is ~126 ms on the same program, while the warm artifact path
+  is ~317 ms and already skips the backend. A module-level IR cache would add
+  invalidation complexity without a measured win over whole-artifact reuse, so it
+  is not introduced.
+
+### Foreign-resource remaining gaps
+
+- Distinct resource identities: the type system has one opaque `Handle`; nominal
+  per-resource handle types are not implemented. Distinctness is currently the
+  foreign library's own tag policy, stated as a limitation rather than claimed.
+- Borrowed handles: intentionally unsupported. Any `Handle` parameter consumes
+  the value; `borrow h: Handle` is rejected by the scalar-ABI validator instead of
+  aliasing a handle.
+- Automatic cleanup: not provided. Only the foreign library knows how to destroy
+  its resource; SYLA enforces exactly-once consumption but does not invent a
+  destructor or a cleanup schedule.
+- Library lifetime: native and VM loaders keep the library handle for the process
+  lifetime and never `dlclose`/`FreeLibrary` it, so a live `Handle` cannot outlive
+  its code. This is documented rather than enforced by a lifetime type.
+
+### WASM runtime architecture assessment
+
+`wasm_rt.rs` is large because it emits one WebAssembly function per runtime
+helper (`build_alloc`, `build_memcpy`, `build_new_*`, `build_call_builtin`, …)
+over a shared `RtIndices` and `FnBuilder`. It is already internally cohesive:
+helpers are individually named, individually testable through emitted modules,
+and share one index/type pool. Splitting it into multiple files would not remove
+duplication or decouple interfaces; it would only redistribute code and risk
+index drift. No split is performed. The measurable coupling that exists is the
+shared `RtIndices` table, which is deliberate and verified by the WASM suites.
+
+### Final verification (2026-12-08)
+
+- `cargo check --workspace --locked`: exit 0.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: exit 0.
+- `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast`:
+  **330 passed, 0 failed**.
+- `cargo build --release --locked --bin syla`: exit 0.
+- New defect fixed during full-suite qualification: cache key collision across
+  different entry files in one project root (the entry identity is now always
+  hashed; regression test `different_entries_in_one_root_do_not_collide`).
+- See `docs/reviews/SYLA-006-ENGINEERING-REPORT.md` for the full acceptance
+  matrix and classifications.

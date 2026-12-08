@@ -86,6 +86,9 @@ pub enum Type {
     /// An opaque, non-Copy foreign resource handle. Created by a foreign
     /// function returning `Handle` and consumed by an explicit release.
     Handle,
+    /// A reactive value: a runtime-managed cell that recomputes dependent
+    /// derivations automatically when its source changes.
+    Signal(Box<Type>),
 }
 
 impl Type {
@@ -119,7 +122,8 @@ impl Type {
             | Type::Choice { .. }
             | Type::TypeVar(_)
             | Type::GenericParam(_)
-            | Type::Handle => false,
+            | Type::Handle
+            | Type::Signal(_) => false,
         }
     }
 
@@ -142,7 +146,7 @@ impl Type {
             }
             Type::Map(k, v) | Type::Result(k, v) => k.contains_handle() || v.contains_handle(),
             Type::Tuple(ts) => ts.iter().any(Type::contains_handle),
-            Type::Reference { inner, .. } => inner.contains_handle(),
+            Type::Reference { inner, .. } | Type::Signal(inner) => inner.contains_handle(),
             Type::Record { type_args, .. } | Type::Choice { type_args, .. } => {
                 type_args.iter().any(Type::contains_handle)
             }
@@ -260,6 +264,7 @@ impl fmt::Display for Type {
             Type::Any => f.write_str("Any"),
             Type::Error => f.write_str("<error>"),
             Type::Handle => f.write_str("Handle"),
+            Type::Signal(inner) => write!(f, "Signal<{}>", inner),
         }
     }
 }
@@ -489,6 +494,7 @@ impl TypeCtx {
             (Type::String, Type::String) => Ok(Type::String),
             (Type::Bytes, Type::Bytes) => Ok(Type::Bytes),
             (Type::Handle, Type::Handle) => Ok(Type::Handle),
+            (Type::Signal(x), Type::Signal(y)) => Ok(Type::Signal(Box::new(self.unify(x, y)?))),
             (Type::Unit, Type::Unit) => Ok(Type::Unit),
             (Type::GenericParam(x), Type::GenericParam(y)) if x == y => Ok(a),
             (Type::List(x), Type::List(y)) => Ok(Type::List(Box::new(self.unify(x, y)?))),

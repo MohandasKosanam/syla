@@ -114,7 +114,7 @@ Set count to 2.
 
 ---
 
-## Ownership, Borrow & Lifetime Errors (`E0301`–`E0307`)
+## Ownership, Borrow & Lifetime Errors (`E0301`–`E0308`)
 
 | Code | Title | Cause |
 | --- | --- | --- |
@@ -125,6 +125,7 @@ Set count to 2.
 | `E0305` | Loop move is not restored | A non-Copy variable or field is moved inside a loop and not reinitialized on every continuing path (`continue` or normal body completion) before the next iteration. A move already in effect at loop entry is not reported. |
 | `E0306` | Dangling reference escape | Returning a local reference or capturing a reference in `spawn`. |
 | `E0307` | Foreign handle crosses into `spawn` | A `Handle` (or a type containing one) is captured by `spawn`. Foreign libraries have not declared their resources thread-safe, so a handle must stay on its owning task. |
+| `E0308` | Reactive signal crosses into `spawn` | A `Signal<T>` is captured by `spawn`. Reactive evaluation and invalidation are serialized on the owning VM, so cross-task use has no deterministic propagation order. |
 
 **Example (`E0301` & `E0305`):**
 ```syla

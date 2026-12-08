@@ -19,7 +19,7 @@ and lists what is deliberately not implemented.
 | **Cooperative** | Tasks yield control explicitly and no task runs while another holds the interpreter. | Not implemented. `Yield` is console output, not a scheduler yield. |
 | **Asynchronous** | A computation suspends and resumes without dedicating a thread while suspended. | Not implemented. `await` joins a thread; it does not poll a future. |
 | **Event-driven** | A typed event value is dispatched to an explicit handler in queue order. | Supported in-language: typed `choice` events, a queue, and an explicit handler function (application 15). No implicit registration or prose inference. |
-| **Reactive** | A derived value is recomputed automatically when a dependency changes. | Deferred. `let` never becomes reactive, and no dependency graph exists. Explicit recomputation is application 16. |
+| **Reactive** | A derived value is recomputed automatically when a dependency changes. | VM only, Integer signals: `reactive::cell`, `reactive::derive`, `reactive::get`, `reactive::set`. Native, C99 and WASM reject reactive calls explicitly. `let` itself never becomes reactive. |
 
 Concurrency permits non-deterministic scheduling. The language contract fixes
 *observable* rules (ownership, channel FIFO per producer, join results), not the
@@ -228,7 +228,50 @@ None of those can be faked by wrapping a blocking call, so no async API is
 exposed. Structured scopes plus cooperative cancellation cover the practical
 "wait for children, then stop them" cases without that machinery.
 
-## 10. Shared execution metadata and tooling
+## 10. Reactive signals (VM vertical slice)
+
+A reactive signal is a runtime-managed node in the VM's dependency graph. The
+initial slice is deliberately narrow and genuinely automatic:
+
+```syla
+Let mutable counter be reactive::cell(10).
+Let doubled be reactive::derive(counter, |x| x * 2).
+Yield reactive::get(doubled).            // 20
+reactive::set(Mutably borrow counter, 7).
+Yield reactive::get(doubled).            // 14, with no explicit refresh
+```
+
+- **Typed inputs.** A signal has type `Signal<T>`; the slice constructs
+  `Signal<Integer>` and derivations are `(Integer) -> Integer`. There is no
+  `Any`-typed reactive escape hatch.
+- **Dependency registration.** `derive` records the source node as a dependency
+  and itself as a dependent of that source.
+- **Invalidation and recomputation.** `set` marks every transitive dependent
+  dirty; the next `get` evaluates dirty nodes before returning. There is no
+  `refresh`/`poll` call in the API.
+- **Deterministic propagation.** Invalidation is a breadth-first walk over the
+  dependent list in insertion order; evaluation is depth-first over the recorded
+  dependency order. Two runs with the same updates produce the same values.
+- **Cycles.** Public construction only adds edges to already-created nodes, so
+  the graph is a DAG by construction. `reactive_get` additionally refuses to
+  re-enter a node whose `evaluating` flag is set, and depth is bounded at 512.
+- **Error propagation.** A failing derivation returns the VM error to the
+  `get`/`derive` call that triggered evaluation; it is never converted into a
+  placeholder value.
+- **Lifetimes.** Nodes live for the VM session; there is no explicit free and no
+  automatic release. A `Signal` can be cloned only through an explicit `Clone`
+  (shared identity), and it cannot be captured by `spawn` (`E0308`), because
+  cross-task evaluation would have no deterministic propagation order.
+- **Backends.** Native, C99 and WASM have no reactive runtime: calls reach an
+  unknown-builtin trap/error rather than returning a fabricated value. The tests
+  assert that native execution fails.
+
+Dynamic dependencies (a derivation whose dependency set changes between
+computations) are not supported: the slice registers a fixed dependency list at
+`derive` time. Non-Integer signals and reactive interaction with channels/tasks
+are deferred with the backend limitation above stated explicitly.
+
+## 11. Shared execution metadata and tooling
 
 The execution API is registered once in `syla_sema` (`add_fn` / `add_generic_fn`
 for `Channel`, `TaskScope`, `CancellationToken` and `Concurrency::*`), and the

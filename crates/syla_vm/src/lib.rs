@@ -40,6 +40,7 @@ pub fn execute(module: &IrModule, policy: RuntimePolicy, print_live: bool) -> Re
         policy: Arc::new(effective_policy),
         outputs: Arc::new(Mutex::new(Vec::new())),
         dropped_count: Arc::new(Mutex::new(0)),
+        reactive: Arc::new(Mutex::new(ReactiveGraph::default())),
         print_live,
     };
     let main_fn = &vm.module.functions[vm.module.main_fn];
@@ -70,6 +71,7 @@ pub fn run_tests(module: &IrModule, policy: RuntimePolicy) -> Vec<TestOutcome> {
             policy: Arc::clone(&arc_pol),
             outputs: Arc::new(Mutex::new(Vec::new())),
             dropped_count: Arc::new(Mutex::new(0)),
+            reactive: Arc::new(Mutex::new(ReactiveGraph::default())),
             print_live: false,
         };
         let res = match vm.module.get_fn(&test.fn_name) {
@@ -95,12 +97,63 @@ pub fn run_tests(module: &IrModule, policy: RuntimePolicy) -> Vec<TestOutcome> {
     outcomes
 }
 
+/// A captured derivation closure stored in a reactive node.
+#[derive(Clone)]
+struct ReactiveCompute {
+    fn_name: String,
+    captures: Vec<Value>,
+}
+
+/// One node in the VM reactive graph.
+struct ReactiveNode {
+    value: Value,
+    compute: Option<ReactiveCompute>,
+    deps: Vec<u64>,
+    dependents: Vec<u64>,
+    dirty: bool,
+    evaluating: bool,
+}
+
+/// Runtime-managed reactive dependency graph. Every node has at most one
+/// derivation; invalidation walks dependents in insertion order so propagation
+/// is deterministic.
+#[derive(Default)]
+struct ReactiveGraph {
+    nodes: BTreeMap<u64, ReactiveNode>,
+    next_id: u64,
+}
+
+fn reactive_int(value: Option<&Value>, op: &str) -> Result<i64, String> {
+    match value.map(Value::deref_inner) {
+        Some(Value::Int(i)) => Ok(i),
+        Some(other) => Err(format!(
+            "`{}` expected an Integer argument, found `{}`",
+            op,
+            other.type_name()
+        )),
+        None => Err(format!("`{}` is missing an argument", op)),
+    }
+}
+
+fn reactive_signal_id(value: Option<&Value>, op: &str) -> Result<u64, String> {
+    match value.map(Value::deref_inner) {
+        Some(Value::Signal(id)) => Ok(id),
+        Some(other) => Err(format!(
+            "`{}` expected a Signal argument, found `{}`",
+            op,
+            other.type_name()
+        )),
+        None => Err(format!("`{}` is missing an argument", op)),
+    }
+}
+
 #[derive(Clone)]
 struct Vm {
     module: Arc<IrModule>,
     policy: Arc<RuntimePolicy>,
     outputs: Arc<Mutex<Vec<String>>>,
     dropped_count: Arc<Mutex<usize>>,
+    reactive: Arc<Mutex<ReactiveGraph>>,
     print_live: bool,
 }
 
@@ -532,6 +585,9 @@ impl Vm {
             }
             return body_res.map(make_ok);
         }
+        if name.starts_with("reactive::") {
+            return self.dispatch_reactive(name, args, depth);
+        }
         if let Some(func) = self.module.get_fn(name) {
             return self.exec_fn(func, args, depth + 1);
         }
@@ -553,6 +609,189 @@ impl Vm {
             ));
         }
         call_builtin(name, args, &self.policy)
+    }
+
+    fn dispatch_reactive(
+        &self,
+        name: &str,
+        args: Vec<Value>,
+        depth: usize,
+    ) -> Result<Value, String> {
+        match name {
+            "reactive::cell" => {
+                let initial = reactive_int(args.first(), name)?;
+                let mut graph = self.reactive.lock().unwrap();
+                let id = graph.next_id;
+                graph.next_id += 1;
+                graph.nodes.insert(
+                    id,
+                    ReactiveNode {
+                        value: Value::Int(initial),
+                        compute: None,
+                        deps: Vec::new(),
+                        dependents: Vec::new(),
+                        dirty: false,
+                        evaluating: false,
+                    },
+                );
+                Ok(Value::Signal(id))
+            }
+            "reactive::get" => {
+                let id = reactive_signal_id(args.first(), name)?;
+                self.reactive_get(id, depth)
+            }
+            "reactive::set" => {
+                let id = reactive_signal_id(args.first(), name)?;
+                let value = reactive_int(args.get(1), name)?;
+                let known = {
+                    let mut graph = self.reactive.lock().unwrap();
+                    match graph.nodes.get_mut(&id) {
+                        Some(node) => {
+                            node.value = Value::Int(value);
+                            node.dirty = false;
+                            true
+                        }
+                        None => false,
+                    }
+                };
+                if !known {
+                    return Err(format!("Reactive signal {} does not exist", id));
+                }
+                self.reactive_invalidate(id);
+                Ok(Value::Unit)
+            }
+            "reactive::derive" => {
+                let dep = reactive_signal_id(args.first(), name)?;
+                let compute = match args.get(1).map(Value::deref_inner) {
+                    Some(Value::Closure { fn_name, captures }) => ReactiveCompute {
+                        fn_name,
+                        captures,
+                    },
+                    _ => {
+                        return Err(
+                            "`reactive::derive` requires a function of one Integer argument"
+                                .to_string(),
+                        )
+                    }
+                };
+                let id = {
+                    let mut graph = self.reactive.lock().unwrap();
+                    if !graph.nodes.contains_key(&dep) {
+                        return Err(format!("Reactive signal {} does not exist", dep));
+                    }
+                    let id = graph.next_id;
+                    graph.next_id += 1;
+                    graph.nodes.insert(
+                        id,
+                        ReactiveNode {
+                            value: Value::Int(0),
+                            compute: Some(compute),
+                            deps: vec![dep],
+                            dependents: Vec::new(),
+                            dirty: true,
+                            evaluating: false,
+                        },
+                    );
+                    if let Some(source) = graph.nodes.get_mut(&dep) {
+                        source.dependents.push(id);
+                    }
+                    id
+                };
+                match self.reactive_get(id, depth) {
+                    Ok(_) => Ok(Value::Signal(id)),
+                    Err(e) => {
+                        let mut graph = self.reactive.lock().unwrap();
+                        graph.nodes.remove(&id);
+                        if let Some(source) = graph.nodes.get_mut(&dep) {
+                            source.dependents.retain(|d| *d != id);
+                        }
+                        Err(e)
+                    }
+                }
+            }
+            other => Err(format!("Unknown reactive operation `{}`", other)),
+        }
+    }
+
+    /// Returns the value of a signal, evaluating its derivation if it is dirty.
+    fn reactive_get(&self, id: u64, depth: usize) -> Result<Value, String> {
+        if depth > 512 {
+            return Err("Reactive evaluation depth exceeded (possible dependency cycle)".into());
+        }
+        let (dirty, evaluating, has_compute, deps, compute, cached) = {
+            let graph = self.reactive.lock().unwrap();
+            let node = graph
+                .nodes
+                .get(&id)
+                .ok_or_else(|| format!("Reactive signal {} does not exist", id))?;
+            (
+                node.dirty,
+                node.evaluating,
+                node.compute.is_some(),
+                node.deps.clone(),
+                node.compute.clone(),
+                node.value.clone(),
+            )
+        };
+        if evaluating {
+            return Err(format!("Reactive dependency cycle detected at signal {}", id));
+        }
+        if !has_compute || !dirty {
+            return Ok(cached);
+        }
+        {
+            let mut graph = self.reactive.lock().unwrap();
+            if let Some(node) = graph.nodes.get_mut(&id) {
+                node.evaluating = true;
+            }
+        }
+        let dep_values: Result<Vec<Value>, String> = deps
+            .iter()
+            .map(|dep| self.reactive_get(*dep, depth + 1))
+            .collect();
+        let result = match (compute, dep_values) {
+            (Some(compute), Ok(values)) => {
+                let mut call_args = compute.captures;
+                call_args.extend(values);
+                self.dispatch_call(&compute.fn_name, call_args, depth + 1)
+            }
+            (_, Err(e)) => Err(e),
+            (None, Ok(_)) => Err(format!("Reactive signal {} has no derivation", id)),
+        };
+        let mut graph = self.reactive.lock().unwrap();
+        let Some(node) = graph.nodes.get_mut(&id) else {
+            return Err(format!("Reactive signal {} does not exist", id));
+        };
+        node.evaluating = false;
+        let value = result?;
+        node.value = value.clone();
+        node.dirty = false;
+        Ok(value)
+    }
+
+    /// Marks every transitive dependent of `root` dirty, in deterministic
+    /// breadth-first insertion order.
+    fn reactive_invalidate(&self, root: u64) {
+        let mut graph = self.reactive.lock().unwrap();
+        let mut queue = std::collections::VecDeque::new();
+        let mut seen = std::collections::BTreeSet::new();
+        queue.push_back(root);
+        seen.insert(root);
+        while let Some(id) = queue.pop_front() {
+            let dependents = graph
+                .nodes
+                .get(&id)
+                .map(|n| n.dependents.clone())
+                .unwrap_or_default();
+            for dependent in dependents {
+                if seen.insert(dependent) {
+                    if let Some(node) = graph.nodes.get_mut(&dependent) {
+                        node.dirty = true;
+                    }
+                    queue.push_back(dependent);
+                }
+            }
+        }
     }
 
     fn dispatch_method(

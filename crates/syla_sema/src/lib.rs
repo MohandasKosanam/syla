@@ -703,6 +703,38 @@ impl SemanticAnalyzer {
         add_fn(funcs, "collections::reverse", vec![("list", OwnershipMode::Borrow, Type::List(Box::new(Type::Any)))], Type::List(Box::new(Type::Any)), None);
         add_fn(funcs, "collections::sum", vec![("list", OwnershipMode::Borrow, Type::List(Box::new(Type::Integer)))], Type::Integer, None);
 
+        // std::reactive (VM reactive runtime; other backends fail explicitly)
+        let signal_int = Type::Signal(Box::new(Type::Integer));
+        add_fn(funcs, "reactive::cell", vec![("initial", OwnershipMode::Default, Type::Integer)], signal_int.clone(), None);
+        add_fn(funcs, "reactive::get", vec![("signal", OwnershipMode::Borrow, signal_int.clone())], Type::Integer, None);
+        add_fn(
+            funcs,
+            "reactive::set",
+            vec![
+                ("signal", OwnershipMode::BorrowMut, signal_int.clone()),
+                ("value", OwnershipMode::Default, Type::Integer),
+            ],
+            Type::Unit,
+            None,
+        );
+        add_fn(
+            funcs,
+            "reactive::derive",
+            vec![
+                ("signal", OwnershipMode::Borrow, signal_int.clone()),
+                (
+                    "compute",
+                    OwnershipMode::Default,
+                    Type::Function {
+                        params: vec![Type::Integer],
+                        ret: Box::new(Type::Integer),
+                    },
+                ),
+            ],
+            signal_int,
+            None,
+        );
+
         // std::fs (capability-gated!)
         add_fn(funcs, "fs::read_file", vec![("path", OwnershipMode::Borrow, Type::String)], Type::Result(Box::new(Type::String), Box::new(Type::String)), Some(Capability::FileRead));
         // Binary file access: reads arbitrary bytes (including NUL and invalid
@@ -1410,6 +1442,13 @@ impl SemanticAnalyzer {
                     "String" => Type::String,
                     "Bytes" => Type::Bytes,
                     "Handle" => Type::Handle,
+                    "Signal" => {
+                        let inner = generics
+                            .first()
+                            .map(|g| self.resolve_type_expr(g, type_params))
+                            .unwrap_or_else(|| self.tctx.fresh_var());
+                        Type::Signal(Box::new(inner))
+                    }
                     "Unit" => Type::Unit,
                     "Any" => Type::Any,
                     "List" => {
