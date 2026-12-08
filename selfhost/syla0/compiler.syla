@@ -65,7 +65,9 @@ Define record ChoiceDef with
 End.
 
 Define record ModCtx with
-    visited: List<String>,
+    stack: List<String>,
+    done: List<String>,
+    imports: List<String>,
     toks: List<Tok>,
     errors: List<String>
 End.
@@ -3311,6 +3313,7 @@ fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip
     lex(Mutably borrow fp, src).
     Let mutable i be 0.
     let n = len(fp.toks).
+    Let mutable local_imports be no_strs().
     while i < n {
         let t = Clone fp.toks[i].
         if t.kind == "id" && text::lower(t.text) == "use" && i + 1 < n {
@@ -3318,17 +3321,20 @@ fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip
             if j < n && text::lower(fp.toks[j].text) == "module" {
                 j = j + 1.
             }
-            if j < n && fp.toks[j].kind == "id" {
+            if j < n && (fp.toks[j].kind == "id" || fp.toks[j].kind == "str") {
                 Let mutable modname be Clone fp.toks[j].text.
                 Let mutable k be j + 1.
                 Let mutable bad be false.
-                while k + 1 < n && fp.toks[k].kind == "op" && fp.toks[k].text == "::" {
-                    if k + 1 >= n || fp.toks[k + 1].kind != "id" {
-                        bad = true.
-                        break.
+                Let mutable string_path be fp.toks[j].kind == "str".
+                if !string_path {
+                    while k + 1 < n && fp.toks[k].kind == "op" && fp.toks[k].text == "::" {
+                        if k + 1 >= n || fp.toks[k + 1].kind != "id" {
+                            bad = true.
+                            break.
+                        }
+                        modname = modname + "::" + Clone fp.toks[k + 1].text.
+                        k = k + 2.
                     }
-                    modname = modname + "::" + Clone fp.toks[k + 1].text.
-                    k = k + 2.
                 }
                 if bad {
                     ctx.errors.push("error[E0120]: invalid module path in '" + file_path + "'").
@@ -3344,38 +3350,73 @@ fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip
                 if k < n && fp.toks[k].kind == "op" && (fp.toks[k].text == "." || fp.toks[k].text == ";") {
                     k = k + 1.
                 }
-                let firstseg = text::split(modname, "::")[0].
-                if sh_is_builtin_mod(firstseg) {
-                    i = k.
-                    continue.
-                }
-                Let mutable segs be text::split(modname, "::").
-                Let mutable valid be true.
-                for each seg in segs do:
-                    if !sh_valid_seg(seg) {
-                        valid = false.
-                    }
-                End.
-                if !valid {
-                    ctx.errors.push("error[E0122]: module path escapes permitted root").
-                    i = k.
-                    continue.
-                }
                 Let mutable rel be "".
-                for each seg in segs do:
-                    if rel != "" {
-                        rel = rel + "/".
+                if string_path {
+                    if text::contains(modname, "..") || text::starts_with(modname, "/") || text::starts_with(modname, "\\") || text::contains(modname, ":") {
+                        ctx.errors.push("error[E0122]: module path escapes permitted root").
+                        i = k.
+                        continue.
                     }
-                    rel = rel + seg.
-                End.
+                    rel = Clone modname.
+                    if text::ends_with(rel, ".syla") {
+                        rel = text::substring(rel, 0, len(rel) - 5).
+                    }
+                } else {
+                    let firstseg = text::split(modname, "::")[0].
+                    if sh_is_builtin_mod(firstseg) {
+                        i = k.
+                        continue.
+                    }
+                    Let mutable segs be text::split(modname, "::").
+                    Let mutable valid be true.
+                    for each seg in segs do:
+                        if !sh_valid_seg(seg) {
+                            valid = false.
+                        }
+                    End.
+                    if !valid {
+                        ctx.errors.push("error[E0122]: module path escapes permitted root").
+                        i = k.
+                        continue.
+                    }
+                    for each seg in segs do:
+                        if rel != "" {
+                            rel = rel + "/".
+                        }
+                        rel = rel + seg.
+                    End.
+                }
                 let dep_path = base_dir + rel + ".syla".
-                Let mutable already be false.
-                for each v in ctx.visited do:
+                Let mutable duplicate be false.
+                for each v in local_imports do:
                     if v == dep_path {
-                        already = true.
+                        duplicate = true.
                     }
                 End.
-                if already {
+                if duplicate {
+                    ctx.errors.push("error[E0124]: duplicate module import '" + dep_path + "'").
+                    i = k.
+                    continue.
+                }
+                local_imports.push(Clone dep_path).
+                Let mutable done_already be false.
+                for each v in ctx.done do:
+                    if v == dep_path {
+                        done_already = true.
+                    }
+                End.
+                if done_already {
+                    ctx.imports.push(Clone dep_path).
+                    i = k.
+                    continue.
+                }
+                Let mutable circular be false.
+                for each v in ctx.stack do:
+                    if v == dep_path {
+                        circular = true.
+                    }
+                End.
+                if circular {
                     ctx.errors.push("error[E0123]: circular module dependency").
                     i = k.
                     continue.
@@ -3385,8 +3426,11 @@ fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip
                     i = k.
                     continue.
                 }
-                ctx.visited.push(Clone dep_path).
-                sh_expand_tokens(dep_path, Clone base_dir, ctx, true).
+                ctx.stack.push(Clone dep_path).
+                ctx.imports.push(Clone dep_path).
+                sh_expand_tokens(Clone dep_path, Clone base_dir, ctx, true).
+                let _popped = ctx.stack.pop().
+                ctx.done.push(Clone dep_path).
                 i = k.
                 continue.
             } else {
@@ -3439,17 +3483,26 @@ fn compile_main() -> Integer {
         return 1.
     }
     Let mutable p be new_p().
-    if !(text::contains(text::lower(src), "use module") || text::contains(text::lower(src), "import module")) {
-        lex(Mutably borrow p, src).
-    } else {
+    lex(Mutably borrow p, src).
+    Let mutable has_mod be false.
+    Let mutable si be 0.
+    while si + 1 < len(p.toks) {
+        if p.toks[si].kind == "id" && text::lower(p.toks[si].text) == "use" && text::lower(p.toks[si + 1].text) == "module" {
+            has_mod = true.
+        }
+        si = si + 1.
+    }
+    if has_mod {
         let base_dir = sh_parent_dir(Clone path).
-        Let mutable ctx be ModCtx { visited: no_strs(), toks: no_toks(), errors: no_strs() }.
-        ctx.visited.push(Clone path).
+        Let mutable ctx be ModCtx { stack: no_strs(), done: no_strs(), imports: no_strs(), toks: no_toks(), errors: no_strs() }.
+        ctx.stack.push(Clone path).
         sh_expand_tokens(Clone path, base_dir, Mutably borrow ctx, false).
-        p.toks = Clone ctx.toks.
+        Let mutable p2 be new_p().
+        p2.toks = Clone ctx.toks.
         for each e in ctx.errors do:
-            p.errors.push(e).
+            p2.errors.push(e).
         End.
+        p = p2.
     }
     parse_prog(Mutably borrow p).
     check_prog(Mutably borrow p).
