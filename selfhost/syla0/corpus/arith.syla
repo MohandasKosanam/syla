@@ -1,0 +1,16 @@
+Edition 2026.
+
+fn sq(x: Integer) -> Integer {
+    return x * x.
+}
+
+Let mutable a be 7.
+Let mutable b be 3.
+Yield to_string(a + b * 2).
+Yield to_string((a + b) * 2).
+Yield to_string(a - b - 1).
+Yield to_string(a / b).
+Yield to_string(a % b).
+Yield to_string(0 - a).
+Yield to_string(sq(5) + sq(2)).
+Yield to_string(a * b / 2 + 1).

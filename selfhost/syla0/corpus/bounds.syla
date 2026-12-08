@@ -1,0 +1,11 @@
+Edition 2026.
+
+Yield to_string(text::substring("abc", 5, 9)).
+Yield to_string(len("")).
+Yield to_string((0 - 7) / 2).
+Yield to_string((0 - 7) % 2).
+Yield to_string(7 / (0 - 2)).
+Yield to_string(text::index_of("abc", "").unwrap_or(-1)).
+Yield text::join([], ",").
+Yield to_string(len(text::split("", ","))).
+Yield to_string(len(text::substring("", 0, 3))).

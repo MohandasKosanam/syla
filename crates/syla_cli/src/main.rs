@@ -25,17 +25,41 @@ use syla_vm::{execute, run_tests};
 
 const VERSION: &str = "1.0.0 (Edition 2026)";
 
+/// Stack reserved for the command thread. Lexing, parsing and lowering recurse
+/// over the syntax tree, so the depth a program can reach is bounded by this
+/// stack; a self-hosting compiler source or a deep generated AST needs far more
+/// than the default main-thread stack (which overflowed on `selfhost/syla0`).
+const COMMAND_STACK_BYTES: usize = 128 * 1024 * 1024;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // Run the command on a thread with a generous stack so a deeply nested or
+    // very large program cannot exhaust the default one.
+    let exit_code = match std::thread::Builder::new()
+        .name("syla-command".to_string())
+        .stack_size(COMMAND_STACK_BYTES)
+        .spawn(move || run_cli(args))
+    {
+        Ok(handle) => handle.join().unwrap_or(101),
+        // If the thread cannot be created, fall back to the calling thread.
+        Err(_) => run_cli(std::env::args().collect()),
+    };
+
+    if exit_code != 0 {
+        process::exit(exit_code);
+    }
+}
+
+fn run_cli(args: Vec<String>) -> i32 {
     if args.len() < 2 {
         print_help();
-        return;
+        return 0;
     }
 
     let cmd = args[1].as_str();
     let rest = &args[2..];
 
-    let exit_code = match cmd {
+    match cmd {
         "init" => cmd_init(rest),
         "run" => cmd_run(rest),
         "check" => cmd_check(rest),
@@ -73,10 +97,6 @@ fn main() {
                 1
             }
         }
-    };
-
-    if exit_code != 0 {
-        process::exit(exit_code);
     }
 }
 

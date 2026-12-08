@@ -1,0 +1,17 @@
+Edition 2026.
+
+fn big(n: Integer) -> Boolean {
+    return n > 100.
+}
+
+Yield to_string(true && false).
+Yield to_string(true || false).
+Yield to_string(!true).
+Yield to_string(1 < 2 && 3 <= 3).
+Yield to_string(big(200) && !big(50)).
+Yield to_string(5 == 5).
+Yield to_string(5 != 5).
+Yield to_string("ab" == "ab").
+Yield to_string("ab" != "cd").
+Yield to_string(10 % 2 == 0 || 10 % 3 == 0).
+Yield to_string(7 >= 7 && 7 <= 6).

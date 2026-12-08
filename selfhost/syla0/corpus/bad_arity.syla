@@ -1,0 +1,7 @@
+Edition 2026.
+
+fn f(a: Integer) -> Integer {
+    return a.
+}
+
+Yield to_string(f(1, 2)).

@@ -1,0 +1,20 @@
+Edition 2026.
+
+let s = "Hello, World".
+Yield to_string(len(s)).
+Yield text::substring(s, 0, 5).
+Yield text::substring(s, 7, 12).
+Yield text::upper(s).
+Yield text::lower(s).
+Yield to_string(text::contains(s, "World")).
+Yield to_string(text::starts_with(s, "Hell")).
+Yield to_string(text::ends_with(s, "rld")).
+Yield to_string(text::index_of(s, "World").unwrap_or(-1)).
+Yield to_string(text::index_of(s, "nope").unwrap_or(-1)).
+let parts = text::split("a,b,c,d", ",").
+Yield to_string(len(parts)).
+Yield text::join(parts, "|").
+Yield text::replace("a-b-c", "-", "+").
+Yield text::trim("   padded   ").
+Yield text::repeat("ab", 3).
+Yield text::substring("abc", 2, 99).

@@ -1,0 +1,31 @@
+Edition 2026.
+
+fn fact(n: Integer) -> Integer {
+    if n <= 1 { return 1. }
+    return n * fact(n - 1).
+}
+
+fn fib(n: Integer) -> Integer {
+    if n < 2 { return n. }
+    return fib(n - 1) + fib(n - 2).
+}
+
+fn is_even(n: Integer) -> Boolean {
+    if n == 0 { return true. }
+    return is_odd(n - 1).
+}
+
+fn is_odd(n: Integer) -> Boolean {
+    if n == 0 { return false. }
+    return is_even(n - 1).
+}
+
+fn greet(name: String) {
+    Yield "hi " + name.
+}
+
+Yield to_string(fact(6)).
+Yield to_string(fib(10)).
+Yield to_string(is_even(10)).
+Yield to_string(is_odd(10)).
+greet("syla").

@@ -1,0 +1,37 @@
+Edition 2026.
+
+Let mutable i be 0.
+Let mutable evens be 0.
+Let mutable odds be 0.
+while i < 10 {
+    i = i + 1.
+    if i % 2 == 0 {
+        evens = evens + 1.
+    } else {
+        odds = odds + 1.
+    }
+}
+Yield to_string(evens) + "/" + to_string(odds).
+
+Let mutable j be 0.
+Let mutable acc be 0.
+while j < 100 {
+    j = j + 1.
+    if j > 5 { break. }
+    if j == 3 { continue. }
+    acc = acc + j.
+}
+Yield to_string(acc).
+
+if 3 > 2 {
+    Yield "big".
+} else {
+    Yield "small".
+}
+if 2 > 3 {
+    Yield "wrong".
+} else if 3 > 2 {
+    Yield "middle".
+} else {
+    Yield "wrong2".
+}

@@ -1,0 +1,139 @@
+/* SYLA/0 bootstrap runtime — header.
+ *
+ * This header is the complete host boundary of the self-hosted SYLA/0
+ * compiler. Generated C code depends only on the declarations below plus
+ * <stdlib.h>/<stdio.h>/<string.h>.
+ *
+ * Design notes (documented in docs/SELF_HOSTING.md):
+ *  - Every heap value is immutable once published; mutation happens through
+ *    the list structures and record fields only.
+ *  - Values are never freed. The bootstrap runtime is an arena: allocation is
+ *    monotonic and reclaimed by process exit. This is a deliberate, documented
+ *    property of the bootstrap stage, not of the production SYLA runtime.
+ *  - Strings are byte strings (UTF-8 transparent). Character-indexed
+ *    operations are byte-indexed here; they agree with the Stage 0 stdlib for
+ *    ASCII input, which is the documented SYLA/0 source alphabet.
+ */
+#ifndef SYLA0_RT_H
+#define SYLA0_RT_H
+
+#include <stddef.h>
+
+typedef struct SylaStr {
+    long long len;
+    char *p;
+} SylaStr;
+
+typedef struct SylaStrList {
+    long long len;
+    long long cap;
+    SylaStr **p;
+} SylaStrList;
+
+typedef struct SylaIntList {
+    long long len;
+    long long cap;
+    long long *p;
+} SylaIntList;
+
+typedef struct SylaPtrList {
+    long long len;
+    long long cap;
+    void **p;
+} SylaPtrList;
+
+/* Result<String, String> — used by fs::read_file / fs::write_file. */
+typedef struct SylaResStr {
+    long long ok;
+    SylaStr *s;
+} SylaResStr;
+
+/* Result<Integer, String> — used by parse_int. */
+typedef struct SylaResInt {
+    long long ok;
+    long long v;
+    SylaStr *e;
+} SylaResInt;
+
+/* Option<Integer> — used by text::index_of. */
+typedef struct SylaOptInt {
+    long long some;
+    long long v;
+} SylaOptInt;
+
+/* ---------- allocation ---------- */
+void *syla_alloc(long long n);
+
+/* ---------- checked integer division (zero divisor traps) ---------- */
+long long syla_div(long long a, long long b);
+long long syla_mod(long long a, long long b);
+
+/* ---------- text ---------- */
+SylaStr *syla_str(const char *lit);
+SylaStr *syla_cat(SylaStr *a, SylaStr *b);
+long long syla_len_str(SylaStr *s);
+int syla_eq_str(SylaStr *a, SylaStr *b);
+SylaStr *syla_substr(SylaStr *s, long long start, long long end);
+SylaStr *syla_str_at(SylaStr *s, long long i);
+long long syla_index_of(SylaStr *s, SylaStr *sub);
+int syla_text_contains(SylaStr *s, SylaStr *sub);
+int syla_starts_with(SylaStr *s, SylaStr *p);
+int syla_ends_with(SylaStr *s, SylaStr *p);
+SylaStrList *syla_split(SylaStr *s, SylaStr *sep);
+SylaStr *syla_join(SylaStrList *items, SylaStr *sep);
+SylaStr *syla_trim(SylaStr *s);
+SylaStr *syla_lower(SylaStr *s);
+SylaStr *syla_upper(SylaStr *s);
+SylaStr *syla_replace(SylaStr *s, SylaStr *from, SylaStr *to);
+SylaStr *syla_repeat(SylaStr *s, long long n);
+SylaStr *syla_from_int(long long v);
+SylaStr *syla_from_bool(int v);
+
+/* ---------- lists ---------- */
+SylaStrList *syla_strlist_new(void);
+SylaStrList *syla_strlist_of(long long n, ...);
+void syla_strlist_push(SylaStrList *l, SylaStr *v);
+SylaStr *syla_strlist_at(SylaStrList *l, long long i);
+void syla_strlist_set(SylaStrList *l, long long i, SylaStr *v);
+int syla_strlist_contains(SylaStrList *l, SylaStr *v);
+SylaStr *syla_strlist_pop(SylaStrList *l);
+long long syla_strlist_len(SylaStrList *l);
+
+SylaIntList *syla_intlist_new(void);
+SylaIntList *syla_intlist_of(long long n, ...);
+void syla_intlist_push(SylaIntList *l, long long v);
+long long syla_intlist_at(SylaIntList *l, long long i);
+void syla_intlist_set(SylaIntList *l, long long i, long long v);
+int syla_intlist_contains(SylaIntList *l, long long v);
+long long syla_intlist_pop(SylaIntList *l);
+long long syla_intlist_len(SylaIntList *l);
+
+SylaPtrList *syla_ptrlist_new(void);
+SylaPtrList *syla_ptrlist_of(long long n, ...);
+void syla_ptrlist_push(SylaPtrList *l, void *v);
+void *syla_ptrlist_at(SylaPtrList *l, long long i);
+void syla_ptrlist_set(SylaPtrList *l, long long i, void *v);
+void *syla_ptrlist_pop(SylaPtrList *l);
+long long syla_ptrlist_len(SylaPtrList *l);
+
+/* ---------- host boundary ---------- */
+void syla_init_args(int argc, char **argv);
+SylaStrList *syla_args(void);
+SylaResStr *syla_read_file(SylaStr *path);
+SylaResStr *syla_write_file(SylaStr *path, SylaStr *content);
+SylaResInt *syla_parse_int(SylaStr *s);
+SylaOptInt *syla_index_of_opt(SylaStr *s, SylaStr *sub);
+int syla_file_exists(SylaStr *path);
+
+/* ---------- results / options ---------- */
+SylaStr *syla_resstr_unwrap_or(SylaResStr *r, SylaStr *dflt);
+long long syla_resint_unwrap_or(SylaResInt *r, long long dflt);
+long long syla_optint_unwrap_or(SylaOptInt *o, long long dflt);
+
+/* ---------- output / failure ---------- */
+void syla_print_str(SylaStr *s);
+void syla_print_int(long long v);
+void syla_print_bool(int v);
+void syla_die(void);
+
+#endif /* SYLA0_RT_H */

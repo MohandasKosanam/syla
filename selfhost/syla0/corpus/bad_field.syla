@@ -1,0 +1,8 @@
+Edition 2026.
+
+Define record P with
+    x: Integer
+End.
+
+let p = P { x: 1 }.
+Yield to_string(p.y).

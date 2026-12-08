@@ -4,3 +4,9 @@
 *.rs text eol=lf
 *.toml text eol=lf
 *.md text eol=lf
+*.expected text eol=lf
+*.errors text eol=lf
+*.tsv text eol=lf
+*.sh text eol=lf
+*.c text eol=lf
+*.h text eol=lf

@@ -1,0 +1,35 @@
+Edition 2026.
+
+Define record Point with
+    x: Integer,
+    y: Integer,
+    label: String
+End.
+
+Define record Segment with
+    start: Point,
+    end: Point,
+    name: String
+End.
+
+fn mk_point(a: Integer, b: Integer) -> Point {
+    return Point { x: a, y: b, label: "p" }.
+}
+
+fn shift(mutably borrow p: Point, dx: Integer, dy: Integer) {
+    p.x = p.x + dx.
+    p.y = p.y + dy.
+}
+
+fn seg_len2(s: Segment) -> Integer {
+    let dx = s.end.x - s.start.x.
+    let dy = s.end.y - s.start.y.
+    return dx * dx + dy * dy.
+}
+
+Let mutable p be mk_point(1, 2).
+shift(p, 3, 4).
+Yield to_string(p.x) + "," + to_string(p.y).
+let s = Segment { start: p, end: mk_point(7, 9), name: "diag" }.
+Yield s.name + ":" + to_string(seg_len2(s)).
+Yield s.start.label + to_string(s.end.x).

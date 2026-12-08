@@ -1,0 +1,17 @@
+metric	value	unit	notes
+stage0_vm_selfcompile	19405	ms	`syla run selfhost/syla0/compiler.syla -- selfhost/syla0/compiler.syla` (VM interpreter)
+stage0_check	222	ms	`syla check selfhost/syla0/compiler.syla` (Rust front end, no execution)
+stage0_build_stage1	58535	ms	`syla build selfhost/syla0/compiler.syla --target native` (Rust-mediated native via rustc)
+stage1_selfcompile	13654	ms	Stage 1 (Rust-mediated native) compiling its own source
+stage1_c_compile	4096	ms	host C compiler linking Stage 2 from stage2.c + rt.c
+stage2_selfcompile	1197	ms	Stage 2 (MSVC /O2 binary) compiling its own source; warm runs measured 826-845 ms
+stage3_selfcompile	1197	ms	Stage 3 compiling the same source (fixpoint)
+stage2_large_program_3000_stmts	306	ms	3000-declaration program (3011 lines of C emitted)
+corpus_program_total	1196	ms	15 corpus programs on Stage 2 (mean 80 ms/program)
+compiler_source_lines	2400	lines	114 functions, 8 records
+compiler_source_bytes	72907	bytes	selfhost/syla0/compiler.syla
+runtime_c_total_bytes	19344	bytes	selfhost/syla0/rt.c (14565) + rt.h (4779)
+generated_c_bytes	125819	bytes	Stage 2 / Stage 3 output for the compiler's own source
+stage1_binary_bytes	3356160	bytes	Rust-mediated native Stage 1
+stage2_binary_bytes	222208	bytes	Stage 2 (MSVC /O2)
+stage3_binary_bytes	222208	bytes	Stage 3 (byte-identical C, same binary size; PE bytes differ by embedded link timestamp)

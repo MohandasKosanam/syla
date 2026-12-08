@@ -1,0 +1,28 @@
+Edition 2026.
+
+Let mutable xs: List<Integer> be [].
+Let mutable i be 0.
+while i < 5 {
+    xs.push(i * i).
+    i = i + 1.
+}
+Yield to_string(len(xs)).
+Yield to_string(xs[4]).
+xs[1] = 100.
+Yield to_string(xs[1]).
+Let mutable sum be 0.
+for each v in xs do:
+    sum = sum + v.
+End.
+Yield to_string(sum).
+let last = xs.pop().
+Yield to_string(last) + "/" + to_string(len(xs)).
+Let mutable names: List<String> be ["ann", "bob"].
+names.push("cid").
+Yield to_string(names.contains("bob")).
+Yield to_string(names.contains("dan")).
+for each nm in names do:
+    Yield nm + "!".
+End.
+let more = [10, 20, 30].
+Yield to_string(more[0] + more[2]).

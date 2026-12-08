@@ -1,0 +1,2428 @@
+Edition 2026.
+
+Require capability FileRead, SystemEnv.
+
+// ============================================================================
+// SYLA/0 bootstrap compiler — written in SYLA, targeting C99.
+//
+// This program is the self-hosting compiler stage. It lexes, parses,
+// semantically analyses and lowers a documented subset of SYLA ("SYLA/0")
+// into ISO C99 source. The generated C depends only on `selfhost/syla0/rt.h`.
+//
+// The compiler is itself written in SYLA/0, so it can compile its own source:
+//   Stage 1 = Stage 0 (Rust) compiles this file to a native executable.
+//   Stage 2 = Stage 1 compiles this file to C, then a host C compiler builds it.
+//   Stage 3 = Stage 2 compiles this file to C again (repeatability check).
+//
+// Usage:  syla0c <input.syla>        (writes C to stdout)
+// ============================================================================
+
+Define record Tok with
+    kind: String,
+    text: String,
+    line: Integer,
+    col: Integer
+End.
+
+Define record Expr with
+    tag: String,
+    sval: String,
+    ty: String,
+    ival: Integer,
+    kids: List<Integer>,
+    names: List<String>
+End.
+
+Define record Stmt with
+    tag: String,
+    sval: String,
+    sval2: String,
+    ty: String,
+    ival: Integer,
+    kids: List<Integer>,
+    body: List<Integer>,
+    body2: List<Integer>
+End.
+
+Define record FnDef with
+    name: String,
+    pnames: List<String>,
+    ptypes: List<String>,
+    pret: String,
+    body: List<Integer>
+End.
+
+Define record RecDef with
+    name: String,
+    fnames: List<String>,
+    ftypes: List<String>
+End.
+
+Define record P with
+    toks: List<Tok>,
+    exprs: List<Expr>,
+    stmts: List<Stmt>,
+    fns: List<FnDef>,
+    recs: List<RecDef>,
+    top: List<Integer>,
+    errors: List<String>,
+    pos: Integer,
+    depth: Integer
+End.
+
+Define record Env with
+    names: List<String>,
+    types: List<String>
+End.
+
+Define record Cg with
+    out: List<String>,
+    raws: List<String>,
+    cnames: List<String>,
+    indent: Integer,
+    tmp: Integer
+End.
+
+// ---------------------------------------------------------------- containers
+
+fn no_ints() -> List<Integer> {
+    let xs: List<Integer> = [].
+    return xs.
+}
+
+fn no_strs() -> List<String> {
+    let xs: List<String> = [].
+    return xs.
+}
+
+fn no_toks() -> List<Tok> {
+    let xs: List<Tok> = [].
+    return xs.
+}
+
+fn no_exprs() -> List<Expr> {
+    let xs: List<Expr> = [].
+    return xs.
+}
+
+fn no_stmts() -> List<Stmt> {
+    let xs: List<Stmt> = [].
+    return xs.
+}
+
+fn no_fns() -> List<FnDef> {
+    let xs: List<FnDef> = [].
+    return xs.
+}
+
+fn no_recs() -> List<RecDef> {
+    let xs: List<RecDef> = [].
+    return xs.
+}
+
+fn new_p() -> P {
+    return P {
+        toks: no_toks(),
+        exprs: no_exprs(),
+        stmts: no_stmts(),
+        fns: no_fns(),
+        recs: no_recs(),
+        top: no_ints(),
+        errors: no_strs(),
+        pos: 0,
+        depth: 0,
+    }.
+}
+
+fn new_env() -> Env {
+    return Env { names: no_strs(), types: no_strs() }.
+}
+
+fn new_cg() -> Cg {
+    return Cg { out: no_strs(), raws: no_strs(), cnames: no_strs(), indent: 0, tmp: 0 }.
+}
+
+fn new_expr(tag: String) -> Expr {
+    return Expr {
+        tag: tag,
+        sval: "",
+        ty: "",
+        ival: 0,
+        kids: no_ints(),
+        names: no_strs(),
+    }.
+}
+
+fn new_stmt(tag: String) -> Stmt {
+    return Stmt {
+        tag: tag,
+        sval: "",
+        sval2: "",
+        ty: "",
+        ival: 0,
+        kids: no_ints(),
+        body: no_ints(),
+        body2: no_ints(),
+    }.
+}
+
+fn add_expr(&mut p: P, e: Expr) -> Integer {
+    p.exprs.push(e).
+    return len(p.exprs) - 1.
+}
+
+fn add_stmt(&mut p: P, s: Stmt) -> Integer {
+    p.stmts.push(s).
+    return len(p.stmts) - 1.
+}
+
+// ---------------------------------------------------------------- diagnostics
+
+fn diag(&mut p: P, code: String, msg: String, line: Integer, col: Integer) {
+    let where = " at line " + to_string(line) + ", column " + to_string(col).
+    p.errors.push("error[" + code + "]: " + msg + where).
+}
+
+// ---------------------------------------------------------------- character classes
+
+fn is_digit(borrow c: String) -> Boolean {
+    return len(c) == 1 && text::contains("0123456789", c).
+}
+
+fn is_alpha(borrow c: String) -> Boolean {
+    return len(c) == 1 && text::contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_", c).
+}
+
+fn is_alnum(borrow c: String) -> Boolean {
+    return is_digit(c) || is_alpha(c).
+}
+
+fn is_upper_start(borrow s: String) -> Boolean {
+    if len(s) == 0 {
+        return false.
+    }
+    let c = text::substring(s, 0, 1).
+    return text::contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", c).
+}
+
+// ---------------------------------------------------------------- lexer
+
+fn lex_string(&mut p: P, borrow src: String, start: Integer, line: Integer, col: Integer) -> Integer {
+    let n = len(src).
+    Let mutable i be start + 1.
+    Let mutable out be "".
+    Let mutable done be false.
+    Let mutable ok be true.
+    while i < n && !done {
+        let d = text::substring(src, i, i + 1).
+        if d == "\"" {
+            i = i + 1.
+            done = true.
+        } else if d == "\\" {
+            Let mutable e be "".
+            if i + 1 < n {
+                e = text::substring(src, i + 1, i + 2).
+            }
+            if e == "n" {
+                out = out + "\n".
+            } else if e == "t" {
+                out = out + "\t".
+            } else if e == "r" {
+                out = out + "\r".
+            } else if e == "\\" {
+                out = out + "\\".
+            } else if e == "\"" {
+                out = out + "\"".
+            } else if e == "" {
+                ok = false.
+                done = true.
+            } else {
+                out = out + e.
+            }
+            i = i + 2.
+        } else if d == "\n" {
+            ok = false.
+            done = true.
+        } else {
+            out = out + d.
+            i = i + 1.
+        }
+    }
+    if !ok {
+        diag(p, "E1002", "unterminated string literal", Clone line, Clone col).
+        return i.
+    }
+    let t = Tok { kind: "str", text: out, line: line, col: col }.
+    p.toks.push(t).
+    return i.
+}
+
+fn lex(&mut p: P, borrow src: String) {
+    let n = len(src).
+    Let mutable i be 0.
+    Let mutable line be 1.
+    Let mutable col be 1.
+    while i < n {
+        let c = text::substring(src, i, i + 1).
+        if c == "\n" {
+            i = i + 1.
+            line = line + 1.
+            col = 1.
+        } else if c == " " || c == "\t" || c == "\r" {
+            i = i + 1.
+            col = col + 1.
+        } else if c == "#" || (c == "/" && i + 1 < n && text::substring(src, i + 1, i + 2) == "/") {
+            while i < n && text::substring(src, i, i + 1) != "\n" {
+                i = i + 1.
+            }
+        } else if c == "/" && i + 1 < n && text::substring(src, i + 1, i + 2) == "*" {
+            let bl = line.
+            let bc = col.
+            i = i + 2.
+            Let mutable closed be false.
+            while i < n && !closed {
+                let d = text::substring(src, i, i + 1).
+                if d == "*" && i + 1 < n && text::substring(src, i + 1, i + 2) == "/" {
+                    i = i + 2.
+                    closed = true.
+                } else if d == "\n" {
+                    i = i + 1.
+                    line = line + 1.
+                    col = 1.
+                } else {
+                    i = i + 1.
+                    col = col + 1.
+                }
+            }
+            if !closed {
+                diag(p, "E1003", "unterminated block comment", Clone bl, Clone bc).
+            }
+        } else if c == "\"" {
+            let sl = line.
+            let sc = col.
+            let started = i.
+            i = lex_string(p, src, i, sl, sc).
+            col = col + (i - started).
+        } else if is_digit(c) {
+            let sl = line.
+            let sc = col.
+            Let mutable digits be "".
+            while i < n && is_digit(text::substring(src, i, i + 1)) {
+                digits = digits + text::substring(src, i, i + 1).
+                i = i + 1.
+                col = col + 1.
+            }
+            let t = Tok { kind: "int", text: Clone digits, line: sl, col: sc }.
+            p.toks.push(t).
+        } else if is_alpha(c) {
+            let sl = line.
+            let sc = col.
+            Let mutable word be "".
+            while i < n && is_alnum(text::substring(src, i, i + 1)) {
+                word = word + text::substring(src, i, i + 1).
+                i = i + 1.
+                col = col + 1.
+            }
+            let t = Tok { kind: "id", text: Clone word, line: sl, col: sc }.
+            p.toks.push(t).
+        } else {
+            let sl = line.
+            let sc = col.
+            Let mutable op be c.
+            if i + 1 < n {
+                let pair = text::substring(src, i, i + 2).
+                if pair == "==" || pair == "!=" || pair == "<=" || pair == ">=" || pair == "&&" || pair == "||" || pair == "+=" || pair == "-=" || pair == "->" || pair == "::" {
+                    op = pair.
+                }
+            }
+            let t = Tok { kind: "op", text: Clone op, line: sl, col: sc }.
+            p.toks.push(t).
+            i = i + len(op).
+            col = col + len(op).
+        }
+    }
+    let eof = Tok { kind: "eof", text: "", line: line, col: col }.
+    p.toks.push(eof).
+}
+// ---------------------------------------------------------------- token access
+
+fn ptok_index(&mut p: P) -> Integer {
+    let n = len(p.toks).
+    if p.pos >= n {
+        return n - 1.
+    }
+    return p.pos.
+}
+
+fn ptext(&mut p: P) -> String {
+    let idx = ptok_index(p).
+    return Clone p.toks[idx].text.
+}
+
+fn pkind(&mut p: P) -> String {
+    let idx = ptok_index(p).
+    return Clone p.toks[idx].kind.
+}
+
+fn pline(&mut p: P) -> Integer {
+    let idx = ptok_index(p).
+    return p.toks[idx].line.
+}
+
+fn pcol(&mut p: P) -> Integer {
+    let idx = ptok_index(p).
+    return p.toks[idx].col.
+}
+
+// Matches a keyword or operator token by text. String and integer literals can
+// never satisfy a keyword/operator test, so `"-"` inside a string is not read
+// as a minus operator.
+fn p_is(&mut p: P, borrow word: String) -> Boolean {
+    let k = pkind(p).
+    if k != "id" && k != "op" {
+        return false.
+    }
+    let t = ptext(p).
+    return text::lower(t) == text::lower(word).
+}
+
+fn p_at_end(&mut p: P) -> Boolean {
+    return pkind(p) == "eof".
+}
+
+fn p_adv(&mut p: P) {
+    if !p_at_end(p) {
+        p.pos = p.pos + 1.
+    }
+}
+
+fn p_accept(&mut p: P, borrow word: String) -> Boolean {
+    if p_is(p, word) {
+        p_adv(p).
+        return true.
+    }
+    return false.
+}
+
+fn p_expect(&mut p: P, word: String) {
+    if p_is(p, word) {
+        p_adv(p).
+        return.
+    }
+    let found = ptext(p).
+    diag(p, "E1004", "expected '" + Clone word + "' but found '" + Clone found + "'", pline(p), pcol(p)).
+}
+
+fn p_term(&mut p: P) {
+    if p_is(p, ".") || p_is(p, ";") {
+        p_adv(p).
+        return.
+    }
+    diag(p, "E1006", "expected '.' or ';' to end the statement", pline(p), pcol(p)).
+}
+
+// ---------------------------------------------------------------- types
+
+fn parse_type(&mut p: P) -> String {
+    let base = ptext(p).
+    p_adv(p).
+    if p_is(p, "<") {
+        p_adv(p).
+        let inner = parse_type(p).
+        p_expect(p, ">").
+        return "List<" + inner + ">".
+    }
+    return base.
+}
+
+// ---------------------------------------------------------------- expressions
+
+fn bin_prec(op: String) -> Integer {
+    if op == "||" {
+        return 1.
+    }
+    if op == "&&" {
+        return 2.
+    }
+    if op == "==" || op == "!=" {
+        return 3.
+    }
+    if op == "<" || op == "<=" || op == ">" || op == ">=" {
+        return 4.
+    }
+    if op == "+" || op == "-" {
+        return 5.
+    }
+    if op == "*" || op == "/" || op == "%" {
+        return 6.
+    }
+    return 0.
+}
+
+fn parse_args(&mut p: P) -> List<Integer> {
+    p_expect(p, "(").
+    Let mutable args: List<Integer> be [].
+    if !p_is(p, ")") {
+        Let mutable go be true.
+        while go {
+            args.push(parse_expr(p, 0)).
+            if p_is(p, ",") {
+                p_adv(p).
+                if p_is(p, ")") {
+                    go = false.
+                }
+            } else {
+                go = false.
+            }
+        }
+    }
+    p_expect(p, ")").
+    return args.
+}
+
+fn parse_record_lit(&mut p: P, rname: String) -> Integer {
+    p_expect(p, "{").
+    Let mutable names: List<String> be [].
+    Let mutable kids: List<Integer> be [].
+    if !p_is(p, "}") {
+        Let mutable go be true.
+        while go {
+            let fname = ptext(p).
+            p_adv(p).
+            p_expect(p, ":").
+            let val = parse_expr(p, 0).
+            names.push(fname).
+            kids.push(val).
+            if p_is(p, ",") {
+                p_adv(p).
+                if p_is(p, "}") {
+                    go = false.
+                }
+            } else {
+                go = false.
+            }
+        }
+    }
+    p_expect(p, "}").
+    return add_expr(p, Expr { tag: "rec", sval: rname, ty: "", ival: 0, kids: kids, names: names }).
+}
+
+fn parse_primary(&mut p: P) -> Integer {
+    if p_is(p, "(") {
+        p_adv(p).
+        let inner = parse_expr(p, 0).
+        p_expect(p, ")").
+        return inner.
+    }
+    if p_is(p, "[") {
+        p_adv(p).
+        Let mutable kids: List<Integer> be [].
+        if !p_is(p, "]") {
+            Let mutable go be true.
+            while go {
+                kids.push(parse_expr(p, 0)).
+                if p_is(p, ",") {
+                    p_adv(p).
+                    if p_is(p, "]") {
+                        go = false.
+                    }
+                } else {
+                    go = false.
+                }
+            }
+        }
+        p_expect(p, "]").
+        return add_expr(p, Expr { tag: "list", sval: "", ty: "", ival: 0, kids: kids, names: no_strs() }).
+    }
+    let kind = pkind(p).
+    if kind == "int" {
+        let digits = ptext(p).
+        p_adv(p).
+        let e = Expr { tag: "num", sval: "", ty: "", ival: parse_int(digits).unwrap_or(0), kids: no_ints(), names: no_strs() }.
+        return add_expr(p, e).
+    }
+    if kind == "str" {
+        let s = ptext(p).
+        p_adv(p).
+        return add_expr(p, Expr { tag: "str", sval: s, ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
+    }
+    if kind == "id" {
+        let word = ptext(p).
+        p_adv(p).
+        Let mutable name be word.
+        while p_is(p, "::") {
+            p_adv(p).
+            let part = ptext(p).
+            p_adv(p).
+            name = name + "::" + part.
+        }
+        if p_is(p, "(") {
+            let args = parse_args(p).
+            return add_expr(p, Expr { tag: "call", sval: name, ty: "", ival: 0, kids: args, names: no_strs() }).
+        }
+        if p_is(p, "{") && is_upper_start(name) {
+            return parse_record_lit(p, name).
+        }
+        if name == "true" || name == "True" {
+            return add_expr(p, Expr { tag: "bool", sval: "", ty: "", ival: 1, kids: no_ints(), names: no_strs() }).
+        }
+        if name == "false" || name == "False" {
+            return add_expr(p, Expr { tag: "bool", sval: "", ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
+        }
+        if name == "nothing" || name == "Nothing" {
+            return add_expr(p, Expr { tag: "unit", sval: "", ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
+        }
+        return add_expr(p, Expr { tag: "var", sval: name, ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
+    }
+    diag(p, "E1005", "unexpected token '" + ptext(p) + "'", pline(p), pcol(p)).
+    p_adv(p).
+    return add_expr(p, Expr { tag: "error", sval: "", ty: "Error", ival: 0, kids: no_ints(), names: no_strs() }).
+}
+
+fn pkind_next(&mut p: P) -> String {
+    let n = len(p.toks).
+    Let mutable idx be p.pos + 1.
+    if idx >= n {
+        idx = n - 1.
+    }
+    return Clone p.toks[idx].kind.
+}
+
+fn pline_next(&mut p: P) -> Integer {
+    let n = len(p.toks).
+    Let mutable idx be p.pos + 1.
+    if idx >= n {
+        idx = n - 1.
+    }
+    return p.toks[idx].line.
+}
+
+// True when the token after the current one terminates a statement.
+fn p_term_ahead(&mut p: P) -> Boolean {
+    let n = len(p.toks).
+    Let mutable idx be p.pos + 1.
+    if idx >= n {
+        idx = n - 1.
+    }
+    if Clone p.toks[idx].kind != "op" {
+        return false.
+    }
+    let t = Clone p.toks[idx].text.
+    return t == "." || t == ";".
+}
+
+// A '.' is a field/method access only when an identifier follows it on the same
+// line; otherwise it terminates the statement (SYLA/0 lexical rule).
+fn p_is_field_dot(&mut p: P) -> Boolean {
+    if pkind_next(p) != "id" {
+        return false.
+    }
+    return pline_next(p) == pline(p).
+}
+
+fn parse_postfix(&mut p: P) -> Integer {
+    Let mutable e be parse_primary(p).
+    Let mutable go be true.
+    while go {
+        if p_is(p, ".") && p_is_field_dot(p) {
+            p_adv(p).
+            let name = ptext(p).
+            p_adv(p).
+            if p_is(p, "(") {
+                let args = parse_args(p).
+                Let mutable kids: List<Integer> be [e].
+                for each a in args do:
+                    kids.push(a).
+                End.
+                e = add_expr(p, Expr { tag: "method", sval: name, ty: "", ival: 0, kids: kids, names: no_strs() }).
+            } else {
+                let kids: List<Integer> = [e].
+                e = add_expr(p, Expr { tag: "field", sval: name, ty: "", ival: 0, kids: kids, names: no_strs() }).
+            }
+        } else if p_is(p, "[") {
+            p_adv(p).
+            let idx = parse_expr(p, 0).
+            p_expect(p, "]").
+            let kids: List<Integer> = [e, idx].
+            e = add_expr(p, Expr { tag: "index", sval: "", ty: "", ival: 0, kids: kids, names: no_strs() }).
+        } else {
+            go = false.
+        }
+    }
+    return e.
+}
+
+// Ownership annotations are part of SYLA surface syntax. SYLA/0 accepts them
+// and treats every heap value as a shared pointer in the C target, so `Clone`,
+// `Borrow`, `Move` and `Mutably borrow` are erased during parsing. Their
+// static meaning is enforced by the Stage 0 checker.
+// Bounded recursion: deeply nested expressions are rejected with a diagnostic
+// instead of exhausting the host stack.
+fn parse_unary(&mut p: P) -> Integer {
+    if p.depth > 900 {
+        diag(p, "E2058", "expression nesting is too deep (limit 900)", pline(p), pcol(p)).
+        return add_expr(p, Expr { tag: "num", sval: "", ty: "Integer", ival: 0, kids: no_ints(), names: no_strs() }).
+    }
+    p.depth = p.depth + 1.
+    let inner = parse_unary_inner(p).
+    p.depth = p.depth - 1.
+    return inner.
+}
+
+fn parse_unary_inner(&mut p: P) -> Integer {
+    if p_is(p, "clone") || p_is(p, "borrow") || p_is(p, "own") || p_is(p, "move") {
+        p_adv(p).
+        return parse_unary(p).
+    }
+    if p_is(p, "mutably") {
+        p_adv(p).
+        p_accept(p, "borrow").
+        return parse_unary(p).
+    }
+    if p_is(p, "!") || p_is(p, "not") || p_is(p, "-") {
+        let op = text::lower(ptext(p)).
+        p_adv(p).
+        let inner = parse_unary(p).
+        let kids: List<Integer> = [inner].
+        return add_expr(p, Expr { tag: "un", sval: op, ty: "", ival: 0, kids: kids, names: no_strs() }).
+    }
+    return parse_postfix(p).
+}
+
+fn parse_expr(&mut p: P, min_prec: Integer) -> Integer {
+    Let mutable left be parse_unary(p).
+    Let mutable go be true.
+    while go {
+        let op = ptext(p).
+        let prec = bin_prec(Clone op).
+        if prec == 0 || prec < min_prec {
+            go = false.
+        } else {
+            p_adv(p).
+            let right = parse_expr(p, prec + 1).
+            let kids: List<Integer> = [left, right].
+            left = add_expr(p, Expr { tag: "bin", sval: op, ty: "", ival: 0, kids: kids, names: no_strs() }).
+        }
+    }
+    return left.
+}
+
+// ---------------------------------------------------------------- statements
+
+fn parse_stmts_until(&mut p: P, stop: String) -> List<Integer> {
+    Let mutable body: List<Integer> be [].
+    Let mutable go be true.
+    while go {
+        if p_at_end(p) || p_is(p, stop) {
+            go = false.
+        } else {
+            body.push(parse_stmt(p)).
+        }
+    }
+    return body.
+}
+
+fn parse_block(&mut p: P) -> List<Integer> {
+    p_expect(p, "{").
+    let body = parse_stmts_until(p, "}").
+    p_expect(p, "}").
+    return body.
+}
+
+fn parse_let(&mut p: P) -> Integer {
+    p_adv(p).
+    Let mutable mutf be 0.
+    if p_is(p, "mutable") || p_is(p, "mut") {
+        mutf = 1.
+        p_adv(p).
+    }
+    let name = ptext(p).
+    p_adv(p).
+    Let mutable ty be "".
+    if p_is(p, ":") {
+        p_adv(p).
+        ty = parse_type(p).
+    }
+    if p_is(p, "be") || p_is(p, "=") {
+        p_adv(p).
+    } else {
+        diag(p, "E1007", "expected 'be' or '=' in a declaration", pline(p), pcol(p)).
+    }
+    let init = parse_expr(p, 0).
+    p_term(p).
+    let kids: List<Integer> = [init].
+    return add_stmt(p, Stmt { tag: "let", sval: name, sval2: ty, ty: "", ival: mutf, kids: kids, body: no_ints(), body2: no_ints() }).
+}
+
+fn parse_return(&mut p: P) -> Integer {
+    p_adv(p).
+    Let mutable kids: List<Integer> be [].
+    if !p_is(p, ".") && !p_is(p, ";") && !p_at_end(p) && !p_is(p, "}") {
+        kids.push(parse_expr(p, 0)).
+    }
+    p_term(p).
+    return add_stmt(p, Stmt { tag: "return", sval: "", sval2: "", ty: "", ival: 0, kids: kids, body: no_ints(), body2: no_ints() }).
+}
+
+fn parse_yield(&mut p: P) -> Integer {
+    p_adv(p).
+    let value = parse_expr(p, 0).
+    p_term(p).
+    let kids: List<Integer> = [value].
+    return add_stmt(p, Stmt { tag: "yield", sval: "", sval2: "", ty: "", ival: 0, kids: kids, body: no_ints(), body2: no_ints() }).
+}
+
+fn parse_if(&mut p: P) -> Integer {
+    p_adv(p).
+    let cond = parse_expr(p, 0).
+    let body = parse_block(p).
+    Let mutable elsid be -1.
+    Let mutable els: List<Integer> be [].
+    if p_is(p, "else") {
+        p_adv(p).
+        if p_is(p, "if") {
+            elsid = parse_if(p).
+        } else {
+            els = parse_block(p).
+        }
+    }
+    let kids: List<Integer> = [cond].
+    return add_stmt(p, Stmt { tag: "if", sval: "", sval2: "", ty: "", ival: elsid, kids: kids, body: body, body2: els }).
+}
+
+fn parse_while(&mut p: P) -> Integer {
+    p_adv(p).
+    let cond = parse_expr(p, 0).
+    let body = parse_block(p).
+    let kids: List<Integer> = [cond].
+    return add_stmt(p, Stmt { tag: "while", sval: "", sval2: "", ty: "", ival: 0, kids: kids, body: body, body2: no_ints() }).
+}
+
+fn parse_for(&mut p: P) -> Integer {
+    p_adv(p).
+    p_accept(p, "each").
+    let var = ptext(p).
+    p_adv(p).
+    p_expect(p, "in").
+    let src = parse_expr(p, 0).
+    p_accept(p, "do").
+    p_accept(p, ":").
+    let body = parse_stmts_until(p, "end").
+    p_expect(p, "end").
+    p_term(p).
+    let kids: List<Integer> = [src].
+    return add_stmt(p, Stmt { tag: "for", sval: var, sval2: "", ty: "", ival: 0, kids: kids, body: body, body2: no_ints() }).
+}
+
+fn parse_break(&mut p: P, tag: String) -> Integer {
+    p_adv(p).
+    p_term(p).
+    return add_stmt(p, Stmt { tag: tag, sval: "", sval2: "", ty: "", ival: 0, kids: no_ints(), body: no_ints(), body2: no_ints() }).
+}
+
+fn parse_assert(&mut p: P) -> Integer {
+    p_adv(p).
+    let cond = parse_expr(p, 0).
+    p_term(p).
+    let kids: List<Integer> = [cond].
+    return add_stmt(p, Stmt { tag: "assert", sval: "", sval2: "", ty: "", ival: 0, kids: kids, body: no_ints(), body2: no_ints() }).
+}
+
+fn parse_expr_or_assign(&mut p: P) -> Integer {
+    let target = parse_expr(p, 0).
+    let op = ptext(p).
+    if op == "=" || op == "+=" || op == "-=" {
+        p_adv(p).
+        let value = parse_expr(p, 0).
+        p_term(p).
+        let kids: List<Integer> = [target, value].
+        return add_stmt(p, Stmt { tag: "assign", sval: op, sval2: "", ty: "", ival: 0, kids: kids, body: no_ints(), body2: no_ints() }).
+    }
+    p_term(p).
+    let kids: List<Integer> = [target].
+    return add_stmt(p, Stmt { tag: "expr", sval: "", sval2: "", ty: "", ival: 0, kids: kids, body: no_ints(), body2: no_ints() }).
+}
+
+fn parse_stmt(&mut p: P) -> Integer {
+    if p_is(p, "let") {
+        return parse_let(p).
+    }
+    if p_is(p, "return") {
+        return parse_return(p).
+    }
+    if p_is(p, "yield") || p_is(p, "print") || p_is(p, "output") || p_is(p, "say") {
+        return parse_yield(p).
+    }
+    if p_is(p, "if") {
+        return parse_if(p).
+    }
+    if p_is(p, "while") {
+        return parse_while(p).
+    }
+    if p_is(p, "for") {
+        return parse_for(p).
+    }
+    if p_is(p, "break") {
+        return parse_break(p, "break").
+    }
+    if p_is(p, "continue") {
+        return parse_break(p, "continue").
+    }
+    if p_is(p, "assert") {
+        return parse_assert(p).
+    }
+    return parse_expr_or_assign(p).
+}
+
+// ---------------------------------------------------------------- declarations
+
+fn parse_record(&mut p: P) {
+    p_adv(p).
+    let name = ptext(p).
+    p_adv(p).
+    p_accept(p, "with").
+    Let mutable fnames: List<String> be [].
+    Let mutable ftypes: List<String> be [].
+    Let mutable go be true.
+    while go {
+        if p_at_end(p) || (p_is(p, "end") && p_term_ahead(p)) {
+            go = false.
+        } else {
+            let fname = ptext(p).
+            p_adv(p).
+            p_expect(p, ":").
+            let fty = parse_type(p).
+            fnames.push(fname).
+            ftypes.push(fty).
+            p_accept(p, ",").
+        }
+    }
+    p_expect(p, "end").
+    p_term(p).
+    p.recs.push(RecDef { name: name, fnames: fnames, ftypes: ftypes }).
+}
+
+fn parse_fn(&mut p: P) {
+    p_adv(p).
+    let name = ptext(p).
+    p_adv(p).
+    p_expect(p, "(").
+    Let mutable pnames: List<String> be [].
+    Let mutable ptypes: List<String> be [].
+    if !p_is(p, ")") {
+        Let mutable go be true.
+        while go {
+            if p_is(p, "mutably") {
+                p_adv(p).
+                p_accept(p, "borrow").
+            } else if p_is(p, "borrow") || p_is(p, "own") || p_is(p, "move") {
+                p_adv(p).
+            } else if p_is(p, "&") {
+                p_adv(p).
+                p_accept(p, "mut").
+            }
+            let pn = ptext(p).
+            p_adv(p).
+            p_expect(p, ":").
+            let pt = parse_type(p).
+            pnames.push(pn).
+            ptypes.push(pt).
+            if p_is(p, ",") {
+                p_adv(p).
+                if p_is(p, ")") {
+                    go = false.
+                }
+            } else {
+                go = false.
+            }
+        }
+    }
+    p_expect(p, ")").
+    Let mutable pret be "Unit".
+    if p_is(p, "->") {
+        p_adv(p).
+        pret = parse_type(p).
+    }
+    let body = parse_block(p).
+    p.fns.push(FnDef { name: name, pnames: pnames, ptypes: ptypes, pret: pret, body: body }).
+}
+
+fn parse_prog(&mut p: P) {
+    if p_is(p, "edition") {
+        p_adv(p).
+        if pkind(p) == "int" {
+            p_adv(p).
+        }
+        p_term(p).
+    }
+    Let mutable go be true.
+    while go {
+        if p_is(p, "require") {
+            p_adv(p).
+            while !p_at_end(p) && !p_is(p, ".") && !p_is(p, ";") {
+                p_adv(p).
+            }
+            p_term(p).
+        } else if p_is(p, "use") || p_is(p, "import") {
+            p_adv(p).
+            while !p_at_end(p) && !p_is(p, ".") && !p_is(p, ";") {
+                p_adv(p).
+            }
+            p_term(p).
+        } else if p_is(p, "fn") {
+            parse_fn(p).
+        } else if p_is(p, "define") {
+            p_adv(p).
+            if p_is(p, "record") {
+                parse_record(p).
+            } else {
+                diag(p, "E1008", "only 'Define record' is supported in SYLA/0", pline(p), pcol(p)).
+                p_adv(p).
+            }
+        } else {
+            go = false.
+        }
+    }
+    p.top = parse_stmts_until(p, "").
+}
+// ---------------------------------------------------------------- symbol tables
+
+fn rec_index(&mut p: P, name: String) -> Integer {
+    Let mutable i be 0.
+    while i < len(p.recs) {
+        if p.recs[i].name == name {
+            return i.
+        }
+        i = i + 1.
+    }
+    return -1.
+}
+
+fn fn_index(&mut p: P, name: String) -> Integer {
+    Let mutable i be 0.
+    while i < len(p.fns) {
+        if p.fns[i].name == name {
+            return i.
+        }
+        i = i + 1.
+    }
+    return -1.
+}
+
+fn rec_field(&mut p: P, ri: Integer, fname: String) -> Integer {
+    Let mutable i be 0.
+    while i < len(p.recs[ri].fnames) {
+        if p.recs[ri].fnames[i] == fname {
+            return i.
+        }
+        i = i + 1.
+    }
+    return -1.
+}
+
+fn name_pos(&mut p: P, eid: Integer, fname: String) -> Integer {
+    Let mutable i be 0.
+    while i < len(p.exprs[eid].names) {
+        if p.exprs[eid].names[i] == fname {
+            return i.
+        }
+        i = i + 1.
+    }
+    return -1.
+}
+
+fn elem_type(ty: String) -> String {
+    if !text::starts_with(ty, "List<") {
+        return "".
+    }
+    return text::substring(ty, 5, len(ty) - 1).
+}
+
+fn is_list_type(ty: String) -> Boolean {
+    return text::starts_with(ty, "List<").
+}
+
+fn type_ok(&mut p: P, ty: String) -> Boolean {
+    if ty == "Integer" || ty == "Boolean" || ty == "String" || ty == "Unit" {
+        return true.
+    }
+    if is_list_type(Clone ty) {
+        return type_ok(p, elem_type(Clone ty)).
+    }
+    return rec_index(p, Clone ty) >= 0.
+}
+
+fn env_lookup(&mut env: Env, name: String) -> String {
+    Let mutable i be len(env.names) - 1.
+    while i >= 0 {
+        if env.names[i] == name {
+            return Clone env.types[i].
+        }
+        i = i - 1.
+    }
+    return "".
+}
+
+fn env_add(&mut env: Env, name: String, ty: String) {
+    env.names.push(name).
+    env.types.push(ty).
+}
+
+fn env_mark(&mut env: Env) -> Integer {
+    return len(env.names).
+}
+
+fn env_release(&mut env: Env, mark: Integer) {
+    while len(env.names) > mark {
+        let _a = env.names.pop().
+        let _b = env.types.pop().
+    }
+}
+
+// ---------------------------------------------------------------- expression accessors
+
+fn etag(&mut p: P, eid: Integer) -> String {
+    return Clone p.exprs[eid].tag.
+}
+
+fn esval(&mut p: P, eid: Integer) -> String {
+    return Clone p.exprs[eid].sval.
+}
+
+fn etype(&mut p: P, eid: Integer) -> String {
+    return Clone p.exprs[eid].ty.
+}
+
+fn ekid(&mut p: P, eid: Integer, i: Integer) -> Integer {
+    return p.exprs[eid].kids[i].
+}
+
+fn ekid_count(&mut p: P, eid: Integer) -> Integer {
+    return len(p.exprs[eid].kids).
+}
+
+fn sttag(&mut p: P, sid: Integer) -> String {
+    return Clone p.stmts[sid].tag.
+}
+
+fn stsval(&mut p: P, sid: Integer) -> String {
+    return Clone p.stmts[sid].sval.
+}
+
+fn stkid(&mut p: P, sid: Integer, i: Integer) -> Integer {
+    return p.stmts[sid].kids[i].
+}
+
+// ---------------------------------------------------------------- builtins
+
+fn builtin_arity(name: String) -> Integer {
+    if name == "len" {
+        return 1.
+    }
+    if name == "to_string" {
+        return 1.
+    }
+    if name == "text::substring" {
+        return 3.
+    }
+    if name == "text::index_of" || name == "text::split" || name == "text::join" || name == "text::contains" || name == "text::repeat" || name == "text::starts_with" || name == "text::ends_with" {
+        return 2.
+    }
+    if name == "text::trim" || name == "text::lower" || name == "text::upper" || name == "fs::read_file" || name == "fs::exists" || name == "parse_int" {
+        return 1.
+    }
+    if name == "text::replace" {
+        return 3.
+    }
+    if name == "fs::write_file" {
+        return 2.
+    }
+    if name == "sys::args" {
+        return 0.
+    }
+    return -1.
+}
+
+fn builtin_ret(name: String) -> String {
+    if name == "len" {
+        return "Integer".
+    }
+    if name == "to_string" {
+        return "String".
+    }
+    if name == "text::substring" || name == "text::join" || name == "text::trim" || name == "text::lower" || name == "text::upper" || name == "text::replace" || name == "text::repeat" {
+        return "String".
+    }
+    if name == "text::index_of" {
+        return "Option<Integer>".
+    }
+    if name == "text::split" {
+        return "List<String>".
+    }
+    if name == "text::contains" || name == "text::starts_with" || name == "text::ends_with" || name == "fs::exists" {
+        return "Boolean".
+    }
+    if name == "fs::read_file" || name == "fs::write_file" {
+        return "Result<String,String>".
+    }
+    if name == "parse_int" {
+        return "Result<Integer,String>".
+    }
+    if name == "sys::args" {
+        return "List<String>".
+    }
+    return "Error".
+}
+
+fn builtin_param(name: String, i: Integer) -> String {
+    if name == "len" {
+        return "".
+    }
+    if name == "to_string" {
+        return "".
+    }
+    if name == "text::substring" {
+        if i == 0 {
+            return "String".
+        }
+        return "Integer".
+    }
+    if name == "text::index_of" || name == "text::split" || name == "text::contains" || name == "text::starts_with" || name == "text::ends_with" {
+        return "String".
+    }
+    if name == "text::join" {
+        if i == 0 {
+            return "List<String>".
+        }
+        return "String".
+    }
+    if name == "text::repeat" {
+        if i == 0 {
+            return "String".
+        }
+        return "Integer".
+    }
+    if name == "text::replace" {
+        return "String".
+    }
+    if name == "fs::read_file" || name == "fs::exists" || name == "parse_int" || name == "text::trim" || name == "text::lower" || name == "text::upper" {
+        return "String".
+    }
+    if name == "fs::write_file" {
+        return "String".
+    }
+    return "".
+}
+
+// ---------------------------------------------------------------- type checking
+
+fn chk_bin(&mut p: P, &mut env: Env, eid: Integer) -> String {
+    let op = esval(p, eid).
+    let lt = chk_expr(p, env, ekid(p, eid, 0), "").
+    let rt = chk_expr(p, env, ekid(p, eid, 1), "").
+    if op == "+" && lt == "String" && rt == "String" {
+        return "String".
+    }
+    if op == "&&" || op == "||" {
+        if lt != "Boolean" || rt != "Boolean" {
+            diag(p, "E2002", "logical operator '" + Clone op + "' requires Boolean operands, found '" + Clone lt + "' and '" + Clone rt + "'", pline(p), pcol(p)).
+            return "Error".
+        }
+        return "Boolean".
+    }
+    if op == "==" || op == "!=" {
+        if lt != rt {
+            diag(p, "E2003", "cannot compare '" + Clone lt + "' with '" + Clone rt + "'", pline(p), pcol(p)).
+            return "Error".
+        }
+        return "Boolean".
+    }
+    if lt != "Integer" || rt != "Integer" {
+        diag(p, "E2004", "operator '" + Clone op + "' requires Integer operands, found '" + Clone lt + "' and '" + Clone rt + "'", pline(p), pcol(p)).
+        return "Error".
+    }
+    if op == "<" || op == "<=" || op == ">" || op == ">=" {
+        return "Boolean".
+    }
+    return "Integer".
+}
+
+fn chk_call(&mut p: P, &mut env: Env, eid: Integer) -> String {
+    let name = esval(p, eid).
+    let n = ekid_count(p, eid).
+    let fi = fn_index(p, Clone name).
+    if fi >= 0 {
+        let want = len(p.fns[fi].pnames).
+        if want != n {
+            diag(p, "E2013", "function '" + Clone name + "' expects " + to_string(Clone want) + " arguments, found " + to_string(Clone n), pline(p), pcol(p)).
+            return "Error".
+        }
+        Let mutable i be 0.
+        Let mutable okc be true.
+        while i < n {
+            let pt = Clone p.fns[fi].ptypes[i].
+            let at = chk_expr(p, env, ekid(p, eid, i), Clone pt).
+            if at != pt {
+                diag(p, "E2014", "argument " + to_string(i + 1) + " of '" + Clone name + "' expects '" + Clone pt + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                okc = false.
+            }
+            i = i + 1.
+        }
+        if !okc {
+            return "Error".
+        }
+        return Clone p.fns[fi].pret.
+    }
+    let ba = builtin_arity(Clone name).
+    if ba < 0 {
+        diag(p, "E2015", "unknown function '" + Clone name + "'", pline(p), pcol(p)).
+        return "Error".
+    }
+    if ba != n {
+        diag(p, "E2016", "builtin '" + Clone name + "' expects " + to_string(Clone ba) + " arguments, found " + to_string(Clone n), pline(p), pcol(p)).
+        return "Error".
+    }
+    Let mutable i be 0.
+    Let mutable okb be true.
+    while i < n {
+        let want = builtin_param(Clone name, i).
+        let at = chk_expr(p, env, ekid(p, eid, i), Clone want).
+        if want != "" && at != want {
+            diag(p, "E2017", "argument " + to_string(i + 1) + " of '" + Clone name + "' expects '" + Clone want + "', found '" + Clone at + "'", pline(p), pcol(p)).
+            okb = false.
+        }
+        i = i + 1.
+    }
+    if !okb {
+        return "Error".
+    }
+    if name == "to_string" {
+        let at = etype(p, ekid(p, eid, 0)).
+        if at != "Integer" && at != "Boolean" && at != "String" && at != "Error" {
+            diag(p, "E2057", "to_string expects Integer, Boolean or Text, found '" + Clone at + "'", pline(p), pcol(p)).
+            return "Error".
+        }
+    }
+    return builtin_ret(Clone name).
+}
+
+fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
+    let mname = esval(p, eid).
+    let recv = chk_expr(p, env, ekid(p, eid, 0), "").
+    let nargs = ekid_count(p, eid) - 1.
+    if mname == "push" || mname == "contains" {
+        let et = elem_type(Clone recv).
+        if et == "" {
+            diag(p, "E2018", "method '" + Clone mname + "' requires a List receiver, found '" + Clone recv + "'", pline(p), pcol(p)).
+            return "Error".
+        }
+        if nargs != 1 {
+            diag(p, "E2019", "method '" + Clone mname + "' expects 1 argument", pline(p), pcol(p)).
+            return "Error".
+        }
+        let at = chk_expr(p, env, ekid(p, eid, 1), Clone et).
+        if at != et {
+            diag(p, "E2020", "method '" + Clone mname + "' expects a '" + Clone et + "' element, found '" + Clone at + "'", pline(p), pcol(p)).
+            return "Error".
+        }
+        if mname == "push" {
+            return "Unit".
+        }
+        return "Boolean".
+    }
+    if mname == "len" {
+        if recv == "String" || is_list_type(Clone recv) {
+            return "Integer".
+        }
+        diag(p, "E2021", "method 'len' requires Text or a List, found '" + Clone recv + "'", pline(p), pcol(p)).
+        return "Error".
+    }
+    if mname == "pop" {
+        let et = elem_type(Clone recv).
+        if et == "" {
+            diag(p, "E2055", "method 'pop' requires a List receiver, found '" + Clone recv + "'", pline(p), pcol(p)).
+            return "Error".
+        }
+        if nargs != 0 {
+            diag(p, "E2056", "method 'pop' takes no arguments", pline(p), pcol(p)).
+            return "Error".
+        }
+        return et.
+    }
+    if mname == "unwrap_or" {
+        if nargs != 1 {
+            diag(p, "E2022", "method 'unwrap_or' expects 1 argument", pline(p), pcol(p)).
+            return "Error".
+        }
+        if recv == "Result<String,String>" {
+            let at = chk_expr(p, env, ekid(p, eid, 1), "String").
+            if at != "String" {
+                diag(p, "E2023", "unwrap_or on Result<String,String> expects String, found '" + Clone at + "'", pline(p), pcol(p)).
+                return "Error".
+            }
+            return "String".
+        }
+        if recv == "Result<Integer,String>" || recv == "Option<Integer>" {
+            let at = chk_expr(p, env, ekid(p, eid, 1), "Integer").
+            if at != "Integer" {
+                diag(p, "E2023", "unwrap_or on '" + Clone recv + "' expects Integer, found '" + Clone at + "'", pline(p), pcol(p)).
+                return "Error".
+            }
+            return "Integer".
+        }
+        diag(p, "E2024", "unwrap_or is not available for '" + Clone recv + "'", pline(p), pcol(p)).
+        return "Error".
+    }
+    diag(p, "E2025", "unsupported method '" + Clone mname + "' on '" + Clone recv + "'", pline(p), pcol(p)).
+    return "Error".
+}
+
+fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String {
+    let tag = etag(p, eid).
+    Let mutable ty be "Error".
+    if tag == "num" {
+        ty = "Integer".
+    } else if tag == "str" {
+        ty = "String".
+    } else if tag == "bool" {
+        ty = "Boolean".
+    } else if tag == "unit" {
+        ty = "Unit".
+    } else if tag == "var" {
+        let name = esval(p, eid).
+        ty = env_lookup(env, Clone name).
+        if ty == "" {
+            diag(p, "E2001", "unknown variable '" + Clone name + "'", pline(p), pcol(p)).
+            ty = "Error".
+        }
+    } else if tag == "bin" {
+        ty = chk_bin(p, env, eid).
+    } else if tag == "un" {
+        let op = esval(p, eid).
+        let it = chk_expr(p, env, ekid(p, eid, 0), "").
+        if op == "-" {
+            if it != "Integer" {
+                diag(p, "E2026", "unary '-' requires Integer, found '" + Clone it + "'", pline(p), pcol(p)).
+            } else {
+                ty = "Integer".
+            }
+        } else {
+            if it != "Boolean" {
+                diag(p, "E2027", "unary '" + Clone op + "' requires Boolean, found '" + Clone it + "'", pline(p), pcol(p)).
+            } else {
+                ty = "Boolean".
+            }
+        }
+    } else if tag == "call" {
+        ty = chk_call(p, env, eid).
+    } else if tag == "method" {
+        ty = chk_method(p, env, eid).
+    } else if tag == "field" {
+        let objt = chk_expr(p, env, ekid(p, eid, 0), "").
+        let fname = esval(p, eid).
+        let ri = rec_index(p, Clone objt).
+        if ri < 0 {
+            diag(p, "E2006", "field access on non-record type '" + Clone objt + "'", pline(p), pcol(p)).
+        } else {
+            let fi = rec_field(p, ri, Clone fname).
+            if fi < 0 {
+                diag(p, "E2007", "record '" + Clone p.recs[ri].name + "' has no field '" + Clone fname + "'", pline(p), pcol(p)).
+            } else {
+                ty = Clone p.recs[ri].ftypes[fi].
+            }
+        }
+    } else if tag == "index" {
+        let objt = chk_expr(p, env, ekid(p, eid, 0), "").
+        let it = chk_expr(p, env, ekid(p, eid, 1), "Integer").
+        if it != "Integer" {
+            diag(p, "E2028", "list index must be Integer, found '" + Clone it + "'", pline(p), pcol(p)).
+        }
+        let et = elem_type(Clone objt).
+        if et == "" {
+            diag(p, "E2029", "indexing requires a List, found '" + Clone objt + "'", pline(p), pcol(p)).
+        } else {
+            ty = et.
+        }
+    } else if tag == "rec" {
+        let rname = esval(p, eid).
+        let ri = rec_index(p, Clone rname).
+        if ri < 0 {
+            diag(p, "E2030", "unknown record '" + Clone rname + "'", pline(p), pcol(p)).
+        } else {
+            let nf = len(p.recs[ri].fnames).
+            let nk = ekid_count(p, eid).
+            if nf != nk {
+                diag(p, "E2009", "record '" + Clone rname + "' expects " + to_string(Clone nf) + " fields, found " + to_string(Clone nk), pline(p), pcol(p)).
+            } else {
+                Let mutable newkids: List<Integer> be [].
+                Let mutable okr be true.
+                Let mutable i be 0.
+                while i < nf {
+                    let fname = Clone p.recs[ri].fnames[i].
+                    let want = Clone p.recs[ri].ftypes[i].
+                    let at_pos = name_pos(p, eid, Clone fname).
+                    if at_pos < 0 {
+                        diag(p, "E2031", "record '" + Clone rname + "' has no field '" + Clone fname + "'", pline(p), pcol(p)).
+                        okr = false.
+                    } else {
+                        let at = chk_expr(p, env, ekid(p, eid, at_pos), Clone want).
+                        if at != want {
+                            diag(p, "E2032", "field '" + Clone fname + "' of '" + Clone rname + "' expects '" + Clone want + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                            okr = false.
+                        }
+                        newkids.push(ekid(p, eid, at_pos)).
+                    }
+                    i = i + 1.
+                }
+                if okr {
+                    p.exprs[eid].kids = newkids.
+                    ty = Clone rname.
+                }
+            }
+        }
+    } else if tag == "list" {
+        let n = ekid_count(p, eid).
+        Let mutable et be "".
+        if is_list_type(Clone expected) {
+            et = elem_type(expected).
+        }
+        if et == "" && n > 0 {
+            et = chk_expr(p, env, ekid(p, eid, 0), "").
+        }
+        if et == "" {
+            diag(p, "E2033", "cannot infer the element type of an empty list; add a type annotation", pline(p), pcol(p)).
+        } else {
+            Let mutable i be 0.
+            while i < n {
+                let at = chk_expr(p, env, ekid(p, eid, i), Clone et).
+                if at != et {
+                    diag(p, "E2034", "list element expects '" + Clone et + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                }
+                i = i + 1.
+            }
+            ty = "List<" + et + ">".
+        }
+    }
+    p.exprs[eid].ty = Clone ty.
+    return ty.
+}
+
+// ---------------------------------------------------------------- statement checking
+
+fn chk_block(&mut p: P, &mut env: Env, body: List<Integer>, ret: String) {
+    let mark = env_mark(env).
+    for each sid in body do:
+        chk_stmt(p, env, sid, Clone ret).
+    End.
+    env_release(env, mark).
+}
+
+fn chk_let(&mut p: P, &mut env: Env, sid: Integer) -> String {
+    let name = stsval(p, sid).
+    let ann = Clone p.stmts[sid].sval2.
+    Let mutable ty be "".
+    if ann != "" {
+        if !type_ok(p, Clone ann) {
+            diag(p, "E2035", "unknown type '" + Clone ann + "' in declaration of '" + Clone name + "'", pline(p), pcol(p)).
+        }
+        ty = chk_expr(p, env, stkid(p, sid, 0), Clone ann).
+        if ty != ann {
+            diag(p, "E2036", "declaration of '" + Clone name + "' expects '" + Clone ann + "', found '" + Clone ty + "'", pline(p), pcol(p)).
+            ty = Clone ann.
+        }
+    } else {
+        ty = chk_expr(p, env, stkid(p, sid, 0), "").
+    }
+    if ty == "Error" || ty == "Unit" {
+        if ty == "Unit" {
+            diag(p, "E2037", "cannot bind the result of a Unit expression to '" + Clone name + "'", pline(p), pcol(p)).
+        }
+        ty = "Integer".
+    }
+    if env_lookup(env, Clone name) != "" {
+        diag(p, "E2038", "duplicate declaration of '" + Clone name + "' in this scope", pline(p), pcol(p)).
+    }
+    env_add(env, Clone name, Clone ty).
+    p.stmts[sid].ty = Clone ty.
+    return ty.
+}
+
+fn chk_assign(&mut p: P, &mut env: Env, sid: Integer) {
+    let op = stsval(p, sid).
+    let target = stkid(p, sid, 0).
+    let tt = chk_expr(p, env, target, "").
+    let vt = chk_expr(p, env, stkid(p, sid, 1), Clone tt).
+    let ttag = etag(p, target).
+    if ttag == "var" {
+        let name = esval(p, target).
+        if tt == "Error" {
+            return.
+        }
+    }
+    if op == "+=" {
+        if tt != "Integer" && tt != "String" {
+            diag(p, "E2039", "'+=' requires Integer or Text, found '" + Clone tt + "'", pline(p), pcol(p)).
+            return.
+        }
+    } else if op == "-=" {
+        if tt != "Integer" {
+            diag(p, "E2040", "'-=' requires Integer, found '" + Clone tt + "'", pline(p), pcol(p)).
+            return.
+        }
+    }
+    if vt != tt {
+        diag(p, "E2041", "cannot assign '" + Clone vt + "' to a '" + Clone tt + "' target", pline(p), pcol(p)).
+    }
+    p.stmts[sid].ty = Clone tt.
+}
+
+fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
+    let tag = sttag(p, sid).
+    if tag == "let" {
+        let _t = chk_let(p, env, sid).
+    } else if tag == "assign" {
+        chk_assign(p, env, sid).
+    } else if tag == "return" {
+        let has = len(p.stmts[sid].kids).
+        if has == 0 {
+            if ret != "Unit" {
+                diag(p, "E2042", "function must return a '" + Clone ret + "' value", pline(p), pcol(p)).
+            }
+        } else {
+            let vt = chk_expr(p, env, stkid(p, sid, 0), Clone ret).
+            if vt != ret {
+                diag(p, "E2043", "return expects '" + Clone ret + "', found '" + Clone vt + "'", pline(p), pcol(p)).
+            }
+        }
+    } else if tag == "yield" {
+        let vt = chk_expr(p, env, stkid(p, sid, 0), "").
+        if vt != "String" && vt != "Integer" && vt != "Boolean" {
+            diag(p, "E2044", "Yield requires Text, Integer or Boolean, found '" + Clone vt + "'", pline(p), pcol(p)).
+        }
+    } else if tag == "if" {
+        let ct = chk_expr(p, env, stkid(p, sid, 0), "Boolean").
+        if ct != "Boolean" {
+            diag(p, "E2045", "if condition must be Boolean, found '" + Clone ct + "'", pline(p), pcol(p)).
+        }
+        chk_block(p, env, Clone p.stmts[sid].body, Clone ret).
+        let elsid = p.stmts[sid].ival.
+        if elsid >= 0 {
+            chk_stmt(p, env, elsid, Clone ret).
+        } else {
+            let els = Clone p.stmts[sid].body2.
+            if len(els) > 0 {
+                chk_block(p, env, els, Clone ret).
+            }
+        }
+    } else if tag == "while" {
+        let ct = chk_expr(p, env, stkid(p, sid, 0), "Boolean").
+        if ct != "Boolean" {
+            diag(p, "E2046", "while condition must be Boolean, found '" + Clone ct + "'", pline(p), pcol(p)).
+        }
+        chk_block(p, env, Clone p.stmts[sid].body, Clone ret).
+    } else if tag == "for" {
+        let st = chk_expr(p, env, stkid(p, sid, 0), "").
+        let et = elem_type(Clone st).
+        if et == "" {
+            diag(p, "E2047", "for-each requires a List, found '" + Clone st + "'", pline(p), pcol(p)).
+            return.
+        }
+        let mark = env_mark(env).
+        env_add(env, stsval(p, sid), Clone et).
+        for each inner in Clone p.stmts[sid].body do:
+            chk_stmt(p, env, inner, Clone ret).
+        End.
+        env_release(env, mark).
+    } else if tag == "assert" {
+        let ct = chk_expr(p, env, stkid(p, sid, 0), "Boolean").
+        if ct != "Boolean" {
+            diag(p, "E2048", "Assert requires a Boolean condition, found '" + Clone ct + "'", pline(p), pcol(p)).
+        }
+    } else if tag == "expr" {
+        let _t = chk_expr(p, env, stkid(p, sid, 0), "").
+    }
+}
+
+// ---------------------------------------------------------------- program checking
+
+fn check_prog(&mut p: P) {
+    Let mutable i be 0.
+    while i < len(p.recs) {
+        let rname = Clone p.recs[i].name.
+        Let mutable j be 0.
+        while j < len(p.recs[i].fnames) {
+            let fty = Clone p.recs[i].ftypes[j].
+            if !type_ok(p, Clone fty) {
+                diag(p, "E2049", "record '" + Clone rname + "' field '" + Clone p.recs[i].fnames[j] + "' has unknown type '" + Clone fty + "'", 1, 1).
+            }
+            j = j + 1.
+        }
+        j = 0.
+        while j < i {
+            if p.recs[j].name == rname {
+                diag(p, "E2050", "duplicate record '" + Clone rname + "'", 1, 1).
+            }
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.fns) {
+        let fname = Clone p.fns[i].name.
+        Let mutable j be 0.
+        while j < i {
+            if p.fns[j].name == fname {
+                diag(p, "E2051", "duplicate function '" + Clone fname + "'", 1, 1).
+            }
+            j = j + 1.
+        }
+        if !type_ok(p, Clone p.fns[i].pret) {
+            diag(p, "E2052", "function '" + Clone fname + "' has unknown return type", 1, 1).
+        }
+        j = 0.
+        while j < len(p.fns[i].ptypes) {
+            if !type_ok(p, Clone p.fns[i].ptypes[j]) {
+                diag(p, "E2053", "function '" + Clone fname + "' parameter '" + Clone p.fns[i].pnames[j] + "' has unknown type", 1, 1).
+            }
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.fns) {
+        Let mutable env be new_env().
+        Let mutable j be 0.
+        while j < len(p.fns[i].pnames) {
+            let pn = Clone p.fns[i].pnames[j].
+            if env_lookup(env, Clone pn) != "" {
+                diag(p, "E2054", "duplicate parameter '" + Clone pn + "' in '" + Clone p.fns[i].name + "'", 1, 1).
+            }
+            env_add(env, Clone pn, Clone p.fns[i].ptypes[j]).
+            j = j + 1.
+        }
+        let ret = Clone p.fns[i].pret.
+        for each sid in Clone p.fns[i].body do:
+            chk_stmt(p, env, sid, Clone ret).
+        End.
+        i = i + 1.
+    }
+    Let mutable top_env be new_env().
+    for each sid in Clone p.top do:
+        chk_stmt(p, top_env, sid, "Unit").
+    End.
+}
+// ---------------------------------------------------------------- C type mapping
+
+fn c_type(ty: String) -> String {
+    if ty == "Integer" {
+        return "long long".
+    }
+    if ty == "Boolean" {
+        return "int".
+    }
+    if ty == "String" {
+        return "SylaStr*".
+    }
+    if ty == "Unit" {
+        return "void".
+    }
+    if ty == "List<String>" {
+        return "SylaStrList*".
+    }
+    if ty == "List<Integer>" {
+        return "SylaIntList*".
+    }
+    if ty == "Result<String,String>" {
+        return "SylaResStr*".
+    }
+    if ty == "Result<Integer,String>" {
+        return "SylaResInt*".
+    }
+    if ty == "Option<Integer>" {
+        return "SylaOptInt*".
+    }
+    if is_list_type(Clone ty) {
+        return "SylaPtrList*".
+    }
+    return ty + "*".
+}
+
+fn list_new(elem: String) -> String {
+    if elem == "String" {
+        return "syla_strlist_new".
+    }
+    if elem == "Integer" {
+        return "syla_intlist_new".
+    }
+    return "syla_ptrlist_new".
+}
+
+fn list_of(elem: String) -> String {
+    if elem == "String" {
+        return "syla_strlist_of".
+    }
+    if elem == "Integer" {
+        return "syla_intlist_of".
+    }
+    return "syla_ptrlist_of".
+}
+
+fn list_push(elem: String) -> String {
+    if elem == "String" {
+        return "syla_strlist_push".
+    }
+    if elem == "Integer" {
+        return "syla_intlist_push".
+    }
+    return "syla_ptrlist_push".
+}
+
+fn list_at(elem: String) -> String {
+    if elem == "String" {
+        return "syla_strlist_at".
+    }
+    if elem == "Integer" {
+        return "syla_intlist_at".
+    }
+    return "syla_ptrlist_at".
+}
+
+fn list_set(elem: String) -> String {
+    if elem == "String" {
+        return "syla_strlist_set".
+    }
+    if elem == "Integer" {
+        return "syla_intlist_set".
+    }
+    return "syla_ptrlist_set".
+}
+
+fn list_len(elem: String) -> String {
+    if elem == "String" {
+        return "syla_strlist_len".
+    }
+    if elem == "Integer" {
+        return "syla_intlist_len".
+    }
+    return "syla_ptrlist_len".
+}
+
+fn list_contains(elem: String) -> String {
+    if elem == "Integer" {
+        return "syla_intlist_contains".
+    }
+    return "syla_strlist_contains".
+}
+
+fn list_pop(elem: String) -> String {
+    if elem == "String" {
+        return "syla_strlist_pop".
+    }
+    if elem == "Integer" {
+        return "syla_intlist_pop".
+    }
+    return "syla_ptrlist_pop".
+}
+
+fn c_quote(s: String) -> String {
+    Let mutable out be "\"".
+    Let mutable i be 0.
+    while i < len(s) {
+        let ch = text::substring(s, i, i + 1).
+        if ch == "\\" {
+            out = out + "\\\\".
+        } else if ch == "\"" {
+            out = out + "\\\"".
+        } else if ch == "\n" {
+            out = out + "\\n".
+        } else if ch == "\t" {
+            out = out + "\\t".
+        } else if ch == "\r" {
+            out = out + "\\r".
+        } else {
+            out = out + ch.
+        }
+        i = i + 1.
+    }
+    return out + "\"".
+}
+
+// ---------------------------------------------------------------- emitter state
+
+fn cg_line(&mut cg: Cg, s: String) {
+    cg.out.push(text::repeat("  ", cg.indent) + s).
+}
+
+fn cg_bind(&mut cg: Cg, name: String, prefix: String) -> String {
+    cg.tmp = cg.tmp + 1.
+    let cn = prefix + to_string(cg.tmp).
+    cg.raws.push(Clone name).
+    cg.cnames.push(Clone cn).
+    return cn.
+}
+
+fn cg_find(&mut cg: Cg, name: String) -> String {
+    Let mutable i be len(cg.raws) - 1.
+    while i >= 0 {
+        if cg.raws[i] == name {
+            return Clone cg.cnames[i].
+        }
+        i = i - 1.
+    }
+    return name.
+}
+
+// ---------------------------------------------------------------- expressions
+
+fn emit_bin(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
+    let op = esval(p, eid).
+    let lt = etype(p, ekid(p, eid, 0)).
+    let l = emit_expr(p, cg, ekid(p, eid, 0)).
+    let r = emit_expr(p, cg, ekid(p, eid, 1)).
+    if op == "+" {
+        if etype(p, eid) == "String" {
+            return "syla_cat(" + l + ", " + r + ")".
+        }
+        return "(" + l + " + " + r + ")".
+    }
+    if op == "/" {
+        return "syla_div(" + l + ", " + r + ")".
+    }
+    if op == "%" {
+        return "syla_mod(" + l + ", " + r + ")".
+    }
+    if op == "==" {
+        if lt == "String" {
+            return "syla_eq_str(" + l + ", " + r + ")".
+        }
+        return "(" + l + " == " + r + ")".
+    }
+    if op == "!=" {
+        if lt == "String" {
+            return "(!syla_eq_str(" + l + ", " + r + "))".
+        }
+        return "(" + l + " != " + r + ")".
+    }
+    return "(" + l + " " + op + " " + r + ")".
+}
+
+fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
+    let name = esval(p, eid).
+    let n = ekid_count(p, eid).
+    Let mutable args be "".
+    Let mutable i be 0.
+    while i < n {
+        if i > 0 {
+            args = args + ", ".
+        }
+        args = args + emit_expr(p, cg, ekid(p, eid, i)).
+        i = i + 1.
+    }
+    if fn_index(p, Clone name) >= 0 {
+        return "syla_fn_" + name + "(" + args + ")".
+    }
+    if name == "len" {
+        let at = etype(p, ekid(p, eid, 0)).
+        if at == "String" {
+            return "syla_len_str(" + args + ")".
+        }
+        return list_len(elem_type(Clone at)) + "(" + args + ")".
+    }
+    if name == "to_string" {
+        let at = etype(p, ekid(p, eid, 0)).
+        if at == "String" {
+            return "(" + args + ")".
+        }
+        if at == "Boolean" {
+            return "syla_from_bool(" + args + ")".
+        }
+        return "syla_from_int(" + args + ")".
+    }
+    if name == "text::substring" {
+        return "syla_substr(" + args + ")".
+    }
+    if name == "text::index_of" {
+        return "syla_index_of_opt(" + args + ")".
+    }
+    if name == "text::split" {
+        return "syla_split(" + args + ")".
+    }
+    if name == "text::join" {
+        return "syla_join(" + args + ")".
+    }
+    if name == "text::trim" {
+        return "syla_trim(" + args + ")".
+    }
+    if name == "text::lower" {
+        return "syla_lower(" + args + ")".
+    }
+    if name == "text::upper" {
+        return "syla_upper(" + args + ")".
+    }
+    if name == "text::replace" {
+        return "syla_replace(" + args + ")".
+    }
+    if name == "text::contains" {
+        return "syla_text_contains(" + args + ")".
+    }
+    if name == "text::starts_with" {
+        return "syla_starts_with(" + args + ")".
+    }
+    if name == "text::ends_with" {
+        return "syla_ends_with(" + args + ")".
+    }
+    if name == "text::repeat" {
+        return "syla_repeat(" + args + ")".
+    }
+    if name == "fs::read_file" {
+        return "syla_read_file(" + args + ")".
+    }
+    if name == "fs::write_file" {
+        return "syla_write_file(" + args + ")".
+    }
+    if name == "fs::exists" {
+        return "syla_file_exists(" + args + ")".
+    }
+    if name == "sys::args" {
+        return "syla_args()".
+    }
+    if name == "parse_int" {
+        return "syla_parse_int(" + args + ")".
+    }
+    return "0 /*unreachable*/".
+}
+
+fn emit_method(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
+    let mname = esval(p, eid).
+    let recv_t = etype(p, ekid(p, eid, 0)).
+    let r = emit_expr(p, cg, ekid(p, eid, 0)).
+    if mname == "push" || mname == "contains" {
+        let et = elem_type(Clone recv_t).
+        let a = emit_expr(p, cg, ekid(p, eid, 1)).
+        if mname == "push" {
+            return list_push(Clone et) + "(" + r + ", " + a + ")".
+        }
+        return list_contains(et) + "(" + r + ", " + a + ")".
+    }
+    if mname == "len" {
+        if recv_t == "String" {
+            return "syla_len_str(" + r + ")".
+        }
+        return list_len(elem_type(Clone recv_t)) + "(" + r + ")".
+    }
+    if mname == "pop" {
+        let et = elem_type(Clone recv_t).
+        if et == "String" || et == "Integer" {
+            return list_pop(Clone et) + "(" + r + ")".
+        }
+        return "((" + et + "*)" + list_pop(Clone et) + "(" + r + "))".
+    }
+    if mname == "unwrap_or" {
+        let a = emit_expr(p, cg, ekid(p, eid, 1)).
+        if recv_t == "Result<String,String>" {
+            return "syla_resstr_unwrap_or(" + r + ", " + a + ")".
+        }
+        if recv_t == "Result<Integer,String>" {
+            return "syla_resint_unwrap_or(" + r + ", " + a + ")".
+        }
+        return "syla_optint_unwrap_or(" + r + ", " + a + ")".
+    }
+    return "0 /*unreachable*/".
+}
+
+fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
+    let tag = etag(p, eid).
+    if tag == "num" {
+        return to_string(p.exprs[eid].ival).
+    }
+    if tag == "str" {
+        return "syla_str(" + c_quote(esval(p, eid)) + ")".
+    }
+    if tag == "bool" {
+        if p.exprs[eid].ival != 0 {
+            return "1".
+        }
+        return "0".
+    }
+    if tag == "unit" {
+        return "0".
+    }
+    if tag == "var" {
+        return cg_find(cg, esval(p, eid)).
+    }
+    if tag == "bin" {
+        return emit_bin(p, cg, eid).
+    }
+    if tag == "un" {
+        let op = esval(p, eid).
+        let inner = emit_expr(p, cg, ekid(p, eid, 0)).
+        if op == "-" {
+            return "(-" + inner + ")".
+        }
+        return "(!" + inner + ")".
+    }
+    if tag == "call" {
+        return emit_call(p, cg, eid).
+    }
+    if tag == "method" {
+        return emit_method(p, cg, eid).
+    }
+    if tag == "field" {
+        let o = emit_expr(p, cg, ekid(p, eid, 0)).
+        return "(" + o + ")->" + esval(p, eid).
+    }
+    if tag == "index" {
+        let obj_t = etype(p, ekid(p, eid, 0)).
+        let et = elem_type(Clone obj_t).
+        let o = emit_expr(p, cg, ekid(p, eid, 0)).
+        let ix = emit_expr(p, cg, ekid(p, eid, 1)).
+        if et == "String" || et == "Integer" {
+            return list_at(Clone et) + "(" + o + ", " + ix + ")".
+        }
+        return "((" + et + "*)" + list_at(Clone et) + "(" + o + ", " + ix + "))".
+    }
+    if tag == "rec" {
+        Let mutable args be "".
+        Let mutable i be 0.
+        while i < ekid_count(p, eid) {
+            if i > 0 {
+                args = args + ", ".
+            }
+            args = args + emit_expr(p, cg, ekid(p, eid, i)).
+            i = i + 1.
+        }
+        return "syla_mk_" + esval(p, eid) + "(" + args + ")".
+    }
+    if tag == "list" {
+        let et = elem_type(Clone etype(p, eid)).
+        Let mutable args be to_string(ekid_count(p, eid)).
+        Let mutable i be 0.
+        while i < ekid_count(p, eid) {
+            args = args + ", " + emit_expr(p, cg, ekid(p, eid, i)).
+            i = i + 1.
+        }
+        return list_of(et) + "(" + args + ")".
+    }
+    return "0".
+}
+
+// ---------------------------------------------------------------- statements
+
+fn emit_block(&mut p: P, &mut cg: Cg, body: List<Integer>) {
+    for each sid in body do:
+        emit_stmt(p, cg, sid).
+    End.
+}
+
+fn emit_assign(&mut p: P, &mut cg: Cg, sid: Integer) {
+    let op = stsval(p, sid).
+    let target = stkid(p, sid, 0).
+    let ttag = etag(p, target).
+    let tt = etype(p, target).
+    let v = emit_expr(p, cg, stkid(p, sid, 1)).
+    if ttag == "var" {
+        let cn = cg_find(cg, esval(p, target)).
+        if op == "=" {
+            cg_line(cg, cn + " = " + v + ";").
+        } else if op == "+=" {
+            if tt == "String" {
+                cg_line(cg, cn + " = syla_cat(" + cn + ", " + v + ");").
+            } else {
+                cg_line(cg, cn + " = " + cn + " + " + v + ";").
+            }
+        } else {
+            cg_line(cg, cn + " = " + cn + " - " + v + ";").
+        }
+        return.
+    }
+    if ttag == "field" {
+        let o = emit_expr(p, cg, ekid(p, target, 0)).
+        let fld = esval(p, target).
+        let place = "(" + o + ")->" + fld.
+        if op == "=" {
+            cg_line(cg, place + " = " + v + ";").
+        } else if op == "+=" {
+            if tt == "String" {
+                cg_line(cg, place + " = syla_cat(" + Clone place + ", " + v + ");").
+            } else {
+                cg_line(cg, place + " = " + Clone place + " + " + v + ";").
+            }
+        } else {
+            cg_line(cg, place + " = " + Clone place + " - " + v + ";").
+        }
+        return.
+    }
+    if ttag == "index" {
+        let obj_t = etype(p, ekid(p, target, 0)).
+        let et = elem_type(Clone obj_t).
+        let o = emit_expr(p, cg, ekid(p, target, 0)).
+        let ix = emit_expr(p, cg, ekid(p, target, 1)).
+        cg_line(cg, list_set(et) + "(" + o + ", " + ix + ", " + v + ");").
+        return.
+    }
+    cg_line(cg, "/*invalid assignment target*/").
+}
+
+fn emit_stmt(&mut p: P, &mut cg: Cg, sid: Integer) {
+    let tag = sttag(p, sid).
+    if tag == "let" {
+        let name = stsval(p, sid).
+        let cn = cg_bind(cg, Clone name, "v_" + Clone name + "_").
+        let ct = c_type(Clone p.stmts[sid].ty).
+        let init = emit_expr(p, cg, stkid(p, sid, 0)).
+        cg_line(cg, ct + " " + cn + " = " + init + ";").
+        return.
+    }
+    if tag == "assign" {
+        emit_assign(p, cg, sid).
+        return.
+    }
+    if tag == "return" {
+        if len(p.stmts[sid].kids) == 0 {
+            cg_line(cg, "return;").
+        } else {
+            cg_line(cg, "return " + emit_expr(p, cg, stkid(p, sid, 0)) + ";").
+        }
+        return.
+    }
+    if tag == "yield" {
+        let at = etype(p, stkid(p, sid, 0)).
+        let v = emit_expr(p, cg, stkid(p, sid, 0)).
+        if at == "String" {
+            cg_line(cg, "syla_print_str(" + v + ");").
+        } else if at == "Integer" {
+            cg_line(cg, "syla_print_int(" + v + ");").
+        } else {
+            cg_line(cg, "syla_print_bool(" + v + ");").
+        }
+        return.
+    }
+    if tag == "if" {
+        let cond = emit_expr(p, cg, stkid(p, sid, 0)).
+        let body = Clone p.stmts[sid].body.
+        let elsid = p.stmts[sid].ival.
+        cg_line(cg, "if (" + cond + ") {").
+        cg.indent = cg.indent + 1.
+        emit_block(p, cg, body).
+        cg.indent = cg.indent - 1.
+        if elsid >= 0 {
+            cg_line(cg, "} else {").
+            cg.indent = cg.indent + 1.
+            emit_stmt(p, cg, elsid).
+            cg.indent = cg.indent - 1.
+            cg_line(cg, "}").
+        } else {
+            let els = Clone p.stmts[sid].body2.
+            if len(els) > 0 {
+                cg_line(cg, "} else {").
+                cg.indent = cg.indent + 1.
+                emit_block(p, cg, els).
+                cg.indent = cg.indent - 1.
+                cg_line(cg, "}").
+            } else {
+                cg_line(cg, "}").
+            }
+        }
+        return.
+    }
+    if tag == "while" {
+        let cond = emit_expr(p, cg, stkid(p, sid, 0)).
+        let body = Clone p.stmts[sid].body.
+        cg_line(cg, "while (" + cond + ") {").
+        cg.indent = cg.indent + 1.
+        emit_block(p, cg, body).
+        cg.indent = cg.indent - 1.
+        cg_line(cg, "}").
+        return.
+    }
+    if tag == "for" {
+        let src_t = etype(p, stkid(p, sid, 0)).
+        let et = elem_type(Clone src_t).
+        let listv = emit_expr(p, cg, stkid(p, sid, 0)).
+        let vname = stsval(p, sid).
+        let lid = cg_bind(cg, vname + "#list", "l_").
+        cg_line(cg, c_type(Clone src_t) + " " + lid + " = " + listv + ";").
+        let iid = cg_bind(cg, Clone vname + "#idx", "i_").
+        cg_line(cg, "long long " + iid + " = 0;").
+        cg_line(cg, "for (; " + iid + " < " + list_len(Clone et) + "(" + lid + "); " + iid + "++) {").
+        cg.indent = cg.indent + 1.
+        Let mutable ev be list_at(Clone et) + "(" + lid + ", " + iid + ")".
+        if et != "String" && et != "Integer" {
+            ev = "((" + Clone et + "*)" + list_at(Clone et) + "(" + lid + ", " + iid + "))".
+        }
+        let vid = cg_bind(cg, Clone vname, "v_" + Clone vname + "_").
+        cg_line(cg, c_type(Clone et) + " " + vid + " = " + ev + ";").
+        emit_block(p, cg, Clone p.stmts[sid].body).
+        cg.indent = cg.indent - 1.
+        cg_line(cg, "}").
+        return.
+    }
+    if tag == "break" {
+        cg_line(cg, "break;").
+        return.
+    }
+    if tag == "continue" {
+        cg_line(cg, "continue;").
+        return.
+    }
+    if tag == "assert" {
+        let cond = emit_expr(p, cg, stkid(p, sid, 0)).
+        cg_line(cg, "if (!(" + cond + ")) { syla_die(); }").
+        return.
+    }
+    if tag == "expr" {
+        let vt = etype(p, stkid(p, sid, 0)).
+        let code = emit_expr(p, cg, stkid(p, sid, 0)).
+        if vt == "Unit" {
+            cg_line(cg, code + ";").
+        } else {
+            cg_line(cg, "(void)(" + code + ");").
+        }
+        return.
+    }
+    cg_line(cg, "/*unreachable statement*/").
+}
+
+// ---------------------------------------------------------------- program
+
+fn emit_records(&mut p: P, &mut cg: Cg) {
+    for each r in Clone p.recs do:
+        cg_line(cg, "typedef struct " + Clone r.name + " " + Clone r.name + ";").
+    End.
+    for each r in Clone p.recs do:
+        Let mutable decl be "struct " + Clone r.name + " {".
+        Let mutable i be 0.
+        while i < len(r.fnames) {
+            decl = decl + " " + c_type(Clone r.ftypes[i]) + " " + Clone r.fnames[i] + ";".
+            i = i + 1.
+        }
+        cg_line(cg, decl + " };").
+    End.
+    for each r in Clone p.recs do:
+        Let mutable params be "".
+        Let mutable assigns be "".
+        Let mutable i be 0.
+        while i < len(r.fnames) {
+            if i > 0 {
+                params = params + ", ".
+            }
+            params = params + c_type(Clone r.ftypes[i]) + " a" + to_string(i).
+            assigns = assigns + "r->" + Clone r.fnames[i] + " = a" + to_string(i) + "; ".
+            i = i + 1.
+        }
+        cg_line(cg, "static " + Clone r.name + "* syla_mk_" + Clone r.name + "(" + params + ") {").
+        cg_line(cg, "  " + Clone r.name + "* r = (" + Clone r.name + "*)syla_alloc(sizeof(" + Clone r.name + "));").
+        cg_line(cg, "  " + assigns + "return r;").
+        cg_line(cg, "}").
+    End.
+}
+
+fn emit_fn(&mut p: P, &mut cg: Cg, fi: Integer) {
+    let name = Clone p.fns[fi].name.
+    let ret = Clone p.fns[fi].pret.
+    let params = Clone p.fns[fi].pnames.
+    let ptypes = Clone p.fns[fi].ptypes.
+    let body = Clone p.fns[fi].body.
+    cg.raws = no_strs().
+    cg.cnames = no_strs().
+    Let mutable ps be "".
+    Let mutable i be 0.
+    while i < len(params) {
+        if i > 0 {
+            ps = ps + ", ".
+        }
+        let cn = cg_bind(cg, Clone params[i], "p_" + Clone params[i] + "_").
+        ps = ps + c_type(Clone ptypes[i]) + " " + cn.
+        i = i + 1.
+    }
+    cg_line(cg, "static " + c_type(Clone ret) + " syla_fn_" + name + "(" + ps + ") {").
+    cg.indent = cg.indent + 1.
+    emit_block(p, cg, body).
+    if ret == "Unit" {
+        cg_line(cg, "return;").
+    }
+    cg.indent = cg.indent - 1.
+    cg_line(cg, "}").
+}
+
+fn emit_prog(&mut p: P) -> String {
+    Let mutable cg be new_cg().
+    cg_line(Mutably borrow cg, "/* Generated by the SYLA/0 bootstrap compiler (self-hosted stage). */").
+    cg_line(Mutably borrow cg, "#include \"rt.h\"").
+    cg_line(Mutably borrow cg, "#include <stdio.h>").
+    cg_line(Mutably borrow cg, "#include <stdlib.h>").
+    cg_line(Mutably borrow cg, "").
+    emit_records(p, Mutably borrow cg).
+    Let mutable i be 0.
+    while i < len(p.fns) {
+        Let mutable ps be "".
+        Let mutable j be 0.
+        while j < len(p.fns[i].ptypes) {
+            if j > 0 {
+                ps = ps + ", ".
+            }
+            ps = ps + c_type(Clone p.fns[i].ptypes[j]).
+            j = j + 1.
+        }
+        cg_line(Mutably borrow cg, "static " + c_type(Clone p.fns[i].pret) + " syla_fn_" + Clone p.fns[i].name + "(" + ps + ");").
+        i = i + 1.
+    }
+    cg_line(Mutably borrow cg, "").
+    i = 0.
+    while i < len(p.fns) {
+        emit_fn(p, Mutably borrow cg, i).
+        cg_line(Mutably borrow cg, "").
+        i = i + 1.
+    }
+    cg.raws = no_strs().
+    cg.cnames = no_strs().
+    cg_line(Mutably borrow cg, "int main(int argc, char** argv) {").
+    cg.indent = cg.indent + 1.
+    cg_line(Mutably borrow cg, "syla_init_args(argc, argv);").
+    emit_block(p, Mutably borrow cg, Clone p.top).
+    cg_line(Mutably borrow cg, "return 0;").
+    cg.indent = cg.indent - 1.
+    cg_line(Mutably borrow cg, "}").
+    return text::join(cg.out, "\n").
+}
+
+// ---------------------------------------------------------------- driver
+
+fn compile_main() -> Integer {
+    let args = sys::args().
+    if len(args) == 0 {
+        Yield "error[E0001]: usage: syla0c <input.syla>".
+        return 1.
+    }
+    let path = args[0].
+    if !fs::exists(path) {
+        Yield "error[E0002]: cannot read '" + path + "'".
+        return 1.
+    }
+    let src = fs::read_file(path).unwrap_or("").
+    if len(src) == 0 {
+        // An unreadable file (including a non-UTF-8 one) and an empty file are
+        // indistinguishable through the host read builtin; both are reported
+        // rather than silently compiled into an empty program.
+        Yield "error[E0003]: cannot read source text from '" + path + "'".
+        return 1.
+    }
+    Let mutable p be new_p().
+    lex(Mutably borrow p, src).
+    parse_prog(Mutably borrow p).
+    check_prog(Mutably borrow p).
+    if len(p.errors) > 0 {
+        for each e in Clone p.errors do:
+            Yield e.
+        End.
+        return 1.
+    }
+    let out = emit_prog(Mutably borrow p).
+    Yield out.
+    return 0.
+}
+
+let rc = compile_main().
+if rc != 0 {
+    Assert false.
+}

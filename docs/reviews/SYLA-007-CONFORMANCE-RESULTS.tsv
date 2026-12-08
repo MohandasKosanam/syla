@@ -1,0 +1,17 @@
+case	kind	expectation	source_of_expectation	stage1	stage2	stage3
+arith	valid	13 20 3 2 1 -7 29 11	hand-derived from SYLA integer semantics (truncating / and %)	PASS	PASS	PASS
+control	valid	5/5 12 big middle	hand-derived loop/break/continue and else-if chain	PASS	PASS	PASS
+functions	valid	720 55 true false hi syla	hand-derived recursion (fact/fib, mutual recursion)	PASS	PASS	PASS
+text	valid	12 Hello World HELLO, WORLD hello, world true true true 7 -1 4 a|b|c|d a+b+c padded ababab c	hand-derived from docs/LANGUAGE_SPEC.md text semantics	PASS	PASS	PASS
+records	valid	4,6 diag:18 p7	hand-derived nested record construction, field mutation, field reads	PASS	PASS	PASS
+lists	valid	5 16 100 129 16/4 true false ann! bob! cid! 40	hand-derived list push/index/assign/pop/for-each	PASS	PASS	PASS
+bool_logic	valid	false true false true true true false true true true false	hand-derived boolean/precedence truth table	PASS	PASS	PASS
+bounds	valid	(empty) 0 -3 -1 -3 0 (empty) 1 0	hand-derived clamping and truncation edge cases	PASS	PASS	PASS
+bigprogram	valid	60 388 7 91 25 3 1 0-1-2-3 3	hand-derived RPN, insertion sort, word count, join	PASS	PASS	PASS
+bad_syntax	invalid	error[E1006]	missing statement terminator must be rejected	PASS	PASS	PASS
+bad_type	invalid	error[E2036]	declaration type mismatch must be rejected	PASS	PASS	PASS
+bad_name	invalid	error[E2001]	unknown variable must be rejected	PASS	PASS	PASS
+bad_arity	invalid	error[E2013]	wrong argument count must be rejected	PASS	PASS	PASS
+bad_empty_list	invalid	error[E2033]	untyped empty list must be rejected	PASS	PASS	PASS
+bad_field	invalid	error[E2007]	unknown record field must be rejected	PASS	PASS	PASS
+compiler_source	self	byte-identical C from stage2 and stage3	reproducibility of the compiler's own lowering	PASS	PASS	PASS

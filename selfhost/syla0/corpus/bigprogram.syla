@@ -1,0 +1,88 @@
+Edition 2026.
+
+fn is_op(tok: String) -> Boolean {
+    if tok == "+" { return true. }
+    if tok == "-" { return true. }
+    if tok == "*" { return true. }
+    return false.
+}
+
+fn eval_rpn(src: String) -> Integer {
+    let toks = text::split(src, " ").
+    Let mutable stack: List<Integer> be [].
+    for each t in toks do:
+        if is_op(t) {
+            let b = stack.pop().
+            let a = stack.pop().
+            Let mutable r be 0.
+            if t == "+" {
+                r = a + b.
+            } else if t == "-" {
+                r = a - b.
+            } else {
+                r = a * b.
+            }
+            stack.push(r).
+        } else {
+            stack.push(parse_int(t).unwrap_or(0)).
+        }
+    End.
+    return stack.pop().
+}
+
+fn sort_desc(borrow xs: List<Integer>) -> List<Integer> {
+    Let mutable out: List<Integer> be [].
+    for each v in xs do:
+        out.push(v).
+        Let mutable k be len(out) - 1.
+        while k > 0 && out[k] > out[k - 1] {
+            let tmp = out[k - 1].
+            out[k - 1] = out[k].
+            out[k] = tmp.
+            k = k - 1.
+        }
+    End.
+    return out.
+}
+
+fn sum_list(borrow xs: List<Integer>) -> Integer {
+    Let mutable s be 0.
+    for each v in xs do:
+        s = s + v.
+    End.
+    return s.
+}
+
+fn count_word(lines: List<String>, word: String) -> Integer {
+    Let mutable n be 0.
+    for each line in lines do:
+        for each w in text::split(line, " ") do:
+            if w == word {
+                n = n + 1.
+            }
+        End.
+    End.
+    return n.
+}
+
+fn repeat_join(n: Integer, sep: String) -> String {
+    Let mutable parts: List<String> be [].
+    Let mutable i be 0.
+    while i < n {
+        parts.push(to_string(i)).
+        i = i + 1.
+    }
+    return text::join(parts, sep).
+}
+
+Yield to_string(eval_rpn("10 20 + 2 *")).
+Yield to_string(eval_rpn("100 3 - 4 *")).
+Yield to_string(eval_rpn("7")).
+let sorted = sort_desc([3, 9, 1, 7, 5]).
+Yield to_string(sorted[0]) + to_string(sorted[4]).
+Yield to_string(sum_list(sorted)).
+let lines: List<String> = ["the cat", "the dog the"].
+Yield to_string(count_word(lines, "the")).
+Yield to_string(count_word(lines, "cat")).
+Yield repeat_join(4, "-").
+Yield to_string(len(text::split(repeat_join(3, ","), ","))).
