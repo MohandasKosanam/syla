@@ -1,0 +1,12 @@
+Edition 2026.
+
+fn half(x: Float) -> Float {
+    return x / 2.0.
+}
+
+Let a be 3.5.
+Let b be half(a + 1.5).
+Yield a.
+Yield b.
+Yield a < b.
+Yield a == 3.5.

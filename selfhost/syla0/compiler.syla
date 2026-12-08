@@ -333,8 +333,21 @@ fn lex(&mut p: P, borrow src: String) {
                 i = i + 1.
                 col = col + 1.
             }
-            let t = Tok { kind: "int", text: Clone digits, line: sl, col: sc }.
-            p.toks.push(t).
+            if i < n && text::substring(src, i, i + 1) == "." && i + 1 < n && is_digit(text::substring(src, i + 1, i + 2)) {
+                digits = digits + ".".
+                i = i + 1.
+                col = col + 1.
+                while i < n && is_digit(text::substring(src, i, i + 1)) {
+                    digits = digits + text::substring(src, i, i + 1).
+                    i = i + 1.
+                    col = col + 1.
+                }
+                let t = Tok { kind: "float", text: Clone digits, line: sl, col: sc }.
+                p.toks.push(t).
+            } else {
+                let t = Tok { kind: "int", text: Clone digits, line: sl, col: sc }.
+                p.toks.push(t).
+            }
         } else if is_alpha(c) {
             let sl = line.
             let sc = col.
@@ -574,6 +587,12 @@ fn parse_primary(&mut p: P) -> Integer {
         let digits = ptext(p).
         p_adv(p).
         let e = Expr { tag: "num", sval: "", ty: "", ival: parse_int(digits).unwrap_or(0), kids: no_ints(), names: no_strs() }.
+        return add_expr(p, e).
+    }
+    if kind == "float" {
+        let digits = ptext(p).
+        p_adv(p).
+        let e = Expr { tag: "num", sval: digits, ty: "", ival: 0, kids: no_ints(), names: no_strs() }.
         return add_expr(p, e).
     }
     if kind == "str" {
@@ -903,6 +922,11 @@ fn parse_pattern(&mut p: P) -> Integer {
         let digits = ptext(p).
         p_adv(p).
         return add_expr(p, Expr { tag: "num", sval: "", ty: "", ival: parse_int(digits).unwrap_or(0), kids: no_ints(), names: no_strs() }).
+    }
+    if kind == "float" {
+        let digits = ptext(p).
+        p_adv(p).
+        return add_expr(p, Expr { tag: "num", sval: digits, ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
     }
     if kind == "str" {
         let s = ptext(p).
@@ -1357,7 +1381,7 @@ fn result_err(ty: String) -> String {
 }
 
 fn type_ok(&mut p: P, ty: String) -> Boolean {
-    if ty == "Integer" || ty == "Boolean" || ty == "String" || ty == "Unit" {
+    if ty == "Integer" || ty == "Float" || ty == "Boolean" || ty == "String" || ty == "Unit" {
         return true.
     }
     if is_list_type(Clone ty) {
@@ -1560,12 +1584,17 @@ fn chk_bin(&mut p: P, &mut env: Env, eid: Integer) -> String {
         }
         return "Boolean".
     }
-    if lt != "Integer" || rt != "Integer" {
-        diag(p, "E2004", "operator '" + Clone op + "' requires Integer operands, found '" + Clone lt + "' and '" + Clone rt + "'", pline(p), pcol(p)).
+    Let mutable is_float be lt == "Float" && rt == "Float".
+    Let mutable is_int be lt == "Integer" && rt == "Integer".
+    if !is_float && !is_int {
+        diag(p, "E2004", "operator '" + Clone op + "' requires Integer or Float operands, found '" + Clone lt + "' and '" + Clone rt + "'", pline(p), pcol(p)).
         return "Error".
     }
     if op == "<" || op == "<=" || op == ">" || op == ">=" {
         return "Boolean".
+    }
+    if is_float {
+        return "Float".
     }
     return "Integer".
 }
@@ -1806,7 +1835,11 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
     let tag = etag(p, eid).
     Let mutable ty be "Error".
     if tag == "num" {
-        ty = "Integer".
+        if esval(p, eid) != "" {
+            ty = "Float".
+        } else {
+            ty = "Integer".
+        }
     } else if tag == "str" {
         ty = "String".
     } else if tag == "bool" {
@@ -2069,7 +2102,7 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
         }
     } else if tag == "yield" {
         let vt = chk_expr(p, env, stkid(p, sid, 0), "").
-        if vt != "String" && vt != "Integer" && vt != "Boolean" {
+        if vt != "String" && vt != "Integer" && vt != "Float" && vt != "Boolean" {
             diag(p, "E2044", "Yield requires Text, Integer or Boolean, found '" + Clone vt + "'", pline(p), pcol(p)).
         }
     } else if tag == "if" {
@@ -2342,6 +2375,9 @@ fn c_type(&mut p: P, ty: String) -> String {
     if ty == "Integer" {
         return "long long".
     }
+    if ty == "Float" {
+        return "double".
+    }
     if ty == "Boolean" {
         return "int".
     }
@@ -2508,6 +2544,9 @@ fn emit_bin(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         return "(" + l + " + " + r + ")".
     }
     if op == "/" {
+        if etype(p, eid) == "Float" {
+            return "(" + l + " / " + r + ")".
+        }
         return "syla_div(" + l + ", " + r + ")".
     }
     if op == "%" {
@@ -2741,6 +2780,9 @@ fn emit_method(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
 fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     let tag = etag(p, eid).
     if tag == "num" {
+        if p.exprs[eid].sval != "" {
+            return Clone p.exprs[eid].sval.
+        }
         return to_string(p.exprs[eid].ival).
     }
     if tag == "str" {
@@ -2941,6 +2983,8 @@ fn emit_stmt(&mut p: P, &mut cg: Cg, sid: Integer) {
             cg_line(cg, "syla_print_str(" + v + ");").
         } else if at == "Integer" {
             cg_line(cg, "syla_print_int(" + v + ");").
+        } else if at == "Float" {
+            cg_line(cg, "syla_print_f64(" + v + ");").
         } else {
             cg_line(cg, "syla_print_bool(" + v + ");").
         }

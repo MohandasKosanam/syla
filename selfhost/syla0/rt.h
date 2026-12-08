@@ -146,6 +146,7 @@ long long syla_optint_unwrap_or(SylaChoice *o, long long dflt);
 void syla_print_str(SylaStr *s);
 void syla_print_int(long long v);
 void syla_print_bool(int v);
+void syla_print_f64(double v);
 void syla_die(void);
 
 #endif /* SYLA0_RT_H */

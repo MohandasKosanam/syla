@@ -529,6 +529,7 @@ void syla_print_str(SylaStr *s) {
 void syla_print_int(long long v) { printf("%lld\n", v); }
 
 void syla_print_bool(int v) { printf("%s\n", v ? "true" : "false"); }
+void syla_print_f64(double v) { printf("%.17g\n", v); }
 
 void syla_die(void) {
     fflush(stdout);
