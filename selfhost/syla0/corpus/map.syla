@@ -1,0 +1,18 @@
+Edition 2026.
+
+Let mutable m be Map::new().
+m.insert("a", 1).
+m.insert("b", 2).
+m.insert("a", 10).
+Yield to_string(m.len()).
+Yield to_string(m.contains_key("a")).
+Yield to_string(m.contains_key("z")).
+let v = m.get("a").
+Yield to_string(v.unwrap_or(0)).
+let ks = m.keys().
+Yield to_string(len(ks)).
+let vs = m.values().
+Yield to_string(len(vs)).
+m.remove("b").
+Yield to_string(m.len()).
+Yield to_string(m.is_empty()).

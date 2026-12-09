@@ -118,11 +118,12 @@ strings, three list kinds, text operations, file/args access, output and traps.
   therefore not claimed.
 - `scripts/bootstrap.sh conformance stageN` compiles every corpus program and
   compares program output against independent expectations. The last full run
-  passed **26/26 on Stage 1, Stage 2 and Stage 3**. The corpus holds 26
-  programs: 18 valid (each with a reference-derived `.expected`, including
-  `float`, `char`, `bytes`, `choice`, `option_result` and the module pair) and
-  8 expected rejections (`bad_arity`, `bad_empty_list`, `bad_field`, `bad_name`,
-  `bad_reserved`, `bad_syntax`, `bad_type`, `bad_variant`).
+  passed **24/24 on Stage 1, Stage 2 and Stage 3**. The corpus holds 24
+  programs: 16 valid (each with a reference-derived `.expected`, including
+  `bool_logic`, `bounds`, `control`, `float`, `char`, `bytes`, `choice`,
+  `option_result` and the module pair) and 8 expected rejections
+  (`bad_arity`, `bad_empty_list`, `bad_field`, `bad_name`, `bad_reserved`,
+  `bad_syntax`, `bad_type`, `bad_variant`).
 - The `float`, `char` and `bytes` expectations are the output of the Stage 0
   implementation (the Rust VM) for the same source, so agreement is a
   cross-backend comparison, not a recording of the SYLA/0 C output.

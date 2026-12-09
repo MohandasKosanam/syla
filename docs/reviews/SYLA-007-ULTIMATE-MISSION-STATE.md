@@ -65,16 +65,29 @@ the checkpoint messages for the recorded number.
 
 ## Corpus
 
-`selfhost/syla0/corpus` now holds 26 cases: 18 valid programs (each with a
-reference-derived `.expected`, including `module_main` and `module_helper`) and
+`selfhost/syla0/corpus` now holds 24 cases: 16 valid programs (each with a
+reference-derived `.expected`, including `bool_logic`, `bounds`, `control`,
+`float`, `char`, `bytes`, `choice`, `option_result` and the module pair) and
 8 programs that must be rejected with a specific diagnostic
 (`bad_arity`, `bad_empty_list`, `bad_field`, `bad_name`, `bad_reserved`,
 `bad_syntax`, `bad_type`, `bad_variant`).
 
+## Increment 3 — Set and Map collections in SYLA/0
+
+- Added `Set<T>` (`Set<String>`, `Set<Integer>`/Character/Boolean) and
+  `Map<String,Integer>` to the self-hosted compiler and runtime.
+- Runtime: `SylaSetStr`, `SylaSetInt`, `SylaMapStrInt` with
+  new/len/is_empty/insert/remove/contains/to_list and map get/keys/values.
+- Compiler: parse_type, type_ok, c_type, chk_method, emit_method,
+  chk_call/emit_call for `Set::new`/`collections::set_new` and
+  `Map::new`/`collections::map_new`.
+- Corpus: `set.syla`, `setint.syla`, `map.syla` (all compile and run).
+- bootstrap_selfhost: 5/5 pass; SYLA_REQUIRE_CC workspace tests pass.
+- Remaining unimplemented: Map entries, tuples, other Map key/value types.
+
 ## Remaining work (order and dependencies)
 
-1. `Map<K,V>` and `Set<T>` in SYLA/0 (needs boxed scalar payloads and key
-   canonicalisation; `entries` needs tuples).
+1. Tuples (unblocks `Map.entries`, `List.enumerate`, `List.zip`).
 2. Tuples (unblocks `Map.entries`, `List.enumerate`, `List.zip`).
 3. General user-defined generics (needs monomorphisation in the C target).
 4. Traits and method resolution.

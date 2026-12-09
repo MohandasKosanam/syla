@@ -1,0 +1,14 @@
+Edition 2026.
+
+Let mutable s be Set::new().
+s.insert("a").
+s.insert("b").
+s.insert("a").
+Yield to_string(s.len()).
+Yield to_string(s.contains("b")).
+Yield to_string(s.contains("c")).
+let t = s.to_list().
+Yield to_string(len(t)).
+s.remove("a").
+Yield to_string(s.len()).
+Yield to_string(s.is_empty()).

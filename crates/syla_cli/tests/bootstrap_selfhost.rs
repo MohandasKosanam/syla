@@ -54,7 +54,7 @@ fn run_subset_compiler(input: &Path) -> (bool, String, String) {
 
 #[test]
 fn subset_compiler_lowers_valid_programs_to_c() {
-    for name in ["arith", "text", "records", "lists", "functions", "bigprogram", "choice", "option_result", "module_main", "float", "char", "bytes"] {
+    for name in ["arith", "text", "records", "lists", "functions", "bigprogram", "choice", "option_result", "module_main", "float", "char", "bytes", "set", "setint", "map"] {
         let input = corpus(&format!("{name}.syla"));
         assert!(input.exists(), "missing corpus program {name}");
         let source = std::fs::read_to_string(&input).expect("read corpus program");

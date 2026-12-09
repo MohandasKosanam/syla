@@ -950,3 +950,137 @@ void *syla_box_f64(double v) {
     *p = v;
     return (void *)p;
 }
+
+/* ---------- sets ---------- */
+SylaSetStr *syla_set_str_new(void) {
+    SylaSetStr *s = (SylaSetStr *)syla_alloc((long long)sizeof(SylaSetStr));
+    s->items = syla_strlist_new();
+    return s;
+}
+long long syla_set_str_len(SylaSetStr *s) { return s->items->len; }
+int syla_set_str_is_empty(SylaSetStr *s) { return s->items->len == 0; }
+int syla_set_str_contains(SylaSetStr *s, SylaStr *v) {
+    for (long long i = 0; i < s->items->len; i++) {
+        if (syla_eq_str(s->items->p[i], v)) return 1;
+    }
+    return 0;
+}
+int syla_set_str_insert(SylaSetStr *s, SylaStr *v) {
+    if (syla_set_str_contains(s, v)) return 0;
+    syla_strlist_push(s->items, v);
+    return 1;
+}
+int syla_set_str_remove(SylaSetStr *s, SylaStr *v) {
+    for (long long i = 0; i < s->items->len; i++) {
+        if (syla_eq_str(s->items->p[i], v)) {
+            for (long long j = i; j + 1 < s->items->len; j++) s->items->p[j] = s->items->p[j + 1];
+            s->items->len = s->items->len - 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+SylaStrList *syla_set_str_to_list(SylaSetStr *s) {
+    SylaStrList *out = syla_strlist_new();
+    for (long long i = 0; i < s->items->len; i++) syla_strlist_push(out, s->items->p[i]);
+    return out;
+}
+
+SylaSetInt *syla_set_int_new(void) {
+    SylaSetInt *s = (SylaSetInt *)syla_alloc((long long)sizeof(SylaSetInt));
+    s->items = syla_intlist_new();
+    return s;
+}
+long long syla_set_int_len(SylaSetInt *s) { return s->items->len; }
+int syla_set_int_is_empty(SylaSetInt *s) { return s->items->len == 0; }
+int syla_set_int_contains(SylaSetInt *s, long long v) {
+    for (long long i = 0; i < s->items->len; i++) if (s->items->p[i] == v) return 1;
+    return 0;
+}
+int syla_set_int_insert(SylaSetInt *s, long long v) {
+    if (syla_set_int_contains(s, v)) return 0;
+    syla_intlist_push(s->items, v);
+    return 1;
+}
+int syla_set_int_remove(SylaSetInt *s, long long v) {
+    for (long long i = 0; i < s->items->len; i++) {
+        if (s->items->p[i] == v) {
+            for (long long j = i; j + 1 < s->items->len; j++) s->items->p[j] = s->items->p[j + 1];
+            s->items->len = s->items->len - 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+SylaIntList *syla_set_int_to_list(SylaSetInt *s) {
+    SylaIntList *out = syla_intlist_new();
+    for (long long i = 0; i < s->items->len; i++) syla_intlist_push(out, s->items->p[i]);
+    return out;
+}
+
+/* ---------- maps (String -> Integer) ---------- */
+static void syla_map_strint_grow(SylaMapStrInt *m) {
+    if (m->len < m->cap) return;
+    long long nc = m->cap == 0 ? 8 : m->cap * 2;
+    SylaStr **nk = (SylaStr **)syla_alloc(nc * (long long)sizeof(SylaStr *));
+    long long *nv = (long long *)syla_alloc(nc * (long long)sizeof(long long));
+    for (long long i = 0; i < m->len; i++) { nk[i] = m->keys->p[i]; nv[i] = m->vals[i]; }
+    m->keys->p = nk;
+    m->keys->cap = nc;
+    m->vals = nv;
+    m->cap = nc;
+}
+SylaMapStrInt *syla_map_strint_new(void) {
+    SylaMapStrInt *m = (SylaMapStrInt *)syla_alloc((long long)sizeof(SylaMapStrInt));
+    m->keys = syla_strlist_new();
+    m->vals = NULL;
+    m->len = 0;
+    m->cap = 0;
+    syla_map_strint_grow(m);
+    return m;
+}
+long long syla_map_strint_len(SylaMapStrInt *m) { return m->len; }
+int syla_map_strint_is_empty(SylaMapStrInt *m) { return m->len == 0; }
+static long long syla_map_strint_find(SylaMapStrInt *m, SylaStr *k) {
+    for (long long i = 0; i < m->len; i++) if (syla_eq_str(m->keys->p[i], k)) return i;
+    return -1;
+}
+int syla_map_strint_contains_key(SylaMapStrInt *m, SylaStr *k) {
+    return syla_map_strint_find(m, k) >= 0;
+}
+SylaChoice *syla_map_strint_get(SylaMapStrInt *m, SylaStr *k) {
+    long long i = syla_map_strint_find(m, k);
+    if (i < 0) return syla_new_choice(syla_str("None"), syla_ptrlist_new());
+    return syla_new_choice(syla_str("Some"), syla_ptrlist_of(1, syla_box_int(m->vals[i])));
+}
+void syla_map_strint_insert(SylaMapStrInt *m, SylaStr *k, long long v) {
+    long long i = syla_map_strint_find(m, k);
+    if (i >= 0) { m->vals[i] = v; return; }
+    syla_map_strint_grow(m);
+    m->keys->p[m->len] = k;
+    m->keys->len = m->len + 1;
+    m->vals[m->len] = v;
+    m->len = m->len + 1;
+}
+SylaChoice *syla_map_strint_remove(SylaMapStrInt *m, SylaStr *k) {
+    long long i = syla_map_strint_find(m, k);
+    if (i < 0) return syla_new_choice(syla_str("None"), syla_ptrlist_new());
+    SylaChoice *out = syla_new_choice(syla_str("Some"), syla_ptrlist_of(1, syla_box_int(m->vals[i])));
+    for (long long j = i; j + 1 < m->len; j++) {
+        m->keys->p[j] = m->keys->p[j + 1];
+        m->vals[j] = m->vals[j + 1];
+    }
+    m->len = m->len - 1;
+    m->keys->len = m->len;
+    return out;
+}
+SylaStrList *syla_map_strint_keys(SylaMapStrInt *m) {
+    SylaStrList *out = syla_strlist_new();
+    for (long long i = 0; i < m->len; i++) syla_strlist_push(out, m->keys->p[i]);
+    return out;
+}
+SylaIntList *syla_map_strint_values(SylaMapStrInt *m) {
+    SylaIntList *out = syla_intlist_new();
+    for (long long i = 0; i < m->len; i++) syla_intlist_push(out, m->vals[i]);
+    return out;
+}

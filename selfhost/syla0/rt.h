@@ -105,6 +105,36 @@ SylaStr *syla_from_bytes(SylaBytes *b);
 SylaStr *syla_from_bool(int v);
 SylaIntList *syla_text_chars(SylaStr *s);
 
+/* ---------- sets ---------- */
+typedef struct { SylaStrList *items; } SylaSetStr;
+typedef struct { SylaIntList *items; } SylaSetInt;
+SylaSetStr *syla_set_str_new(void);
+long long syla_set_str_len(SylaSetStr *s);
+int syla_set_str_is_empty(SylaSetStr *s);
+int syla_set_str_insert(SylaSetStr *s, SylaStr *v);
+int syla_set_str_remove(SylaSetStr *s, SylaStr *v);
+int syla_set_str_contains(SylaSetStr *s, SylaStr *v);
+SylaStrList *syla_set_str_to_list(SylaSetStr *s);
+SylaSetInt *syla_set_int_new(void);
+long long syla_set_int_len(SylaSetInt *s);
+int syla_set_int_is_empty(SylaSetInt *s);
+int syla_set_int_insert(SylaSetInt *s, long long v);
+int syla_set_int_remove(SylaSetInt *s, long long v);
+int syla_set_int_contains(SylaSetInt *s, long long v);
+SylaIntList *syla_set_int_to_list(SylaSetInt *s);
+
+/* ---------- maps (String -> Integer) ---------- */
+typedef struct { SylaStrList *keys; long long *vals; long long len; long long cap; } SylaMapStrInt;
+SylaMapStrInt *syla_map_strint_new(void);
+long long syla_map_strint_len(SylaMapStrInt *m);
+int syla_map_strint_is_empty(SylaMapStrInt *m);
+int syla_map_strint_contains_key(SylaMapStrInt *m, SylaStr *k);
+SylaChoice *syla_map_strint_get(SylaMapStrInt *m, SylaStr *k);
+void syla_map_strint_insert(SylaMapStrInt *m, SylaStr *k, long long v);
+SylaChoice *syla_map_strint_remove(SylaMapStrInt *m, SylaStr *k);
+SylaStrList *syla_map_strint_keys(SylaMapStrInt *m);
+SylaIntList *syla_map_strint_values(SylaMapStrInt *m);
+
 /* ---------- lists ---------- */
 SylaStrList *syla_strlist_new(void);
 SylaStrList *syla_strlist_of(long long n, ...);

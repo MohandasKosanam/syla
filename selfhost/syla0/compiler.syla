@@ -496,6 +496,20 @@ fn parse_type(&mut p: P) -> String {
         p_expect(p, ">").
         return "Option<" + inner + ">".
     }
+    if base == "Set" && p_is(p, "<") {
+        p_adv(p).
+        let inner = parse_type(p).
+        p_expect(p, ">").
+        return "Set<" + inner + ">".
+    }
+    if base == "Map" && p_is(p, "<") {
+        p_adv(p).
+        let kt = parse_type(p).
+        p_expect(p, ",").
+        let vt = parse_type(p).
+        p_expect(p, ">").
+        return "Map<" + kt + "," + vt + ">".
+    }
     if base == "Result" && p_is(p, "<") {
         p_adv(p).
         let okt = parse_type(p).
@@ -1388,6 +1402,59 @@ fn is_option_type(ty: String) -> Boolean {
     return text::starts_with(ty, "Option<").
 }
 
+fn is_set_type(ty: String) -> Boolean {
+    return text::starts_with(ty, "Set<").
+}
+
+fn is_map_type(ty: String) -> Boolean {
+    return text::starts_with(ty, "Map<").
+}
+
+fn set_elem(ty: String) -> String {
+    if !text::starts_with(ty, "Set<") {
+        return "".
+    }
+    return text::substring(ty, 4, len(ty) - 1).
+}
+
+fn map_key(ty: String) -> String {
+    if !text::starts_with(ty, "Map<") {
+        return "".
+    }
+    let rest = text::substring(ty, 4, len(ty) - 1).
+    Let mutable depth be 0.
+    Let mutable i be 0.
+    while i < len(rest) {
+        let c = text::substring(rest, i, i + 1).
+        if c == "<" { depth = depth + 1. }
+        else if c == ">" { depth = depth - 1. }
+        else if c == "," && depth == 0 {
+            return text::trim(text::substring(rest, 0, i)).
+        }
+        i = i + 1.
+    }
+    return rest.
+}
+
+fn map_value(ty: String) -> String {
+    if !text::starts_with(ty, "Map<") {
+        return "".
+    }
+    let rest = text::substring(ty, 4, len(ty) - 1).
+    Let mutable depth be 0.
+    Let mutable i be 0.
+    Let mutable comma be -1.
+    while i < len(rest) {
+        let c = text::substring(rest, i, i + 1).
+        if c == "<" { depth = depth + 1. }
+        else if c == ">" { depth = depth - 1. }
+        else if c == "," && depth == 0 { comma = i. }
+        i = i + 1.
+    }
+    if comma < 0 { return "". }
+    return text::trim(text::substring(rest, comma + 1, len(rest))).
+}
+
 fn option_elem(ty: String) -> String {
     if !text::starts_with(ty, "Option<") {
         return "".
@@ -1452,6 +1519,12 @@ fn type_ok(&mut p: P, ty: String) -> Boolean {
     }
     if is_list_type(Clone ty) {
         return type_ok(p, elem_type(Clone ty)).
+    }
+    if is_set_type(Clone ty) {
+        return type_ok(p, set_elem(Clone ty)).
+    }
+    if is_map_type(Clone ty) {
+        return type_ok(p, map_key(Clone ty)) && type_ok(p, map_value(Clone ty)).
     }
     if is_option_type(Clone ty) {
         return type_ok(p, option_elem(Clone ty)).
@@ -1725,6 +1798,18 @@ fn chk_bin(&mut p: P, &mut env: Env, eid: Integer) -> String {
 fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String {
     let name = esval(p, eid).
     let n = ekid_count(p, eid).
+    if (name == "Set::new" || name == "collections::set_new") && n == 0 {
+        if text::starts_with(expected, "Set<") {
+            return Clone expected.
+        }
+        return "Set<String>".
+    }
+    if (name == "Map::new" || name == "collections::map_new") && n == 0 {
+        if text::starts_with(expected, "Map<") {
+            return Clone expected.
+        }
+        return "Map<String,Integer>".
+    }
     // Variant constructor: `Choice::Variant(...)` or a bare variant name.
     Let mutable cname be "".
     Let mutable vname be "".
@@ -1761,6 +1846,11 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
         }
         cname = "Result<" + Clone oty + "," + Clone at + ">".
         vname = "Err".
+    } else if (name == "Set::new" || name == "collections::set_new") && n == 0 {
+        if text::starts_with(expected, "Set<") {
+            return Clone expected.
+        }
+        return "Set<String>".
     } else {
         Let mutable ci be 0.
         while ci < len(p.choices) {
@@ -1887,7 +1977,7 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
     let mname = esval(p, eid).
     let recv = chk_expr(p, env, ekid(p, eid, 0), "").
     let nargs = ekid_count(p, eid) - 1.
-    if mname == "push" || mname == "contains" {
+    if (mname == "push" || mname == "contains") && is_list_type(Clone recv) {
         let et = elem_type(Clone recv).
         if et == "" {
             diag(p, "E2018", "method '" + Clone mname + "' requires a List receiver, found '" + Clone recv + "'", pline(p), pcol(p)).
@@ -1908,7 +1998,7 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
         return "Boolean".
     }
     if mname == "len" {
-        if recv == "String" || recv == "Bytes" || is_list_type(Clone recv) {
+        if recv == "String" || recv == "Bytes" || is_list_type(Clone recv) || is_set_type(Clone recv) || is_map_type(Clone recv) {
             return "Integer".
         }
         diag(p, "E2021", "method 'len' requires Text or a List, found '" + Clone recv + "'", pline(p), pcol(p)).
@@ -2019,6 +2109,119 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
             return "Integer".
         }
         diag(p, "E2024", "unwrap_or is not available for '" + Clone recv + "'", pline(p), pcol(p)).
+        return "Error".
+    }
+    if is_set_type(Clone recv) {
+        let et = set_elem(Clone recv).
+        let intset = et == "Integer" || et == "Character" || et == "Boolean".
+        if mname == "len" {
+            if nargs != 0 { diag(p, "E2022", "method 'len' takes no arguments", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "Integer".
+        }
+        if mname == "is_empty" {
+            if nargs != 0 { diag(p, "E2022", "method 'is_empty' takes no arguments", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "Boolean".
+        }
+        if mname == "contains" {
+            if nargs != 1 { diag(p, "E2022", "method 'contains' expects 1 argument", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            let at = chk_expr(p, env, ekid(p, eid, 1), Clone et).
+            if at != et && at != "Error" { diag(p, "E2023", "contains on Set expects '" + Clone et + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "Boolean".
+        }
+        if mname == "insert" {
+            if nargs != 1 { diag(p, "E2022", "method 'insert' expects 1 argument", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            let at = chk_expr(p, env, ekid(p, eid, 1), Clone et).
+            if at != et && at != "Error" { diag(p, "E2023", "insert on Set expects '" + Clone et + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "Boolean".
+        }
+        if mname == "remove" {
+            if nargs != 1 { diag(p, "E2022", "method 'remove' expects 1 argument", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            let at = chk_expr(p, env, ekid(p, eid, 1), Clone et).
+            if at != et && at != "Error" { diag(p, "E2023", "remove on Set expects '" + Clone et + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "Boolean".
+        }
+        if mname == "to_list" {
+            if nargs != 0 { diag(p, "E2022", "method 'to_list' takes no arguments", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "List<" + Clone et + ">".
+        }
+        diag(p, "E2025", "unsupported method '" + Clone mname + "' on '" + Clone recv + "'", pline(p), pcol(p)).
+        return "Error".
+    }
+    if is_map_type(Clone recv) {
+        let kt = map_key(Clone recv).
+        let vt = map_value(Clone recv).
+        if mname == "len" || mname == "is_empty" {
+            if nargs != 0 { diag(p, "E2022", "method '" + Clone mname + "' takes no arguments", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            if mname == "len" { return "Integer". }
+            return "Boolean".
+        }
+        if mname == "contains_key" {
+            if nargs != 1 { diag(p, "E2022", "method 'contains_key' expects 1 argument", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            let at = chk_expr(p, env, ekid(p, eid, 1), Clone kt).
+            if at != kt && at != "Error" { diag(p, "E2023", "contains_key on Map expects '" + Clone kt + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "Boolean".
+        }
+        if mname == "get" || mname == "remove" {
+            if nargs != 1 { diag(p, "E2022", "method '" + Clone mname + "' expects 1 argument", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            let at = chk_expr(p, env, ekid(p, eid, 1), Clone kt).
+            if at != kt && at != "Error" { diag(p, "E2023", "'" + Clone mname + "' on Map expects '" + Clone kt + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "Option<" + Clone vt + ">".
+        }
+        if mname == "insert" {
+            if nargs != 2 { diag(p, "E2022", "method 'insert' expects 2 arguments", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            let at = chk_expr(p, env, ekid(p, eid, 1), Clone kt).
+            if at != kt && at != "Error" { diag(p, "E2023", "insert on Map expects key '" + Clone kt + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            let at2 = chk_expr(p, env, ekid(p, eid, 2), Clone vt).
+            if at2 != vt && at2 != "Error" { diag(p, "E2023", "insert on Map expects value '" + Clone vt + "', found '" + Clone at2 + "'", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "Unit".
+        }
+        if mname == "keys" {
+            if nargs != 0 { diag(p, "E2022", "method 'keys' takes no arguments", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "List<" + Clone kt + ">".
+        }
+        if mname == "values" {
+            if nargs != 0 { diag(p, "E2022", "method 'values' takes no arguments", pline(p), pcol(p)).
+                        return "Error".
+                    }
+            return "List<" + Clone vt + ">".
+        }
+        diag(p, "E2025", "unsupported method '" + Clone mname + "' on '" + Clone recv + "'", pline(p), pcol(p)).
         return "Error".
     }
     diag(p, "E2025", "unsupported method '" + Clone mname + "' on '" + Clone recv + "'", pline(p), pcol(p)).
@@ -2588,6 +2791,15 @@ fn c_type(&mut p: P, ty: String) -> String {
     if ty == "List<Integer>" || ty == "List<Character>" || ty == "List<Boolean>" {
         return "SylaIntList*".
     }
+    if ty == "Set<String>" {
+        return "SylaSetStr*".
+    }
+    if ty == "Set<Integer>" || ty == "Set<Character>" || ty == "Set<Boolean>" {
+        return "SylaSetInt*".
+    }
+    if ty == "Map<String,Integer>" {
+        return "SylaMapStrInt*".
+    }
     if is_option_type(Clone ty) || is_result_type(Clone ty) {
         return "SylaChoice*".
     }
@@ -2992,6 +3204,19 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     if name == "parse_int" {
         return "syla_parse_int(" + args + ")".
     }
+    if name == "Set::new" || name == "collections::set_new" {
+        let t = etype(p, eid).
+        if t == "Set<String>" {
+            return "syla_set_str_new()".
+        }
+        if t == "Set<Integer>" || t == "Set<Character>" || t == "Set<Boolean>" {
+            return "syla_set_int_new()".
+        }
+        return "syla_set_str_new()".
+    }
+    if name == "Map::new" || name == "collections::map_new" {
+        return "syla_map_strint_new()".
+    }
     return "0 /*unreachable*/".
 }
 
@@ -2999,6 +3224,49 @@ fn emit_method(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     let mname = esval(p, eid).
     let recv_t = etype(p, ekid(p, eid, 0)).
     let r = emit_expr(p, cg, ekid(p, eid, 0)).
+    if is_set_type(Clone recv_t) {
+        let et = set_elem(Clone recv_t).
+        let intset = et == "Integer" || et == "Character" || et == "Boolean".
+        if mname == "len" {
+            if intset { return "syla_set_int_len(" + r + ")". }
+            return "syla_set_str_len(" + r + ")".
+        }
+        if mname == "is_empty" {
+            if intset { return "syla_set_int_is_empty(" + r + ")". }
+            return "syla_set_str_is_empty(" + r + ")".
+        }
+        if mname == "to_list" {
+            if intset { return "syla_set_int_to_list(" + r + ")". }
+            return "syla_set_str_to_list(" + r + ")".
+        }
+        let a = emit_expr(p, cg, ekid(p, eid, 1)).
+        if mname == "contains" {
+            if intset { return "syla_set_int_contains(" + r + ", " + a + ")". }
+            return "syla_set_str_contains(" + r + ", " + a + ")".
+        }
+        if mname == "insert" {
+            if intset { return "syla_set_int_insert(" + r + ", " + a + ")". }
+            return "syla_set_str_insert(" + r + ", " + a + ")".
+        }
+        if mname == "remove" {
+            if intset { return "syla_set_int_remove(" + r + ", " + a + ")". }
+            return "syla_set_str_remove(" + r + ", " + a + ")".
+        }
+    }
+    if recv_t == "Map<String,Integer>" {
+        if mname == "len" { return "syla_map_strint_len(" + r + ")". }
+        if mname == "is_empty" { return "syla_map_strint_is_empty(" + r + ")". }
+        if mname == "keys" { return "syla_map_strint_keys(" + r + ")". }
+        if mname == "values" { return "syla_map_strint_values(" + r + ")". }
+        let a = emit_expr(p, cg, ekid(p, eid, 1)).
+        if mname == "contains_key" { return "syla_map_strint_contains_key(" + r + ", " + a + ")". }
+        if mname == "get" { return "syla_map_strint_get(" + r + ", " + a + ")". }
+        if mname == "remove" { return "syla_map_strint_remove(" + r + ", " + a + ")". }
+        if mname == "insert" {
+            let b = emit_expr(p, cg, ekid(p, eid, 2)).
+            return "syla_map_strint_insert(" + r + ", " + a + ", " + b + ")".
+        }
+    }
     if mname == "push" || mname == "contains" {
         let et = elem_type(Clone recv_t).
         let a = emit_expr(p, cg, ekid(p, eid, 1)).
