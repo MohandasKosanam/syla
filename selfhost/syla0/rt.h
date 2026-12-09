@@ -134,6 +134,7 @@ void syla_map_strint_insert(SylaMapStrInt *m, SylaStr *k, long long v);
 SylaChoice *syla_map_strint_remove(SylaMapStrInt *m, SylaStr *k);
 SylaStrList *syla_map_strint_keys(SylaMapStrInt *m);
 SylaIntList *syla_map_strint_values(SylaMapStrInt *m);
+SylaPtrList *syla_map_strint_entries(SylaMapStrInt *m);
 
 /* ---------- lists ---------- */
 SylaStrList *syla_strlist_new(void);

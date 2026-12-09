@@ -1,0 +1,17 @@
+Edition 2026.
+
+Let t be (1, "hi", 3.5).
+let (a, b, c) be t.
+Yield to_string(a).
+Yield b.
+Yield to_string(c).
+
+Let mutable xs be [ (1, 2), (3, 4) ].
+for each (x, y) in xs do:
+    Yield to_string(x + y).
+End.
+
+Let u be (10, 20).
+match u {
+    case (p, q) => { Yield to_string(p * q). }
+}.

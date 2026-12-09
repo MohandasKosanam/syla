@@ -1084,6 +1084,14 @@ SylaIntList *syla_map_strint_values(SylaMapStrInt *m) {
     for (long long i = 0; i < m->len; i++) syla_intlist_push(out, m->vals[i]);
     return out;
 }
+SylaPtrList *syla_map_strint_entries(SylaMapStrInt *m) {
+    SylaPtrList *out = syla_ptrlist_new();
+    for (long long i = 0; i < m->len; i++) {
+        SylaPtrList *pair = syla_ptrlist_of(2, (void *)m->keys->p[i], syla_box_int(m->vals[i]));
+        syla_ptrlist_push(out, (void *)pair);
+    }
+    return out;
+}
 
 long long syla_unbox_int(void *p) { return p ? *(long long *)p : 0; }
 double syla_unbox_f64(void *p) { return p ? *(double *)p : 0.0; }

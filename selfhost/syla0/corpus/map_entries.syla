@@ -1,0 +1,12 @@
+Edition 2026.
+
+Let mutable m be Map::new().
+m.insert("a", 1).
+m.insert("b", 2).
+m.insert("a", 10).
+let es = m.entries().
+Yield to_string(len(es)).
+for each (k, v) in es do:
+    Yield k.
+    Yield to_string(v).
+End.
