@@ -1,0 +1,8 @@
+Edition 2026.
+
+Define choice Color with
+    Red,
+    Green(Integer)
+End.
+
+Yield to_string(Red).

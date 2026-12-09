@@ -103,6 +103,7 @@ SylaStr *syla_from_f64(double v);
 SylaStr *syla_from_char(int v);
 SylaStr *syla_from_bytes(SylaBytes *b);
 SylaStr *syla_from_bool(int v);
+SylaIntList *syla_text_chars(SylaStr *s);
 
 /* ---------- lists ---------- */
 SylaStrList *syla_strlist_new(void);
@@ -111,7 +112,7 @@ void syla_strlist_push(SylaStrList *l, SylaStr *v);
 SylaStr *syla_strlist_at(SylaStrList *l, long long i);
 void syla_strlist_set(SylaStrList *l, long long i, SylaStr *v);
 int syla_strlist_contains(SylaStrList *l, SylaStr *v);
-SylaStr *syla_strlist_pop(SylaStrList *l);
+SylaChoice *syla_strlist_pop_opt(SylaStrList *l);
 long long syla_strlist_len(SylaStrList *l);
 
 SylaIntList *syla_intlist_new(void);
@@ -120,7 +121,7 @@ void syla_intlist_push(SylaIntList *l, long long v);
 long long syla_intlist_at(SylaIntList *l, long long i);
 void syla_intlist_set(SylaIntList *l, long long i, long long v);
 int syla_intlist_contains(SylaIntList *l, long long v);
-long long syla_intlist_pop(SylaIntList *l);
+SylaChoice *syla_intlist_pop_opt(SylaIntList *l);
 long long syla_intlist_len(SylaIntList *l);
 
 SylaPtrList *syla_ptrlist_new(void);
@@ -128,7 +129,7 @@ SylaPtrList *syla_ptrlist_of(long long n, ...);
 void syla_ptrlist_push(SylaPtrList *l, void *v);
 void *syla_ptrlist_at(SylaPtrList *l, long long i);
 void syla_ptrlist_set(SylaPtrList *l, long long i, void *v);
-void *syla_ptrlist_pop(SylaPtrList *l);
+SylaChoice *syla_ptrlist_pop_opt(SylaPtrList *l);
 long long syla_ptrlist_len(SylaPtrList *l);
 
 /* ---------- host boundary ---------- */
@@ -145,11 +146,15 @@ SylaChoice *syla_new_choice(SylaStr *variant, SylaPtrList *payload);
 int syla_is_choice(SylaChoice *v, SylaStr *variant);
 void *syla_choice_field(SylaChoice *v, long long i);
 void *syla_box_int(long long v);
+void *syla_box_f64(double v);
 
 /* ---------- results / options ---------- */
 SylaStr *syla_resstr_unwrap_or(SylaChoice *r, SylaStr *dflt);
 long long syla_resint_unwrap_or(SylaChoice *r, long long dflt);
 long long syla_optint_unwrap_or(SylaChoice *o, long long dflt);
+SylaStr *syla_optstr_unwrap_or(SylaChoice *o, SylaStr *dflt);
+double syla_optf64_unwrap_or(SylaChoice *o, double dflt);
+void *syla_optptr_unwrap_or(SylaChoice *o, void *dflt);
 
 /* ---------- output / failure ---------- */
 void syla_print_str(SylaStr *s);

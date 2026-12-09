@@ -156,10 +156,12 @@ int syla_strlist_contains(SylaStrList *l, SylaStr *v) {
     return 0;
 }
 
-SylaStr *syla_strlist_pop(SylaStrList *l) {
-    if (l->len == 0) return syla_str("");
+/* List.pop follows the stdlib contract: Some(value) for a non-empty list,
+ * None for an empty one. */
+SylaChoice *syla_strlist_pop_opt(SylaStrList *l) {
+    if (l->len == 0) return syla_new_choice(syla_str("None"), syla_ptrlist_new());
     l->len = l->len - 1;
-    return l->p[l->len];
+    return syla_new_choice(syla_str("Some"), syla_ptrlist_of(1, l->p[l->len]));
 }
 
 long long syla_strlist_len(SylaStrList *l) { return l->len; }
@@ -284,6 +286,34 @@ SylaStr *syla_from_int(long long v) {
 }
 
 SylaStr *syla_from_bool(int v) { return syla_str(v ? "true" : "false"); }
+
+/* text::chars — one code point per element, decoded as UTF-8. Invalid bytes are
+ * preserved as single elements so the caller can still scan the source. */
+SylaIntList *syla_text_chars(SylaStr *s) {
+    SylaIntList *l = syla_intlist_new();
+    long long i = 0;
+    while (i < s->len) {
+        unsigned char c = (unsigned char)s->p[i];
+        unsigned int cp = c;
+        int n = 1;
+        if ((c & 0xE0) == 0xC0) {
+            cp = c & 0x1F;
+            n = 2;
+        } else if ((c & 0xF0) == 0xE0) {
+            cp = c & 0x0F;
+            n = 3;
+        } else if ((c & 0xF8) == 0xF0) {
+            cp = c & 0x07;
+            n = 4;
+        }
+        for (int k = 1; k < n; k++) {
+            if (i + k < s->len) cp = (cp << 6) | ((unsigned char)s->p[i + k] & 0x3F);
+        }
+        syla_intlist_push(l, (long long)cp);
+        i += n;
+    }
+    return l;
+}
 
 /* Shortest round-trip decimal text for a double, matching the Stage 0 display
  * rules (`Value::display_str`): a finite integral value gets one fractional
@@ -433,10 +463,10 @@ int syla_intlist_contains(SylaIntList *l, long long v) {
     return 0;
 }
 
-long long syla_intlist_pop(SylaIntList *l) {
-    if (l->len == 0) return 0;
+SylaChoice *syla_intlist_pop_opt(SylaIntList *l) {
+    if (l->len == 0) return syla_new_choice(syla_str("None"), syla_ptrlist_new());
     l->len = l->len - 1;
-    return l->p[l->len];
+    return syla_new_choice(syla_str("Some"), syla_ptrlist_of(1, syla_box_int(l->p[l->len])));
 }
 
 /* ---------- pointer lists (records) ---------- */
@@ -473,10 +503,10 @@ void syla_ptrlist_set(SylaPtrList *l, long long i, void *v) {
 
 long long syla_ptrlist_len(SylaPtrList *l) { return l->len; }
 
-void *syla_ptrlist_pop(SylaPtrList *l) {
-    if (l->len == 0) return NULL;
+SylaChoice *syla_ptrlist_pop_opt(SylaPtrList *l) {
+    if (l->len == 0) return syla_new_choice(syla_str("None"), syla_ptrlist_new());
     l->len = l->len - 1;
-    return l->p[l->len];
+    return syla_new_choice(syla_str("Some"), syla_ptrlist_of(1, l->p[l->len]));
 }
 
 SylaPtrList *syla_ptrlist_of(long long n, ...) {
@@ -614,6 +644,27 @@ long long syla_resint_unwrap_or(SylaChoice *r, long long dflt) {
 long long syla_optint_unwrap_or(SylaChoice *o, long long dflt) {
     if (syla_is_choice(o, syla_str("Some"))) {
         return *(long long *)syla_choice_field(o, 0);
+    }
+    return dflt;
+}
+
+SylaStr *syla_optstr_unwrap_or(SylaChoice *o, SylaStr *dflt) {
+    if (syla_is_choice(o, syla_str("Some"))) {
+        return (SylaStr *)syla_choice_field(o, 0);
+    }
+    return dflt;
+}
+
+double syla_optf64_unwrap_or(SylaChoice *o, double dflt) {
+    if (syla_is_choice(o, syla_str("Some"))) {
+        return *(double *)syla_choice_field(o, 0);
+    }
+    return dflt;
+}
+
+void *syla_optptr_unwrap_or(SylaChoice *o, void *dflt) {
+    if (syla_is_choice(o, syla_str("Some"))) {
+        return syla_choice_field(o, 0);
     }
     return dflt;
 }
@@ -890,6 +941,12 @@ void *syla_choice_field(SylaChoice *v, long long i) {
 
 void *syla_box_int(long long v) {
     long long *p = (long long *)syla_alloc((long long)sizeof(long long));
+    *p = v;
+    return (void *)p;
+}
+
+void *syla_box_f64(double v) {
+    double *p = (double *)syla_alloc((long long)sizeof(double));
     *p = v;
     return (void *)p;
 }

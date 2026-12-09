@@ -228,21 +228,30 @@ fn is_upper_start(borrow s: String) -> Boolean {
 
 // ---------------------------------------------------------------- lexer
 
-fn lex_string(&mut p: P, borrow src: String, start: Integer, line: Integer, col: Integer) -> Integer {
-    let n = len(src).
+// One source character as a one-character text, or "" past the end. The lexer
+// scans a pre-decoded character list so it never copies the source per byte.
+fn ch_at(borrow cs: List<Character>, i: Integer) -> String {
+    if i < 0 || i >= len(cs) {
+        return "".
+    }
+    return to_string(cs[i]).
+}
+
+fn lex_string(&mut p: P, borrow cs: List<Character>, start: Integer, line: Integer, col: Integer) -> Integer {
+    let n = len(cs).
     Let mutable i be start + 1.
     Let mutable out be "".
     Let mutable done be false.
     Let mutable ok be true.
     while i < n && !done {
-        let d = text::substring(src, i, i + 1).
+        let d = ch_at(cs, i).
         if d == "\"" {
             i = i + 1.
             done = true.
         } else if d == "\\" {
             Let mutable e be "".
             if i + 1 < n {
-                e = text::substring(src, i + 1, i + 2).
+                e = ch_at(cs, i + 1).
             }
             if e == "n" {
                 out = out + "\n".
@@ -279,12 +288,13 @@ fn lex_string(&mut p: P, borrow src: String, start: Integer, line: Integer, col:
 }
 
 fn lex(&mut p: P, borrow src: String) {
-    let n = len(src).
+    let cs = text::chars(src).
+    let n = len(cs).
     Let mutable i be 0.
     Let mutable line be 1.
     Let mutable col be 1.
     while i < n {
-        let c = text::substring(src, i, i + 1).
+        let c = ch_at(cs, i).
         if c == "\n" {
             i = i + 1.
             line = line + 1.
@@ -292,18 +302,18 @@ fn lex(&mut p: P, borrow src: String) {
         } else if c == " " || c == "\t" || c == "\r" {
             i = i + 1.
             col = col + 1.
-        } else if c == "#" || (c == "/" && i + 1 < n && text::substring(src, i + 1, i + 2) == "/") {
-            while i < n && text::substring(src, i, i + 1) != "\n" {
+        } else if c == "#" || (c == "/" && i + 1 < n && ch_at(cs, i + 1) == "/") {
+            while i < n && ch_at(cs, i) != "\n" {
                 i = i + 1.
             }
-        } else if c == "/" && i + 1 < n && text::substring(src, i + 1, i + 2) == "*" {
+        } else if c == "/" && i + 1 < n && ch_at(cs, i + 1) == "*" {
             let bl = line.
             let bc = col.
             i = i + 2.
             Let mutable closed be false.
             while i < n && !closed {
-                let d = text::substring(src, i, i + 1).
-                if d == "*" && i + 1 < n && text::substring(src, i + 1, i + 2) == "/" {
+                let d = ch_at(cs, i).
+                if d == "*" && i + 1 < n && ch_at(cs, i + 1) == "/" {
                     i = i + 2.
                     closed = true.
                 } else if d == "\n" {
@@ -322,7 +332,7 @@ fn lex(&mut p: P, borrow src: String) {
             let sl = line.
             let sc = col.
             let started = i.
-            i = lex_string(p, src, i, sl, sc).
+            i = lex_string(p, cs, i, sl, sc).
             col = col + (i - started).
         } else if c == "'" {
             let sl = line.
@@ -330,14 +340,14 @@ fn lex(&mut p: P, borrow src: String) {
             let start = i.
             i = i + 1.
             col = col + 1.
-            if i < n && text::substring(src, i, i + 1) == "\\" && i + 1 < n {
+            if i < n && ch_at(cs, i) == "\\" && i + 1 < n {
                 i = i + 2.
                 col = col + 2.
             } else if i < n {
                 i = i + 1.
                 col = col + 1.
             }
-            if i < n && text::substring(src, i, i + 1) == "'" {
+            if i < n && ch_at(cs, i) == "'" {
                 i = i + 1.
                 col = col + 1.
             }
@@ -348,17 +358,17 @@ fn lex(&mut p: P, borrow src: String) {
             let sl = line.
             let sc = col.
             Let mutable digits be "".
-            while i < n && is_digit(text::substring(src, i, i + 1)) {
-                digits = digits + text::substring(src, i, i + 1).
+            while i < n && is_digit(ch_at(cs, i)) {
+                digits = digits + ch_at(cs, i).
                 i = i + 1.
                 col = col + 1.
             }
-            if i < n && text::substring(src, i, i + 1) == "." && i + 1 < n && is_digit(text::substring(src, i + 1, i + 2)) {
+            if i < n && ch_at(cs, i) == "." && i + 1 < n && is_digit(ch_at(cs, i + 1)) {
                 digits = digits + ".".
                 i = i + 1.
                 col = col + 1.
-                while i < n && is_digit(text::substring(src, i, i + 1)) {
-                    digits = digits + text::substring(src, i, i + 1).
+                while i < n && is_digit(ch_at(cs, i)) {
+                    digits = digits + ch_at(cs, i).
                     i = i + 1.
                     col = col + 1.
                 }
@@ -372,8 +382,8 @@ fn lex(&mut p: P, borrow src: String) {
             let sl = line.
             let sc = col.
             Let mutable word be "".
-            while i < n && is_alnum(text::substring(src, i, i + 1)) {
-                word = word + text::substring(src, i, i + 1).
+            while i < n && is_alnum(ch_at(cs, i)) {
+                word = word + ch_at(cs, i).
                 i = i + 1.
                 col = col + 1.
             }
@@ -384,7 +394,7 @@ fn lex(&mut p: P, borrow src: String) {
             let sc = col.
             Let mutable op be c.
             if i + 1 < n {
-                let pair = text::substring(src, i, i + 2).
+                let pair = ch_at(cs, i) + ch_at(cs, i + 1).
                 if pair == "==" || pair == "!=" || pair == "<=" || pair == ">=" || pair == "&&" || pair == "||" || pair == "+=" || pair == "-=" || pair == "->" || pair == "::" || pair == "=>" {
                     op = pair.
                 }
@@ -556,6 +566,9 @@ fn parse_record_lit(&mut p: P, rname: String) -> Integer {
         Let mutable go be true.
         while go {
             let fname = ptext(p).
+            if is_reserved(Clone fname) {
+                diag(p, "E1009", "reserved word '" + Clone fname + "' cannot be used as a field name", pline(p), pcol(p)).
+            }
             p_adv(p).
             p_expect(p, ":").
             let val = parse_expr(p, 0).
@@ -817,6 +830,9 @@ fn parse_let(&mut p: P) -> Integer {
         p_adv(p).
     }
     let name = ptext(p).
+    if is_reserved(Clone name) {
+        diag(p, "E1009", "reserved word '" + Clone name + "' cannot be used as a variable name", pline(p), pcol(p)).
+    }
     p_adv(p).
     Let mutable ty be "".
     if p_is(p, ":") {
@@ -1116,6 +1132,9 @@ fn parse_stmt(&mut p: P) -> Integer {
 fn parse_record(&mut p: P) {
     p_adv(p).
     let name = ptext(p).
+    if is_reserved(Clone name) {
+        diag(p, "E1009", "reserved word '" + Clone name + "' cannot be used as a record name", pline(p), pcol(p)).
+    }
     p_adv(p).
     p_accept(p, "with").
     Let mutable fnames: List<String> be [].
@@ -1126,6 +1145,9 @@ fn parse_record(&mut p: P) {
             go = false.
         } else {
             let fname = ptext(p).
+            if is_reserved(Clone fname) {
+                diag(p, "E1009", "reserved word '" + Clone fname + "' cannot be used as a field name", pline(p), pcol(p)).
+            }
             p_adv(p).
             p_expect(p, ":").
             let fty = parse_type(p).
@@ -1142,6 +1164,9 @@ fn parse_record(&mut p: P) {
 fn parse_fn(&mut p: P) {
     p_adv(p).
     let name = ptext(p).
+    if is_reserved(Clone name) {
+        diag(p, "E1009", "reserved word '" + Clone name + "' cannot be used as a function name", pline(p), pcol(p)).
+    }
     p_adv(p).
     p_expect(p, "(").
     Let mutable pnames: List<String> be [].
@@ -1159,6 +1184,9 @@ fn parse_fn(&mut p: P) {
                 p_accept(p, "mut").
             }
             let pn = ptext(p).
+            if is_reserved(Clone pn) {
+                diag(p, "E1009", "reserved word '" + Clone pn + "' cannot be used as a parameter name", pline(p), pcol(p)).
+            }
             p_adv(p).
             p_expect(p, ":").
             let pt = parse_type(p).
@@ -1187,6 +1215,9 @@ fn parse_fn(&mut p: P) {
 fn parse_choice(&mut p: P) {
     p_adv(p).
     let name = ptext(p).
+    if is_reserved(Clone name) {
+        diag(p, "E1009", "reserved word '" + Clone name + "' cannot be used as a choice name", pline(p), pcol(p)).
+    }
     p_adv(p).
     p_accept(p, "with").
     Let mutable vnames: List<String> be [].
@@ -1197,6 +1228,9 @@ fn parse_choice(&mut p: P) {
             go = false.
         } else {
             let vname = ptext(p).
+            if is_reserved(Clone vname) {
+                diag(p, "E1009", "reserved word '" + Clone vname + "' cannot be used as a variant name", pline(p), pcol(p)).
+            }
             p_adv(p).
             Let mutable payload: List<String> be [].
             if p_is(p, "(") {
@@ -1507,7 +1541,7 @@ fn builtin_arity(name: String) -> Integer {
     if name == "text::index_of" || name == "text::split" || name == "text::join" || name == "text::contains" || name == "text::repeat" || name == "text::starts_with" || name == "text::ends_with" {
         return 2.
     }
-    if name == "text::trim" || name == "text::lower" || name == "text::upper" || name == "fs::read_file" || name == "fs::exists" || name == "parse_int" {
+    if name == "text::trim" || name == "text::lower" || name == "text::upper" || name == "text::chars" || name == "fs::read_file" || name == "fs::exists" || name == "parse_int" {
         return 1.
     }
     if name == "text::replace" {
@@ -1543,6 +1577,9 @@ fn builtin_ret(name: String) -> String {
     }
     if name == "text::split" {
         return "List<String>".
+    }
+    if name == "text::chars" {
+        return "List<Character>".
     }
     if name == "text::contains" || name == "text::starts_with" || name == "text::ends_with" || name == "fs::exists" {
         return "Boolean".
@@ -1614,7 +1651,7 @@ fn builtin_param(name: String, i: Integer) -> String {
     if name == "text::replace" {
         return "String".
     }
-    if name == "fs::read_file" || name == "fs::exists" || name == "parse_int" || name == "text::trim" || name == "text::lower" || name == "text::upper" {
+    if name == "fs::read_file" || name == "fs::exists" || name == "parse_int" || name == "text::trim" || name == "text::lower" || name == "text::upper" || name == "text::chars" {
         return "String".
     }
     if name == "fs::write_file" {
@@ -1887,7 +1924,9 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
             diag(p, "E2056", "method 'pop' takes no arguments", pline(p), pcol(p)).
             return "Error".
         }
-        return et.
+        // The stdlib contract: pop removes the last element and returns it as
+        // Option<T>, so an empty list yields None instead of a default value.
+        return "Option<" + Clone et + ">".
     }
     if recv == "Bytes" {
         if mname == "is_empty" {
@@ -1962,7 +2001,16 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
             }
             return "String".
         }
-        if recv == "Result<Integer,String>" || recv == "Option<Integer>" {
+        if is_option_type(Clone recv) {
+            let vt = option_elem(Clone recv).
+            let at = chk_expr(p, env, ekid(p, eid, 1), Clone vt).
+            if at != vt && at != "Error" {
+                diag(p, "E2023", "unwrap_or on '" + Clone recv + "' expects '" + Clone vt + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                return "Error".
+            }
+            return Clone vt.
+        }
+        if recv == "Result<Integer,String>" {
             let at = chk_expr(p, env, ekid(p, eid, 1), "Integer").
             if at != "Integer" {
                 diag(p, "E2023", "unwrap_or on '" + Clone recv + "' expects Integer, found '" + Clone at + "'", pline(p), pcol(p)).
@@ -2007,20 +2055,11 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
                     cname = Clone parts[0].
                     vname = Clone parts[1].
                 }
-            } else {
-                if name == "None" && text::starts_with(expected, "Option<") {
-                    cname = Clone expected.
-                    vname = "None".
-                } else {
-                    Let mutable ci be 0.
-                    while ci < len(p.choices) {
-                        if choice_variant_index(p, ci, Clone name) >= 0 {
-                            cname = Clone p.choices[ci].name.
-                            vname = Clone name.
-                        }
-                        ci = ci + 1.
-                    }
-                }
+            } else if name == "None" && text::starts_with(expected, "Option<") {
+                // A bare choice variant is not a value: the language requires
+                // `Type::Variant`, so `Red` stays an unknown variable (E2001).
+                cname = Clone expected.
+                vname = "None".
             }
             if cname != "" {
                 if is_option_type(Clone cname) && vname == "None" {
@@ -2546,7 +2585,7 @@ fn c_type(&mut p: P, ty: String) -> String {
     if ty == "List<String>" {
         return "SylaStrList*".
     }
-    if ty == "List<Integer>" {
+    if ty == "List<Integer>" || ty == "List<Character>" || ty == "List<Boolean>" {
         return "SylaIntList*".
     }
     if is_option_type(Clone ty) || is_result_type(Clone ty) {
@@ -2561,11 +2600,15 @@ fn c_type(&mut p: P, ty: String) -> String {
     return ty + "*".
 }
 
+fn is_int_elem(elem: String) -> Boolean {
+    return elem == "Integer" || elem == "Character" || elem == "Boolean".
+}
+
 fn list_new(elem: String) -> String {
     if elem == "String" {
         return "syla_strlist_new".
     }
-    if elem == "Integer" {
+    if is_int_elem(Clone elem) {
         return "syla_intlist_new".
     }
     return "syla_ptrlist_new".
@@ -2575,7 +2618,7 @@ fn list_of(elem: String) -> String {
     if elem == "String" {
         return "syla_strlist_of".
     }
-    if elem == "Integer" {
+    if is_int_elem(Clone elem) {
         return "syla_intlist_of".
     }
     return "syla_ptrlist_of".
@@ -2585,7 +2628,7 @@ fn list_push(elem: String) -> String {
     if elem == "String" {
         return "syla_strlist_push".
     }
-    if elem == "Integer" {
+    if is_int_elem(Clone elem) {
         return "syla_intlist_push".
     }
     return "syla_ptrlist_push".
@@ -2595,7 +2638,7 @@ fn list_at(elem: String) -> String {
     if elem == "String" {
         return "syla_strlist_at".
     }
-    if elem == "Integer" {
+    if is_int_elem(Clone elem) {
         return "syla_intlist_at".
     }
     return "syla_ptrlist_at".
@@ -2605,7 +2648,7 @@ fn list_set(elem: String) -> String {
     if elem == "String" {
         return "syla_strlist_set".
     }
-    if elem == "Integer" {
+    if is_int_elem(Clone elem) {
         return "syla_intlist_set".
     }
     return "syla_ptrlist_set".
@@ -2615,27 +2658,46 @@ fn list_len(elem: String) -> String {
     if elem == "String" {
         return "syla_strlist_len".
     }
-    if elem == "Integer" {
+    if is_int_elem(Clone elem) {
         return "syla_intlist_len".
     }
     return "syla_ptrlist_len".
 }
 
 fn list_contains(elem: String) -> String {
-    if elem == "Integer" {
+    if is_int_elem(Clone elem) {
         return "syla_intlist_contains".
     }
     return "syla_strlist_contains".
 }
 
-fn list_pop(elem: String) -> String {
-    if elem == "String" {
-        return "syla_strlist_pop".
+fn is_reserved(w: String) -> Boolean {
+    let lw = text::lower(Clone w).
+    if lw == "let" || lw == "set" || lw == "calculate" || lw == "compute" || lw == "yield" {
+        return true.
     }
-    if elem == "Integer" {
-        return "syla_intlist_pop".
+    if lw == "print" || lw == "if" || lw == "then" || lw == "else" || lw == "while" {
+        return true.
     }
-    return "syla_ptrlist_pop".
+    if lw == "for" || lw == "repeat" || lw == "do" || lw == "end" || lw == "return" {
+        return true.
+    }
+    if lw == "break" || lw == "continue" || lw == "define" || lw == "fn" || lw == "struct" {
+        return true.
+    }
+    if lw == "enum" || lw == "impl" || lw == "match" || lw == "case" || lw == "use" {
+        return true.
+    }
+    if lw == "import" || lw == "module" || lw == "require" || lw == "extend" || lw == "extern" {
+        return true.
+    }
+    if lw == "edition" || lw == "test" || lw == "assert" || lw == "mut" || lw == "const" {
+        return true.
+    }
+    if lw == "spawn" || lw == "await" || lw == "and" || lw == "or" || lw == "not" {
+        return true.
+    }
+    return lw == "true" || lw == "false" || lw == "nothing".
 }
 
 fn c_quote(s: String) -> String {
@@ -2810,8 +2872,10 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
                     let argcode = emit_expr(p, cg, ekid(p, eid, ei)).
                     let pt = Clone payloads[ei].
                     Let mutable boxed be Clone argcode.
-                    if pt == "Integer" || pt == "Boolean" {
+                    if pt == "Integer" || pt == "Boolean" || pt == "Character" {
                         boxed = "syla_box_int(" + Clone argcode + ")".
+                    } else if pt == "Float" {
+                        boxed = "syla_box_f64(" + Clone argcode + ")".
                     }
                     plist = plist + ", " + boxed.
                     ei = ei + 1.
@@ -2858,6 +2922,9 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     }
     if name == "text::split" {
         return "syla_split(" + args + ")".
+    }
+    if name == "text::chars" {
+        return "syla_text_chars(" + args + ")".
     }
     if name == "text::join" {
         return "syla_join(" + args + ")".
@@ -2951,10 +3018,13 @@ fn emit_method(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     }
     if mname == "pop" {
         let et = elem_type(Clone recv_t).
-        if et == "String" || et == "Integer" {
-            return list_pop(Clone et) + "(" + r + ")".
+        if et == "String" {
+            return "syla_strlist_pop_opt(" + r + ")".
         }
-        return "((" + et + "*)" + list_pop(Clone et) + "(" + r + "))".
+        if is_int_elem(Clone et) {
+            return "syla_intlist_pop_opt(" + r + ")".
+        }
+        return "syla_ptrlist_pop_opt(" + r + ")".
     }
     if recv_t == "Bytes" {
         if mname == "len" {
@@ -2990,6 +3060,19 @@ fn emit_method(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         }
         if recv_t == "Result<Integer,String>" {
             return "syla_resint_unwrap_or(" + r + ", " + a + ")".
+        }
+        if is_option_type(Clone recv_t) {
+            let vt = option_elem(Clone recv_t).
+            if vt == "Integer" || vt == "Boolean" || vt == "Character" {
+                return "syla_optint_unwrap_or(" + r + ", " + a + ")".
+            }
+            if vt == "String" {
+                return "syla_optstr_unwrap_or(" + r + ", " + a + ")".
+            }
+            if vt == "Float" {
+                return "syla_optf64_unwrap_or(" + r + ", " + a + ")".
+            }
+            return "((" + c_type(p, Clone vt) + ")syla_optptr_unwrap_or(" + r + ", (void*)" + a + "))".
         }
         return "syla_optint_unwrap_or(" + r + ", " + a + ")".
     }
@@ -3089,7 +3172,7 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         let et = elem_type(Clone obj_t).
         let o = emit_expr(p, cg, ekid(p, eid, 0)).
         let ix = emit_expr(p, cg, ekid(p, eid, 1)).
-        if et == "String" || et == "Integer" {
+        if et == "String" || is_int_elem(Clone et) {
             return list_at(Clone et) + "(" + o + ", " + ix + ")".
         }
         return "((" + et + "*)" + list_at(Clone et) + "(" + o + ", " + ix + "))".
@@ -3345,7 +3428,7 @@ fn emit_stmt(&mut p: P, &mut cg: Cg, sid: Integer) {
                             let bname = esval(p, ekid(p, pat_eid, bi)).
                             let pt = Clone payloads[bi].
                             let cn = cg_bind(cg, Clone bname, "v_" + Clone bname + "_").
-                            if pt == "Integer" || pt == "Boolean" {
+                            if pt == "Integer" || pt == "Boolean" || pt == "Character" || pt == "Float" {
                                 cg_line(cg, c_type(p, Clone pt) + " " + cn + " = *(" + c_type(p, Clone pt) + "*)syla_choice_field(" + cv + ", " + to_string(bi) + ");").
                             } else {
                                 cg_line(cg, c_type(p, Clone pt) + " " + cn + " = (" + c_type(p, Clone pt) + ")syla_choice_field(" + cv + ", " + to_string(bi) + ");").
@@ -3387,7 +3470,7 @@ fn emit_stmt(&mut p: P, &mut cg: Cg, sid: Integer) {
         cg_line(cg, "for (; " + iid + " < " + list_len(Clone et) + "(" + lid + "); " + iid + "++) {").
         cg.indent = cg.indent + 1.
         Let mutable ev be list_at(Clone et) + "(" + lid + ", " + iid + ")".
-        if et != "String" && et != "Integer" {
+        if et != "String" && !is_int_elem(Clone et) {
             ev = "((" + Clone et + "*)" + list_at(Clone et) + "(" + lid + ", " + iid + "))".
         }
         let vid = cg_bind(cg, Clone vname, "v_" + Clone vname + "_").

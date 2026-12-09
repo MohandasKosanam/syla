@@ -1012,9 +1012,24 @@ pub fn call_builtin(
         "text::upper" => Ok(Value::String(as_str(&deref(0))?.to_uppercase())),
         "text::lower" => Ok(Value::String(as_str(&deref(0))?.to_lowercase())),
         "text::trim" => Ok(Value::String(as_str(&deref(0))?.trim().to_string())),
-        "text::contains" => Ok(Value::Bool(as_str(&deref(0))?.contains(&as_str(&deref(1))?))),
-        "text::starts_with" => Ok(Value::Bool(as_str(&deref(0))?.starts_with(&as_str(&deref(1))?))),
-        "text::ends_with" => Ok(Value::Bool(as_str(&deref(0))?.ends_with(&as_str(&deref(1))?))),
+        "text::contains" => {
+            let (mut a, mut b) = (None, None);
+            let hay = str_ref(&args[0], &mut a)?;
+            let needle = str_ref(&args[1], &mut b)?;
+            Ok(Value::Bool(hay.contains(needle)))
+        }
+        "text::starts_with" => {
+            let (mut a, mut b) = (None, None);
+            let hay = str_ref(&args[0], &mut a)?;
+            let prefix = str_ref(&args[1], &mut b)?;
+            Ok(Value::Bool(hay.starts_with(prefix)))
+        }
+        "text::ends_with" => {
+            let (mut a, mut b) = (None, None);
+            let hay = str_ref(&args[0], &mut a)?;
+            let suffix = str_ref(&args[1], &mut b)?;
+            Ok(Value::Bool(hay.ends_with(suffix)))
+        }
         "text::replace" => Ok(Value::String(
             as_str(&deref(0))?.replace(&as_str(&deref(1))?, &as_str(&deref(2))?),
         )),
@@ -1033,13 +1048,25 @@ pub fn call_builtin(
             Ok(Value::String(items.join(&sep)))
         }
         "text::substring" => {
-            let s = as_str(&deref(0))?;
+            // Character-indexed slice. The old implementation cloned the whole
+            // receiver and collected it into a Vec<char> on every call, which
+            // made per-character lexing quadratic; this one borrows the string
+            // and stops at `end`.
+            let mut tmp = None;
+            let s = str_ref(&args[0], &mut tmp)?;
             let start = as_int(&deref(1))?.max(0) as usize;
             let end = as_int(&deref(2))?.max(0) as usize;
-            let chars: Vec<char> = s.chars().collect();
-            let lo = start.min(chars.len());
-            let hi = end.min(chars.len()).max(lo);
-            Ok(Value::String(chars[lo..hi].iter().collect()))
+            let hi = end.max(start);
+            let mut out = String::with_capacity(hi.saturating_sub(start));
+            for (idx, ch) in s.chars().enumerate() {
+                if idx >= hi {
+                    break;
+                }
+                if idx >= start {
+                    out.push(ch);
+                }
+            }
+            Ok(Value::String(out))
         }
         "text::chars" => {
             let s = as_str(&deref(0))?;
@@ -1633,6 +1660,23 @@ fn as_int(v: &Value) -> Result<i64, String> {
 fn as_str(v: &Value) -> Result<String, String> {
     match v {
         Value::String(s) => Ok(s.clone()),
+        other => Err(format!("Expected String, found `{}`", other.type_name())),
+    }
+}
+
+/// Borrows the `String` inside `v` without cloning it. A `Value::Ref` must be
+/// dereferenced into owned storage first, so the caller passes the slot for it.
+fn str_ref<'a>(v: &'a Value, owned: &'a mut Option<Value>) -> Result<&'a str, String> {
+    match v {
+        Value::String(s) => Ok(s.as_str()),
+        Value::Ref { .. } => {
+            *owned = Some(v.deref_inner());
+            match owned.as_ref() {
+                Some(Value::String(s)) => Ok(s.as_str()),
+                Some(other) => Err(format!("Expected String, found `{}`", other.type_name())),
+                None => Err("Expected String".to_string()),
+            }
+        }
         other => Err(format!("Expected String, found `{}`", other.type_name())),
     }
 }

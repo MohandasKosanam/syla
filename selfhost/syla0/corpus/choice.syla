@@ -15,6 +15,6 @@ fn show(c: Color) -> Integer {
     return 0.
 }
 
-Yield to_string(show(Red)).
-Yield to_string(show(Green(5))).
-Yield to_string(show(Blue(2, 3))).
+Yield to_string(show(Color::Red)).
+Yield to_string(show(Color::Green(5))).
+Yield to_string(show(Color::Blue(2, 3))).

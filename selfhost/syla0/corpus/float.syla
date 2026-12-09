@@ -4,6 +4,13 @@ fn half(x: Float) -> Float {
     return x / 2.0.
 }
 
+fn maybe_half(x: Float) -> Option<Float> {
+    if x > 0.0 {
+        return Some(x).
+    }
+    return None.
+}
+
 Let a be 3.5.
 Let b be half(a + 1.5).
 Yield a.
@@ -16,3 +23,5 @@ Yield 1.0 / 3.0.
 Yield to_string(2.0).
 Yield to_string(0.25).
 Yield -0.5.
+Yield to_string(maybe_half(5.0).unwrap_or(-1.0)).
+Yield to_string(maybe_half(-2.0).unwrap_or(-1.0)).

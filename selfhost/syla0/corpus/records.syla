@@ -8,7 +8,7 @@ End.
 
 Define record Segment with
     start: Point,
-    end: Point,
+    finish: Point,
     name: String
 End.
 
@@ -21,15 +21,19 @@ fn shift(mutably borrow p: Point, dx: Integer, dy: Integer) {
     p.y = p.y + dy.
 }
 
-fn seg_len2(s: Segment) -> Integer {
-    let dx = s.end.x - s.start.x.
-    let dy = s.end.y - s.start.y.
+fn seg_len2(borrow s: Segment) -> Integer {
+    let dx = s.finish.x - s.start.x.
+    let dy = s.finish.y - s.start.y.
     return dx * dx + dy * dy.
 }
 
 Let mutable p be mk_point(1, 2).
 shift(p, 3, 4).
 Yield to_string(p.x) + "," + to_string(p.y).
-let s = Segment { start: p, end: mk_point(7, 9), name: "diag" }.
+let s = Segment { start: p, finish: mk_point(7, 9), name: "diag" }.
 Yield s.name + ":" + to_string(seg_len2(s)).
-Yield s.start.label + to_string(s.end.x).
+Yield s.start.label + to_string(s.finish.x).
+Let mutable pts: List<Point> be [].
+pts.push(mk_point(7, 9)).
+Yield to_string(pts.pop().unwrap_or(mk_point(0, 0)).y).
+Yield to_string(pts.pop().unwrap_or(mk_point(0, 0)).y).

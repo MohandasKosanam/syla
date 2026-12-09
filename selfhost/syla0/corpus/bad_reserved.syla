@@ -1,0 +1,7 @@
+Edition 2026.
+
+Define record Bad with
+    end: Integer
+End.
+
+Yield 1.

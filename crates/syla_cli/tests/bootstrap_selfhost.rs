@@ -90,6 +90,8 @@ fn subset_compiler_reports_documented_diagnostics() {
         ("bad_arity", "error[E2013]"),
         ("bad_empty_list", "error[E2033]"),
         ("bad_field", "error[E2007]"),
+        ("bad_reserved", "error[E1009]"),
+        ("bad_variant", "error[E2001]"),
     ] {
         let input = corpus(&format!("{name}.syla"));
         assert!(input.exists(), "missing corpus program {name}");

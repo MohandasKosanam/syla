@@ -1,19 +1,14 @@
 Edition 2026.
 
-fn is_op(tok: String) -> Boolean {
-    if tok == "+" { return true. }
-    if tok == "-" { return true. }
-    if tok == "*" { return true. }
-    return false.
-}
+
 
 fn eval_rpn(src: String) -> Integer {
     let toks = text::split(src, " ").
     Let mutable stack: List<Integer> be [].
     for each t in toks do:
-        if is_op(t) {
-            let b = stack.pop().
-            let a = stack.pop().
+        if t == "+" || t == "-" || t == "*" {
+            let b = stack.pop().unwrap_or(0).
+            let a = stack.pop().unwrap_or(0).
             Let mutable r be 0.
             if t == "+" {
                 r = a + b.
@@ -27,7 +22,7 @@ fn eval_rpn(src: String) -> Integer {
             stack.push(parse_int(t).unwrap_or(0)).
         }
     End.
-    return stack.pop().
+    return stack.pop().unwrap_or(0).
 }
 
 fn sort_desc(borrow xs: List<Integer>) -> List<Integer> {
@@ -82,7 +77,7 @@ let sorted = sort_desc([3, 9, 1, 7, 5]).
 Yield to_string(sorted[0]) + to_string(sorted[4]).
 Yield to_string(sum_list(sorted)).
 let lines: List<String> = ["the cat", "the dog the"].
-Yield to_string(count_word(lines, "the")).
+Yield to_string(count_word(Clone lines, "the")).
 Yield to_string(count_word(lines, "cat")).
 Yield repeat_join(4, "-").
 Yield to_string(len(text::split(repeat_join(3, ","), ","))).

@@ -67,7 +67,7 @@ an arithmetic interpreter: the compiler that implements it is 3 793 lines with
 | Declarations | `fn name(p: T) -> T { … }`, `Define record R with … End.` |
 | Statements | `let`/`Let mutable`, assignment (incl. field and index targets), `if`/`else if`/`else`, `while`, `for each … do: … End.`, `break`, `continue`, `return`, `Yield`, `Assert` |
 | Expressions | `+ - * / %`, `== != < <= > >=`, `&& \|\| !`, unary `-`, calls, method calls, field access, indexing, record literals, list literals |
-| Builtins | `len`, `to_string`, `text::{substring,index_of,split,join,trim,lower,upper,replace,contains,starts_with,ends_with,repeat}`, `fs::{read_file,write_file,exists,read_bytes,write_bytes}`, `bytes::{from_text,to_text,hex,from_hex,to_list,from_list}`, `sys::args`, `parse_int` |
+| Builtins | `len`, `to_string`, `text::{substring,chars,index_of,split,join,trim,lower,upper,replace,contains,starts_with,ends_with,repeat}`, `fs::{read_file,write_file,exists,read_bytes,write_bytes}`, `bytes::{from_text,to_text,hex,from_hex,to_list,from_list}`, `sys::args`, `parse_int` |
 | Ownership | `borrow`, `mutably borrow`, `Clone`, `Move` accepted as annotations; erased in the C target (see §7) |
 | Integer semantics | 64-bit two's complement, truncating `/` and `%`, zero divisor traps (`syla_div`/`syla_mod`) |
 | Diagnostics | `E1xxx` syntax, `E2xxx` semantic, `E2058` nesting limit |
@@ -96,8 +96,9 @@ The C target is direct and unoptimised by design (the host C compiler optimises)
 - functions → `static <ret> syla_fn_<name>(…)`
 - records → `struct` plus a `syla_mk_<R>` constructor
 - `String` → `SylaStr*`, `Bytes` → `SylaBytes*`, `Float` → `double`,
-  `Character` → `int`, `List<String>` → `SylaStrList*`, `List<Integer>` →
-  `SylaIntList*`, `List<Record>` → `SylaPtrList*`
+  `Character` → `int`, `List<String>` → `SylaStrList*`, `List<Integer>`,
+  `List<Character>` and `List<Boolean>` → `SylaIntList*`, `List<Record>` →
+  `SylaPtrList*`
 - `Result`/`Option` appear only as `unwrap_or` receivers (`SylaResStr`,
   `SylaResInt`, `SylaOptInt`)
 - `Yield` → `syla_print_{str,int,bool,f64,char,bytes}`
@@ -110,17 +111,18 @@ strings, three list kinds, text operations, file/args access, output and traps.
 
 - `scripts/bootstrap.sh all` builds Stage 1, Stage 2 and Stage 3 and compares the
   generated C. Recorded fixpoint hash (SYLA-007B bytes/float run):
-  `f24b9eaa0905fb613c449880a6e0e1cae078b8339d2463acfa6b4811e334f0f9` for a
-  205 260-byte artifact. Fixpoint is asserted at the **C artifact** level; the
+  `e16d4b59a7fb4737abf830b98a98b1871b4bab54f208638146fdb8ea22613b4f` for a
+  211 547-byte artifact. Fixpoint is asserted at the **C artifact** level; the
   Stage 2 and Stage 3 PE executables are the same size but not byte-identical,
   because MSVC embeds a link timestamp (no `/Brepro`). Binary reproducibility is
   therefore not claimed.
 - `scripts/bootstrap.sh conformance stageN` compiles every corpus program and
   compares program output against independent expectations. The last full run
-  (SYLA-007B, after `Float`, `Character` and `Bytes`) passed **22/22 on Stage 1,
-  Stage 2 and Stage 3**. The corpus holds 22 programs (16 valid, 6 expected
-  rejections; 14 with expected output), including `float`, `char`, `bytes`,
-  `choice`, `option_result` and the module pair.
+  passed **26/26 on Stage 1, Stage 2 and Stage 3**. The corpus holds 26
+  programs: 18 valid (each with a reference-derived `.expected`, including
+  `float`, `char`, `bytes`, `choice`, `option_result` and the module pair) and
+  8 expected rejections (`bad_arity`, `bad_empty_list`, `bad_field`, `bad_name`,
+  `bad_reserved`, `bad_syntax`, `bad_type`, `bad_variant`).
 - The `float`, `char` and `bytes` expectations are the output of the Stage 0
   implementation (the Rust VM) for the same source, so agreement is a
   cross-backend comparison, not a recording of the SYLA/0 C output.

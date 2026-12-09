@@ -15,12 +15,17 @@ for each v in xs do:
     sum = sum + v.
 End.
 Yield to_string(sum).
-let last = xs.pop().
+let last = xs.pop().unwrap_or(-1).
 Yield to_string(last) + "/" + to_string(len(xs)).
+Let mutable one: List<Integer> be [5].
+Yield to_string(one.pop().unwrap_or(-1)).
+Yield to_string(one.pop().unwrap_or(-1)).
 Let mutable names: List<String> be ["ann", "bob"].
 names.push("cid").
 Yield to_string(names.contains("bob")).
 Yield to_string(names.contains("dan")).
+let popped = names.pop().
+Yield popped.unwrap_or("none") + "/" + to_string(len(names)).
 for each nm in names do:
     Yield nm + "!".
 End.
