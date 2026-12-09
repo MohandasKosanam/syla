@@ -1084,3 +1084,6 @@ SylaIntList *syla_map_strint_values(SylaMapStrInt *m) {
     for (long long i = 0; i < m->len; i++) syla_intlist_push(out, m->vals[i]);
     return out;
 }
+
+long long syla_unbox_int(void *p) { return p ? *(long long *)p : 0; }
+double syla_unbox_f64(void *p) { return p ? *(double *)p : 0.0; }

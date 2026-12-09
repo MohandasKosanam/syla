@@ -177,6 +177,8 @@ int syla_is_choice(SylaChoice *v, SylaStr *variant);
 void *syla_choice_field(SylaChoice *v, long long i);
 void *syla_box_int(long long v);
 void *syla_box_f64(double v);
+long long syla_unbox_int(void *p);
+double syla_unbox_f64(void *p);
 
 /* ---------- results / options ---------- */
 SylaStr *syla_resstr_unwrap_or(SylaChoice *r, SylaStr *dflt);

@@ -488,6 +488,28 @@ fn p_term(&mut p: P) {
 // ---------------------------------------------------------------- types
 
 fn parse_type(&mut p: P) -> String {
+    if p_is(p, "(") {
+        p_adv(p).
+        Let mutable elems: List<String> be [].
+        if !p_is(p, ")") {
+            elems.push(parse_type(p)).
+            while p_is(p, ",") {
+                p_adv(p).
+                if p_is(p, ")") { }
+                else { elems.push(parse_type(p)). }
+            }
+        }
+        p_expect(p, ")").
+        Let mutable out be "Tuple<".
+        Let mutable i be 0.
+        while i < len(elems) {
+            if i > 0 { out = out + ",". }
+            out = out + Clone elems[i].
+            i = i + 1.
+        }
+        out = out + ">".
+        return out.
+    }
     let base = ptext(p).
     p_adv(p).
     if base == "Option" && p_is(p, "<") {
@@ -605,9 +627,23 @@ fn parse_record_lit(&mut p: P, rname: String) -> Integer {
 fn parse_primary(&mut p: P) -> Integer {
     if p_is(p, "(") {
         p_adv(p).
-        let inner = parse_expr(p, 0).
+        if p_is(p, ")") {
+            p_adv(p).
+            return add_expr(p, Expr { tag: "tuple", sval: "", ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
+        }
+        let first = parse_expr(p, 0).
+        if p_is(p, ",") {
+            Let mutable kids: List<Integer> be [first].
+            while p_is(p, ",") {
+                p_adv(p).
+                if p_is(p, ")") { }
+                else { kids.push(parse_expr(p, 0)). }
+            }
+            p_expect(p, ")").
+            return add_expr(p, Expr { tag: "tuple", sval: "", ty: "", ival: 0, kids: kids, names: no_strs() }).
+        }
         p_expect(p, ")").
-        return inner.
+        return first.
     }
     if p_is(p, "[") {
         p_adv(p).
@@ -721,7 +757,7 @@ fn p_term_ahead(&mut p: P) -> Boolean {
 // A '.' is a field/method access only when an identifier follows it on the same
 // line; otherwise it terminates the statement (SYLA/0 lexical rule).
 fn p_is_field_dot(&mut p: P) -> Boolean {
-    if pkind_next(p) != "id" {
+    if pkind_next(p) != "id" && pkind_next(p) != "int" {
         return false.
     }
     return pline_next(p) == pline(p).
@@ -1406,6 +1442,35 @@ fn is_set_type(ty: String) -> Boolean {
     return text::starts_with(ty, "Set<").
 }
 
+fn is_tuple_type(ty: String) -> Boolean {
+    return text::starts_with(ty, "Tuple<").
+}
+
+fn tuple_elems(ty: String) -> List<String> {
+    Let mutable out: List<String> be [].
+    if !text::starts_with(ty, "Tuple<") {
+        return out.
+    }
+    let rest = text::substring(ty, 6, len(ty) - 1).
+    Let mutable depth be 0.
+    Let mutable start be 0.
+    Let mutable i be 0.
+    while i < len(rest) {
+        let c = text::substring(rest, i, i + 1).
+        if c == "<" { depth = depth + 1. }
+        else if c == ">" { depth = depth - 1. }
+        else if c == "," && depth == 0 {
+            out.push(text::trim(text::substring(rest, start, i))).
+            start = i + 1.
+        }
+        i = i + 1.
+    }
+    if start < len(rest) {
+        out.push(text::trim(text::substring(rest, start, len(rest)))).
+    }
+    return out.
+}
+
 fn is_map_type(ty: String) -> Boolean {
     return text::starts_with(ty, "Map<").
 }
@@ -1522,6 +1587,15 @@ fn type_ok(&mut p: P, ty: String) -> Boolean {
     }
     if is_set_type(Clone ty) {
         return type_ok(p, set_elem(Clone ty)).
+    }
+    if is_tuple_type(Clone ty) {
+        let es = tuple_elems(Clone ty).
+        Let mutable i be 0.
+        while i < len(es) {
+            if !type_ok(p, Clone es[i]) { return false. }
+            i = i + 1.
+        }
+        return true.
     }
     if is_map_type(Clone ty) {
         return type_ok(p, map_key(Clone ty)) && type_ok(p, map_value(Clone ty)).
@@ -2318,6 +2392,22 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
     } else if tag == "field" {
         let objt = chk_expr(p, env, ekid(p, eid, 0), "").
         let fname = esval(p, eid).
+        if is_tuple_type(Clone objt) {
+            let es = tuple_elems(Clone objt).
+            Let mutable idx be -1.
+            Let mutable i be 0.
+            while i < len(es) {
+                if fname == to_string(i) {
+                    idx = i.
+                }
+                i = i + 1.
+            }
+            if idx < 0 {
+                diag(p, "E2007", "tuple has no field '" + Clone fname + "'", pline(p), pcol(p)).
+            } else {
+                ty = Clone es[idx].
+            }
+        } else {
         let ri = rec_index(p, Clone objt).
         if ri < 0 {
             diag(p, "E2006", "field access on non-record type '" + Clone objt + "'", pline(p), pcol(p)).
@@ -2328,6 +2418,7 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             } else {
                 ty = Clone p.recs[ri].ftypes[fi].
             }
+        }
         }
     } else if tag == "index" {
         let objt = chk_expr(p, env, ekid(p, eid, 0), "").
@@ -2400,6 +2491,24 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             }
             ty = "List<" + et + ">".
         }
+    } else if tag == "tuple" {
+        let n = ekid_count(p, eid).
+        Let mutable elems: List<String> be [].
+        Let mutable i be 0.
+        while i < n {
+            let at = chk_expr(p, env, ekid(p, eid, i), "").
+            elems.push(Clone at).
+            i = i + 1.
+        }
+        Let mutable out be "Tuple<".
+        i = 0.
+        while i < len(elems) {
+            if i > 0 { out = out + ",". }
+            out = out + Clone elems[i].
+            i = i + 1.
+        }
+        out = out + ">".
+        ty = out.
     }
     p.exprs[eid].ty = Clone ty.
     return ty.
@@ -2793,6 +2902,9 @@ fn c_type(&mut p: P, ty: String) -> String {
     }
     if ty == "Set<String>" {
         return "SylaSetStr*".
+    }
+    if is_tuple_type(Clone ty) {
+        return "SylaPtrList*".
     }
     if ty == "Set<Integer>" || ty == "Set<Character>" || ty == "Set<Boolean>" {
         return "SylaSetInt*".
@@ -3433,6 +3545,33 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     }
     if tag == "field" {
         let o = emit_expr(p, cg, ekid(p, eid, 0)).
+        let objt = etype(p, ekid(p, eid, 0)).
+        if is_tuple_type(Clone objt) {
+            let fname = esval(p, eid).
+            Let mutable idx be 0.
+            // find index
+            Let mutable i be 0.
+            Let mutable found be false.
+            while i < 16 && !found {
+                if fname == to_string(i) {
+                    idx = i.
+                    found = true.
+                }
+                i = i + 1.
+            }
+            let es = tuple_elems(Clone objt).
+            Let mutable et be "void*".
+            if idx < len(es) {
+                et = Clone es[idx].
+            }
+            if et == "Integer" || et == "Boolean" || et == "Character" {
+                return "syla_unbox_int(" + "syla_ptrlist_at(" + o + ", " + to_string(idx) + ")" + ")".
+            }
+            if et == "Float" {
+                return "syla_unbox_f64(" + "syla_ptrlist_at(" + o + ", " + to_string(idx) + ")" + ")".
+            }
+            return "(" + c_type(p, Clone et) + ")" + "syla_ptrlist_at(" + o + ", " + to_string(idx) + ")".
+        }
         return "(" + o + ")->" + esval(p, eid).
     }
     if tag == "index" {
@@ -3466,6 +3605,25 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
             i = i + 1.
         }
         return list_of(et) + "(" + args + ")".
+    }
+    if tag == "tuple" {
+        Let mutable args be to_string(ekid_count(p, eid)).
+        Let mutable i be 0.
+        while i < ekid_count(p, eid) {
+            let et = etype(p, ekid(p, eid, i)).
+            let e = emit_expr(p, cg, ekid(p, eid, i)).
+            Let mutable boxed be Clone e.
+            if et == "Integer" || et == "Boolean" || et == "Character" {
+                boxed = "syla_box_int(" + Clone e + ")".
+            } else if et == "Float" {
+                boxed = "syla_box_f64(" + Clone e + ")".
+            } else {
+                boxed = "(void*)" + Clone e.
+            }
+            args = args + ", " + boxed.
+            i = i + 1.
+        }
+        return "syla_ptrlist_of" + "(" + args + ")".
     }
     return "0".
 }

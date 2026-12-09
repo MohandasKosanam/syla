@@ -85,6 +85,17 @@ reference-derived `.expected`, including `bool_logic`, `bounds`, `control`,
 - bootstrap_selfhost: 5/5 pass; SYLA_REQUIRE_CC workspace tests pass.
 - Remaining unimplemented: Map entries, tuples, other Map key/value types.
 
+## Increment 4 — Tuples in SYLA/0
+
+- Added tuple types `Tuple<A,B,...>`, construction `(a, b, ...)`, and field
+  access `.0`, `.1`, ... (numeric) in the self-hosted compiler.
+- Runtime: tuples reuse `SylaPtrList*` with box/unbox helpers
+  (`syla_box_int`, `syla_box_f64`, `syla_unbox_int`, `syla_unbox_f64`).
+- Parser: `p_is_field_dot` now accepts integer field names.
+- Corpus: `tuple.syla` (compiles and runs).
+- bootstrap_selfhost: 5/5 pass.
+- Not yet implemented: let/for/match destructuring, Map.entries.
+
 ## Remaining work (order and dependencies)
 
 1. Tuples (unblocks `Map.entries`, `List.enumerate`, `List.zip`).

@@ -1,0 +1,6 @@
+Edition 2026.
+
+Let t be (1, "hi", 3.5).
+Yield to_string(t.0).
+Yield t.1.
+Yield to_string(t.2).
