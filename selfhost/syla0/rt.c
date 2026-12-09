@@ -1,6 +1,7 @@
 /* SYLA/0 bootstrap runtime — implementation. See rt.h for the contract. */
 #include "rt.h"
 
+#include <float.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -284,6 +285,104 @@ SylaStr *syla_from_int(long long v) {
 
 SylaStr *syla_from_bool(int v) { return syla_str(v ? "true" : "false"); }
 
+/* Shortest round-trip decimal text for a double, matching the Stage 0 display
+ * rules (`Value::display_str`): a finite integral value gets one fractional
+ * digit ("3.0"); every other value uses the shortest digit string that reads
+ * back as the same double. Plain decimal notation, never an exponent. */
+static void syla_fmt_f64(double v, char *out, size_t cap) {
+    char sci[64];
+    char digits[32];
+    char body[400];
+    size_t i;
+    size_t b = 0;
+    int prec;
+    int nd = 0;
+    int e10 = 0;
+    int neg = 0;
+    int k;
+    if (v != v) {
+        snprintf(out, cap, "NaN");
+        return;
+    }
+    if (!(v >= -DBL_MAX && v <= DBL_MAX)) {
+        snprintf(out, cap, v > 0 ? "inf" : "-inf");
+        return;
+    }
+    for (prec = 1; prec <= 17; prec++) {
+        snprintf(sci, sizeof(sci), "%.*e", prec - 1, v);
+        if (strtod(sci, NULL) == v) break;
+    }
+    i = 0;
+    if (sci[i] == '-') {
+        neg = 1;
+        i++;
+    }
+    while (sci[i] != '\0' && sci[i] != 'e' && sci[i] != 'E') {
+        if (sci[i] >= '0' && sci[i] <= '9' && nd < (int)sizeof(digits) - 1) digits[nd++] = sci[i];
+        i++;
+    }
+    if (sci[i] != '\0') e10 = atoi(sci + i + 1);
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    if (neg) body[b++] = '-';
+    if (e10 >= 0) {
+        int frac = nd - (e10 + 1);
+        for (k = 0; k <= e10; k++) body[b++] = (k < nd ? digits[k] : '0');
+        body[b++] = '.';
+        if (frac <= 0) {
+            body[b++] = '0';
+        } else {
+            for (k = e10 + 1; k < nd; k++) body[b++] = digits[k];
+        }
+    } else {
+        body[b++] = '0';
+        body[b++] = '.';
+        for (k = 0; k < -e10 - 1; k++) body[b++] = '0';
+        for (k = 0; k < nd; k++) body[b++] = digits[k];
+    }
+    body[b] = '\0';
+    snprintf(out, cap, "%s", body);
+}
+
+SylaStr *syla_from_f64(double v) {
+    char buf[512];
+    syla_fmt_f64(v, buf, sizeof(buf));
+    return str_from(buf, (long long)strlen(buf));
+}
+
+/* UTF-8 encoding of one code point; returns the byte count. */
+static int syla_utf8_encode(unsigned int cp, char *buf) {
+    int n = 0;
+    if (cp <= 0x7F) {
+        buf[n++] = (char)cp;
+    } else if (cp <= 0x7FF) {
+        buf[n++] = (char)(0xC0 | (cp >> 6));
+        buf[n++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp <= 0xFFFF) {
+        buf[n++] = (char)(0xE0 | (cp >> 12));
+        buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[n++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        buf[n++] = (char)(0xF0 | (cp >> 18));
+        buf[n++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[n++] = (char)(0x80 | (cp & 0x3F));
+    }
+    buf[n] = '\0';
+    return n;
+}
+
+SylaStr *syla_from_char(int v) {
+    char buf[8];
+    int n = syla_utf8_encode((unsigned int)v, buf);
+    return str_from(buf, (long long)n);
+}
+
+SylaStr *syla_from_bytes(SylaBytes *b) {
+    char buf[48];
+    int n = snprintf(buf, sizeof(buf), "<Bytes %lld>", b == NULL ? 0 : b->len);
+    return str_from(buf, (long long)n);
+}
+
 /* ---------- integer lists ---------- */
 
 SylaIntList *syla_intlist_new(void) {
@@ -564,7 +663,7 @@ SylaChoice *syla_bytes_from_hex(SylaStr *hex) {
     SylaStr *t = syla_trim(hex);
     long long n = t->len;
     if (n % 2 != 0) {
-        SylaPtrList *pl = syla_ptrlist_of(1, syla_str("odd-length hex string"));
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_str("odd hex length"));
         return syla_new_choice(syla_str("Err"), pl);
     }
     SylaBytes *b = bytes_new(n / 2);
@@ -573,7 +672,7 @@ SylaChoice *syla_bytes_from_hex(SylaStr *hex) {
         int hi = hex_val(t->p[i * 2]);
         int lo = hex_val(t->p[i * 2 + 1]);
         if (hi < 0 || lo < 0) {
-            SylaPtrList *pl = syla_ptrlist_of(1, syla_str("invalid hex character"));
+            SylaPtrList *pl = syla_ptrlist_of(1, syla_str("invalid hex"));
             return syla_new_choice(syla_str("Err"), pl);
         }
         b->data[i] = (unsigned char)((hi << 4) | lo);
@@ -594,7 +693,9 @@ SylaChoice *syla_bytes_from_list(SylaIntList *vals) {
     for (long long i = 0; i < vals->len; i++) {
         long long v = vals->p[i];
         if (v < 0 || v > 255) {
-            SylaPtrList *pl = syla_ptrlist_of(1, syla_str("byte value out of range"));
+            char msg[64];
+            snprintf(msg, sizeof(msg), "byte out of range: %lld", v);
+            SylaPtrList *pl = syla_ptrlist_of(1, syla_str(msg));
             return syla_new_choice(syla_str("Err"), pl);
         }
         b->data[i] = (unsigned char)v;
@@ -624,41 +725,64 @@ SylaChoice *syla_bytes_slice(SylaBytes *b, long long start, long long end) {
     return syla_new_choice(syla_str("Ok"), pl);
 }
 
-static int utf8_valid(const unsigned char *d, long long n) {
+/* UTF-8 validation that reports the same information as Rust's Utf8Error:
+ * *up is the byte index of the first invalid byte, and *elen is the length of
+ * the invalid sequence, or -1 when the input ends inside a sequence. */
+static int utf8_scan(const unsigned char *d, long long n, long long *up, long long *elen) {
     long long i = 0;
     while (i < n) {
         unsigned char c = d[i];
         if (c <= 0x7F) { i++; continue; }
-        long long need = 0;
-        if ((c & 0xE0) == 0xC0) need = 1;
-        else if ((c & 0xF0) == 0xE0) need = 2;
-        else if ((c & 0xF8) == 0xF0) need = 3;
-        else return 0;
-        if (i + need >= n) return 0;
-        for (long long k = 1; k <= need; k++) {
-            if ((d[i + k] & 0xC0) != 0x80) return 0;
+        if (c >= 0xC2 && c <= 0xDF) {
+            if (i + 1 >= n) { *up = i; *elen = -1; return 0; }
+            if ((d[i + 1] & 0xC0) != 0x80) { *up = i; *elen = 1; return 0; }
+            i += 2;
+            continue;
         }
-        // reject overlong and surrogates
-        if (need == 1) {
-            unsigned int cp = ((c & 0x1F) << 6) | (d[i+1] & 0x3F);
-            if (cp < 0x80) return 0;
-        } else if (need == 2) {
-            unsigned int cp = ((c & 0x0F) << 12) | ((d[i+1] & 0x3F) << 6) | (d[i+2] & 0x3F);
-            if (cp < 0x800) return 0;
-            if (cp >= 0xD800 && cp <= 0xDFFF) return 0;
-        } else if (need == 3) {
-            unsigned int cp = ((c & 0x07) << 18) | ((d[i+1] & 0x3F) << 12) | ((d[i+2] & 0x3F) << 6) | (d[i+3] & 0x3F);
-            if (cp < 0x10000) return 0;
-            if (cp > 0x10FFFF) return 0;
+        if (c >= 0xE0 && c <= 0xEF) {
+            if (i + 1 < n) {
+                int ok1 = (c == 0xE0) ? (d[i + 1] >= 0xA0 && d[i + 1] <= 0xBF)
+                         : (c == 0xED) ? (d[i + 1] >= 0x80 && d[i + 1] <= 0x9F)
+                         : (d[i + 1] >= 0x80 && d[i + 1] <= 0xBF);
+                if (!ok1) { *up = i; *elen = 1; return 0; }
+            }
+            if (i + 2 >= n) { *up = i; *elen = -1; return 0; }
+            if ((d[i + 2] & 0xC0) != 0x80) { *up = i; *elen = 2; return 0; }
+            i += 3;
+            continue;
         }
-        i += need + 1;
+        if (c >= 0xF0 && c <= 0xF4) {
+            if (i + 1 < n) {
+                int ok1 = (c == 0xF0) ? (d[i + 1] >= 0x90 && d[i + 1] <= 0xBF)
+                         : (c == 0xF4) ? (d[i + 1] >= 0x80 && d[i + 1] <= 0x8F)
+                         : (d[i + 1] >= 0x80 && d[i + 1] <= 0xBF);
+                if (!ok1) { *up = i; *elen = 1; return 0; }
+            }
+            if (i + 2 >= n) { *up = i; *elen = -1; return 0; }
+            if ((d[i + 2] & 0xC0) != 0x80) { *up = i; *elen = 2; return 0; }
+            if (i + 3 >= n) { *up = i; *elen = -1; return 0; }
+            if ((d[i + 3] & 0xC0) != 0x80) { *up = i; *elen = 3; return 0; }
+            i += 4;
+            continue;
+        }
+        *up = i;
+        *elen = 1;
+        return 0;
     }
     return 1;
 }
 
 SylaChoice *syla_bytes_to_text(SylaBytes *b) {
-    if (!utf8_valid(b->data, b->len)) {
-        SylaPtrList *pl = syla_ptrlist_of(1, syla_str("invalid UTF-8"));
+    long long up = 0;
+    long long elen = 0;
+    if (!utf8_scan(b->data, b->len, &up, &elen)) {
+        char msg[96];
+        if (elen < 0) {
+            snprintf(msg, sizeof(msg), "invalid UTF-8: incomplete utf-8 byte sequence from index %lld", up);
+        } else {
+            snprintf(msg, sizeof(msg), "invalid UTF-8: invalid utf-8 sequence of %lld bytes from index %lld", elen, up);
+        }
+        SylaPtrList *pl = syla_ptrlist_of(1, syla_str(msg));
         return syla_new_choice(syla_str("Err"), pl);
     }
     SylaStr *s = str_from((const char *)b->data, b->len);
@@ -727,16 +851,14 @@ void syla_print_str(SylaStr *s) {
 void syla_print_int(long long v) { printf("%lld\n", v); }
 
 void syla_print_bool(int v) { printf("%s\n", v ? "true" : "false"); }
-void syla_print_f64(double v) { printf("%.17g\n", v); }
+void syla_print_f64(double v) {
+    char buf[512];
+    syla_fmt_f64(v, buf, sizeof(buf));
+    printf("%s\n", buf);
+}
 void syla_print_char(int v) {
-    unsigned int cp = (unsigned int)v;
     char buf[8];
-    int n = 0;
-    if (cp <= 0x7F) { buf[n++] = (char)cp; }
-    else if (cp <= 0x7FF) { buf[n++] = (char)(0xC0 | (cp >> 6)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
-    else if (cp <= 0xFFFF) { buf[n++] = (char)(0xE0 | (cp >> 12)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
-    else { buf[n++] = (char)(0xF0 | (cp >> 18)); buf[n++] = (char)(0x80 | ((cp >> 12) & 0x3F)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
-    buf[n] = '\0';
+    syla_utf8_encode((unsigned int)v, buf);
     printf("%s\n", buf);
 }
 

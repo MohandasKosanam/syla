@@ -19,9 +19,12 @@
 Carried forward, unchanged: `SYLA_COMPREHENSIVE_COMPILER_MATURITY_PARTIALLY_VERIFIED`
 (SYLA-006).
 
-**Explicitly not claimed:** `SYLA_FULL_LANGUAGE_SELF_HOSTING_VERIFIED`. Modules,
-generics, traits, closures, choice/match, floating point, `Character`,
-`Map`/`Set`, structured concurrency, capabilities and FFI are outside SYLA/0.
+**Explicitly not claimed:** `SYLA_FULL_LANGUAGE_SELF_HOSTING_VERIFIED`. General
+generics, traits, closures and higher-order functions, `Map`/`Set`,
+Unicode-correct text indexing, structured concurrency, capabilities and FFI are
+outside SYLA/0. Inside it (SYLA-007B increments): choice types and `match`,
+native `Option`/`Result`, token-level modules, `Float`, `Character` and
+`Bytes`.
 
 ## Evidence index
 
@@ -54,6 +57,7 @@ here** — no `cc`, `gcc` or `clang` exists on this machine.
 ## Next mission starting point
 
 `docs/SELF_HOSTING.md` §9 lists the ordered closure path to full-language
-self-hosting. The first blocking item is choice types + `match`, which the
-compiler source would have to be rewritten to use before the corpus can express
-SYLA's `Result`/`Option` idiom natively.
+self-hosting. General generics and traits come first, then closures and
+higher-order functions, Unicode-correct text indexing, and `Map`/`Set`.
+Choice types, `match`, native `Option`/`Result`, `Float`, `Character`, `Bytes`
+and token-level modules are already in the subset and guarded by the corpus.

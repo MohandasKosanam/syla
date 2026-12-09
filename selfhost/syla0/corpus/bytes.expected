@@ -7,11 +7,12 @@ false
 48656c6c6f
 576f726c64
 syla
-odd-length hex string
-invalid hex character
+odd hex length
+invalid hex
 198
 Hi!
-byte value out of range
-bad: invalid UTF-8
+byte out of range: 300
+bad: invalid UTF-8: invalid utf-8 sequence of 1 bytes from index 0
 <Bytes 0>
 true
+<Bytes 2>

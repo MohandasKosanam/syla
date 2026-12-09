@@ -3,3 +3,4 @@ Edition 2026.
 Let c be 'A'.
 Yield c.
 Yield 'Z'.
+Yield to_string('B').

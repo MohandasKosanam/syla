@@ -10,3 +10,9 @@ Yield a.
 Yield b.
 Yield a < b.
 Yield a == 3.5.
+Yield 4.0.
+Yield 0.1.
+Yield 1.0 / 3.0.
+Yield to_string(2.0).
+Yield to_string(0.25).
+Yield -0.5.

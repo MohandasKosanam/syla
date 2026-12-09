@@ -99,6 +99,9 @@ SylaStr *syla_upper(SylaStr *s);
 SylaStr *syla_replace(SylaStr *s, SylaStr *from, SylaStr *to);
 SylaStr *syla_repeat(SylaStr *s, long long n);
 SylaStr *syla_from_int(long long v);
+SylaStr *syla_from_f64(double v);
+SylaStr *syla_from_char(int v);
+SylaStr *syla_from_bytes(SylaBytes *b);
 SylaStr *syla_from_bool(int v);
 
 /* ---------- lists ---------- */

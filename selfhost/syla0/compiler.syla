@@ -1050,6 +1050,7 @@ fn parse_match(&mut p: P) -> Integer {
             p_accept(p, ",").
         }
         p_expect(p, "}").
+        p_term(p).
     } else {
         p_accept(p, ":").
         p_accept(p, "with").
@@ -1837,8 +1838,8 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
     }
     if name == "to_string" {
         let at = etype(p, ekid(p, eid, 0)).
-        if at != "Integer" && at != "Boolean" && at != "String" && at != "Error" {
-            diag(p, "E2057", "to_string expects Integer, Boolean or Text, found '" + Clone at + "'", pline(p), pcol(p)).
+        if at != "Integer" && at != "Float" && at != "Character" && at != "Bytes" && at != "Boolean" && at != "String" && at != "Error" {
+            diag(p, "E2057", "to_string expects Integer, Float, Character, Bytes, Boolean or Text, found '" + Clone at + "'", pline(p), pcol(p)).
             return "Error".
         }
     }
@@ -2054,10 +2055,12 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
         let op = esval(p, eid).
         let it = chk_expr(p, env, ekid(p, eid, 0), "").
         if op == "-" {
-            if it != "Integer" {
-                diag(p, "E2026", "unary '-' requires Integer, found '" + Clone it + "'", pline(p), pcol(p)).
-            } else {
+            if it == "Integer" {
                 ty = "Integer".
+            } else if it == "Float" {
+                ty = "Float".
+            } else {
+                diag(p, "E2026", "unary '-' requires Integer or Float, found '" + Clone it + "'", pline(p), pcol(p)).
             }
         } else {
             if it != "Boolean" {
@@ -2835,6 +2838,15 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         }
         if at == "Boolean" {
             return "syla_from_bool(" + args + ")".
+        }
+        if at == "Float" {
+            return "syla_from_f64(" + args + ")".
+        }
+        if at == "Character" {
+            return "syla_from_char(" + args + ")".
+        }
+        if at == "Bytes" {
+            return "syla_from_bytes(" + args + ")".
         }
         return "syla_from_int(" + args + ")".
     }

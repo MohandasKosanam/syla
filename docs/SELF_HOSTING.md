@@ -12,7 +12,7 @@ source to C99 itself, and compiles **its own source** to produce the next stage.
 ## 1. Stage model
 
 ```
-              selfhost/syla0/compiler.syla  (2 400 lines of SYLA)
+              selfhost/syla0/compiler.syla  (3 793 lines of SYLA)
                           |
    Stage 0 (Rust)  -------+-- syla build --target native -->  stage1.exe
    (crates/*)             |        (Rust-mediated native backend)
@@ -58,30 +58,33 @@ Artifacts are written to `build/bootstrap/` (git-ignored, project-owned).
 
 SYLA/0 is a documented, statically checked subset of SYLA chosen so that a
 compiler for it can itself be written in it. It is a real compiler language, not
-an arithmetic interpreter: the compiler that implements it is 2 400 lines with
-114 functions, eight record types, list-of-record arenas, and diagnostics.
+an arithmetic interpreter: the compiler that implements it is 3 793 lines with
+131 functions, eleven record types, list-of-record arenas, and diagnostics.
 
 | Capability | Support |
 | --- | --- |
-| Types | `Integer`, `Boolean`, `String`, `List<T>` (`T` = `String`, `Integer`, or a record), records, choice types, native `Option<T>` and `Result<T,E>` |
+| Types | `Integer`, `Float`, `Boolean`, `Character`, `String`, `Bytes`, `List<T>` (`T` = `String`, `Integer`, or a record), records, choice types, native `Option<T>` and `Result<T,E>` |
 | Declarations | `fn name(p: T) -> T { … }`, `Define record R with … End.` |
 | Statements | `let`/`Let mutable`, assignment (incl. field and index targets), `if`/`else if`/`else`, `while`, `for each … do: … End.`, `break`, `continue`, `return`, `Yield`, `Assert` |
 | Expressions | `+ - * / %`, `== != < <= > >=`, `&& \|\| !`, unary `-`, calls, method calls, field access, indexing, record literals, list literals |
-| Builtins | `len`, `to_string`, `text::{substring,index_of,split,join,trim,lower,upper,replace,contains,starts_with,ends_with,repeat}`, `fs::{read_file,write_file,exists}`, `sys::args`, `parse_int` |
+| Builtins | `len`, `to_string`, `text::{substring,index_of,split,join,trim,lower,upper,replace,contains,starts_with,ends_with,repeat}`, `fs::{read_file,write_file,exists,read_bytes,write_bytes}`, `bytes::{from_text,to_text,hex,from_hex,to_list,from_list}`, `sys::args`, `parse_int` |
 | Ownership | `borrow`, `mutably borrow`, `Clone`, `Move` accepted as annotations; erased in the C target (see §7) |
 | Integer semantics | 64-bit two's complement, truncating `/` and `%`, zero divisor traps (`syla_div`/`syla_mod`) |
 | Diagnostics | `E1xxx` syntax, `E2xxx` semantic, `E2058` nesting limit |
 
-Deliberately **not** in SYLA/0: general generics and traits,
-closures and higher-order functions, floating point and `Character`, `Map`/`Set`,
-structured concurrency and channels, capabilities enforcement, FFI and foreign
-handles, reactive signals, and multi-file compilation units. Programs are single
-`.syla` files.
+Deliberately **not** in SYLA/0: general generics and traits, closures and
+higher-order functions, `Map`/`Set`, Unicode-correct text indexing (text
+operations are byte-indexed and agree with Stage 0 for ASCII input), structured
+concurrency and channels, capabilities enforcement, FFI and foreign handles, and
+reactive signals. Multi-file programs are supported by token-level module
+expansion (`Use module …`), not by separate compilation units.
 
 SYLA-007B increments: choice declarations, variant constructors, and `match`
 statements; native `Option<T>` and `Result<T,E>` abstractions represented as
 choices; token-level multi-module compilation with cycle detection and path
-confinement (see `sh_expand_tokens`).
+confinement (see `sh_expand_tokens`); `Float` (f64), `Character` and `Bytes`
+values, with a length-aware byte runtime and f64 text formatting that matches
+the Stage 0 display rules.
 
 These omissions are why SYLA/0 self-hosting is **subset** self-hosting. Closing
 them (§9) is the path to full-language self-hosting.
@@ -92,11 +95,12 @@ The C target is direct and unoptimised by design (the host C compiler optimises)
 
 - functions → `static <ret> syla_fn_<name>(…)`
 - records → `struct` plus a `syla_mk_<R>` constructor
-- `String` → `SylaStr*`, `List<String>` → `SylaStrList*`, `List<Integer>` →
+- `String` → `SylaStr*`, `Bytes` → `SylaBytes*`, `Float` → `double`,
+  `Character` → `int`, `List<String>` → `SylaStrList*`, `List<Integer>` →
   `SylaIntList*`, `List<Record>` → `SylaPtrList*`
 - `Result`/`Option` appear only as `unwrap_or` receivers (`SylaResStr`,
   `SylaResInt`, `SylaOptInt`)
-- `Yield` → `syla_print_{str,int,bool}`
+- `Yield` → `syla_print_{str,int,bool,f64,char,bytes}`
 - `Assert false` → `syla_die()` (message on stderr, exit 1)
 
 `selfhost/syla0/rt.h` and `rt.c` are the complete host boundary: allocation,
@@ -105,15 +109,21 @@ strings, three list kinds, text operations, file/args access, output and traps.
 ## 5. Verification (evidence, not claims)
 
 - `scripts/bootstrap.sh all` builds Stage 1, Stage 2 and Stage 3 and compares the
-  generated C. Recorded fixpoint hash (this run):
-  `9fdb82d658b87fbec1fff0de86d264c5b1094b72814e3ce843b7561730936c25` for a
-  175 840-byte artifact. Fixpoint is asserted at the **C artifact** level; the
+  generated C. Recorded fixpoint hash (SYLA-007B bytes/float run):
+  `f24b9eaa0905fb613c449880a6e0e1cae078b8339d2463acfa6b4811e334f0f9` for a
+  205 260-byte artifact. Fixpoint is asserted at the **C artifact** level; the
   Stage 2 and Stage 3 PE executables are the same size but not byte-identical,
   because MSVC embeds a link timestamp (no `/Brepro`). Binary reproducibility is
   therefore not claimed.
-- `scripts/bootstrap.sh conformance stageN` compiles 15 corpus programs (10 valid,
-  5 invalid) and compares program output against hand-derived expectations:
-  **15/15 pass on Stage 1, Stage 2 and Stage 3**.
+- `scripts/bootstrap.sh conformance stageN` compiles every corpus program and
+  compares program output against independent expectations. The last full run
+  (SYLA-007B, after `Float`, `Character` and `Bytes`) passed **22/22 on Stage 1,
+  Stage 2 and Stage 3**. The corpus holds 22 programs (16 valid, 6 expected
+  rejections; 14 with expected output), including `float`, `char`, `bytes`,
+  `choice`, `option_result` and the module pair.
+- The `float`, `char` and `bytes` expectations are the output of the Stage 0
+  implementation (the Rust VM) for the same source, so agreement is a
+  cross-backend comparison, not a recording of the SYLA/0 C output.
 - `cargo test -p syla_cli --test bootstrap_selfhost` guards the same behaviour
   (corpus lowering, diagnostics, self-compilation, determinism) without needing a
   host C compiler. `SYLA_BOOTSTRAP=1` adds the full Stage 0 → Stage 1 chain.
@@ -142,7 +152,7 @@ pointer code with no interpreter dispatch.
 | Deeply nested expression | `error[E2058]` at 900 levels; no stack overflow (before the guard, 5 000 levels crashed the compiler) |
 | 3 000-statement program | compiles in 0.31 s |
 | Division by zero in a compiled program | `runtime error: integer division by zero`, exit 1 |
-| Cyclic imports | not applicable — SYLA/0 has no imports |
+| Cyclic imports | rejected: `error[E0123]: circular module dependency` |
 | Corrupted artifact | out of scope: the bootstrap chain embeds no cached artifacts |
 
 Capability policy is unchanged: the compiler declares `FileRead` and `SystemEnv`
@@ -160,12 +170,11 @@ the self-hosted compiler have their types checked by it, but not their aliasing.
 
 ## 9. Remaining work toward full-language self-hosting
 
-1. Modules/multi-file units, generics and traits.
+1. General generics and traits.
 2. Closures and higher-order functions.
-3. Closures and higher-order functions.
-4. Floating point, `Character`, and Unicode-correct text indexing.
-5. `Map`/`Set` and richer collections.
-6. Structured concurrency, capabilities and FFI in the self-hosted compiler.
-7. A reference-counted or ownership-aware C runtime to replace the arena.
+3. Unicode-correct text indexing.
+4. `Map`/`Set` and richer collections.
+5. Structured concurrency, capabilities and FFI in the self-hosted compiler.
+6. A reference-counted or ownership-aware C runtime to replace the arena.
 8. A SYLA/0 backend that does not need a host C compiler (direct native or
    bytecode) for stronger independence.
