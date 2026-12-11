@@ -1,0 +1,10 @@
+Edition 2026.
+Module A.
+
+fn value() -> Integer {
+    return 1.
+}
+
+fn twice(n: Integer) -> Integer {
+    return n + n.
+}

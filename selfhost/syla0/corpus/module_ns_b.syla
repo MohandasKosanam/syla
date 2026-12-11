@@ -1,0 +1,6 @@
+Edition 2026.
+Module B.
+
+fn value() -> Integer {
+    return 3.
+}

@@ -21,7 +21,8 @@ Define record Tok with
     kind: String,
     text: String,
     line: Integer,
-    col: Integer
+    col: Integer,
+    origin: String
 End.
 
 Define record Expr with
@@ -52,21 +53,27 @@ Define record FnDef with
     pnames: List<String>,
     ptypes: List<String>,
     pret: String,
-    body: List<Integer>
+    body: List<Integer>,
+    mod: String,
+    vis: String
 End.
 
 Define record RecDef with
     name: String,
     tparams: List<String>,
     fnames: List<String>,
-    ftypes: List<String>
+    ftypes: List<String>,
+    mod: String,
+    vis: String
 End.
 
 Define record ChoiceDef with
     name: String,
     tparams: List<String>,
     vnames: List<String>,
-    vpayloads: List<String>
+    vpayloads: List<String>,
+    mod: String,
+    vis: String
 End.
 
 Define record ModCtx with
@@ -74,7 +81,13 @@ Define record ModCtx with
     done: List<String>,
     imports: List<String>,
     toks: List<Tok>,
-    errors: List<String>
+    errors: List<String>,
+    mods: List<String>,
+    paths: List<String>,
+    alias_from: List<String>,
+    alias_to: List<String>,
+    imp_from: List<String>,
+    imp_to: List<String>
 End.
 
 Define record P with
@@ -89,7 +102,16 @@ Define record P with
     pos: Integer,
     depth: Integer,
     subst_params: List<String>,
-    subst_targs: List<String>
+    subst_targs: List<String>,
+    origin: String,
+    cur_mod: String,
+    cur_vis: String,
+    mods: List<String>,
+    mod_paths: List<String>,
+    alias_from: List<String>,
+    alias_to: List<String>,
+    import_from: List<String>,
+    import_to: List<String>
 End.
 
 Define record Env with
@@ -161,6 +183,15 @@ fn new_p() -> P {
         depth: 0,
         subst_params: no_strs(),
         subst_targs: no_strs(),
+        origin: "",
+        cur_mod: "",
+        cur_vis: "public",
+        mods: no_strs(),
+        mod_paths: no_strs(),
+        alias_from: no_strs(),
+        alias_to: no_strs(),
+        import_from: no_strs(),
+        import_to: no_strs(),
     }.
 }
 
@@ -291,7 +322,7 @@ fn lex_string(&mut p: P, borrow cs: List<Character>, start: Integer, line: Integ
         diag(p, "E1002", "unterminated string literal", Clone line, Clone col).
         return i.
     }
-    let t = Tok { kind: "str", text: out, line: line, col: col }.
+    let t = Tok { kind: "str", text: out, line: line, col: col, origin: Clone p.origin }.
     p.toks.push(t).
     return i.
 }
@@ -361,7 +392,7 @@ fn lex(&mut p: P, borrow src: String) {
                 col = col + 1.
             }
             let lexeme = text::substring(src, start, i).
-            let t = Tok { kind: "char", text: lexeme, line: sl, col: sc }.
+            let t = Tok { kind: "char", text: lexeme, line: sl, col: sc, origin: Clone p.origin }.
             p.toks.push(t).
         } else if is_digit(c) {
             let sl = line.
@@ -381,10 +412,10 @@ fn lex(&mut p: P, borrow src: String) {
                     i = i + 1.
                     col = col + 1.
                 }
-                let t = Tok { kind: "float", text: Clone digits, line: sl, col: sc }.
+                let t = Tok { kind: "float", text: Clone digits, line: sl, col: sc, origin: Clone p.origin }.
                 p.toks.push(t).
             } else {
-                let t = Tok { kind: "int", text: Clone digits, line: sl, col: sc }.
+                let t = Tok { kind: "int", text: Clone digits, line: sl, col: sc, origin: Clone p.origin }.
                 p.toks.push(t).
             }
         } else if is_alpha(c) {
@@ -396,7 +427,7 @@ fn lex(&mut p: P, borrow src: String) {
                 i = i + 1.
                 col = col + 1.
             }
-            let t = Tok { kind: "id", text: Clone word, line: sl, col: sc }.
+            let t = Tok { kind: "id", text: Clone word, line: sl, col: sc, origin: Clone p.origin }.
             p.toks.push(t).
         } else {
             let sl = line.
@@ -408,13 +439,13 @@ fn lex(&mut p: P, borrow src: String) {
                     op = pair.
                 }
             }
-            let t = Tok { kind: "op", text: Clone op, line: sl, col: sc }.
+            let t = Tok { kind: "op", text: Clone op, line: sl, col: sc, origin: Clone p.origin }.
             p.toks.push(t).
             i = i + len(op).
             col = col + len(op).
         }
     }
-    let eof = Tok { kind: "eof", text: "", line: line, col: col }.
+    let eof = Tok { kind: "eof", text: "", line: line, col: col, origin: Clone p.origin }.
     p.toks.push(eof).
 }
 // ---------------------------------------------------------------- token access
@@ -445,6 +476,22 @@ fn pline(&mut p: P) -> Integer {
 fn pcol(&mut p: P) -> Integer {
     let idx = ptok_index(p).
     return p.toks[idx].col.
+}
+
+// Module identity of the token at the cursor. Empty for the entry file.
+fn porigin(&mut p: P) -> String {
+    let idx = ptok_index(p).
+    return Clone p.toks[idx].origin.
+}
+
+// Canonical name of a declaration: the entry module keeps plain names, every
+// imported module prefixes its declarations so that equal names in different
+// modules stay distinct.
+fn qualify_name(m: String, name: String) -> String {
+    if m == "" {
+        return Clone name.
+    }
+    return Clone m + "__" + Clone name.
 }
 
 // Matches a keyword or operator token by text. String and integer literals can
@@ -519,8 +566,14 @@ fn parse_type(&mut p: P) -> String {
         out = out + ">".
         return out.
     }
-    let base = ptext(p).
+    Let mutable base be ptext(p).
     p_adv(p).
+    // Qualified type name: `module::Type` (module paths use `::` as well).
+    while p_is(p, "::") {
+        p_adv(p).
+        base = base + "::" + ptext(p).
+        p_adv(p).
+    }
     if base == "Option" && p_is(p, "<") {
         p_adv(p).
         let inner = parse_type(p).
@@ -778,7 +831,7 @@ fn parse_primary(&mut p: P) -> Integer {
             let args = parse_args(p).
             return add_expr(p, Expr { tag: "call", sval: name, ty: "", ival: 0, kids: args, names: targs }).
         }
-        if p_is(p, "{") && is_upper_start(name) {
+        if p_is(p, "{") && is_upper_start(last_seg(Clone name)) {
             Let mutable rname be Clone name.
             if len(targs) > 0 {
                 rname = rname + "<".
@@ -1193,7 +1246,7 @@ fn parse_pattern(&mut p: P) -> Integer {
             p_expect(p, ")").
             return add_expr(p, Expr { tag: "pat_variant", sval: name, ty: "", ival: 0, kids: kids, names: no_strs() }).
         }
-        if is_variant_name(p, Clone name) {
+        if is_variant_name(p, Clone name) || text::contains(name, "::") {
             return add_expr(p, Expr { tag: "pat_variant", sval: name, ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
         }
         return add_expr(p, Expr { tag: "pat_var", sval: name, ty: "", ival: 0, kids: no_ints(), names: no_strs() }).
@@ -1354,7 +1407,9 @@ fn parse_record(&mut p: P) {
     }
     p_expect(p, "end").
     p_term(p).
-    p.recs.push(RecDef { name: name, tparams: tparams, fnames: fnames, ftypes: ftypes }).
+    let cname = qualify_name(Clone p.cur_mod, Clone name).
+    p.recs.push(RecDef { name: cname, tparams: tparams, fnames: fnames, ftypes: ftypes, mod: Clone p.cur_mod, vis: Clone p.cur_vis }).
+    p.cur_vis = "public".
 }
 
 fn parse_fn(&mut p: P) {
@@ -1418,7 +1473,9 @@ fn parse_fn(&mut p: P) {
         pret = parse_type(p).
     }
     let body = parse_block(p).
-    p.fns.push(FnDef { name: name, tparams: Clone tparams, orig_tparams: Clone tparams, targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: pret, body: body }).
+    let cname = qualify_name(Clone p.cur_mod, Clone name).
+    p.fns.push(FnDef { name: cname, tparams: Clone tparams, orig_tparams: Clone tparams, targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis }).
+    p.cur_vis = "public".
 }
 
 fn parse_choice(&mut p: P) {
@@ -1480,7 +1537,9 @@ fn parse_choice(&mut p: P) {
     }
     p_expect(p, "end").
     p_term(p).
-    p.choices.push(ChoiceDef { name: name, tparams: tparams, vnames: vnames, vpayloads: vpayloads }).
+    let cname = qualify_name(Clone p.cur_mod, Clone name).
+    p.choices.push(ChoiceDef { name: cname, tparams: tparams, vnames: vnames, vpayloads: vpayloads, mod: Clone p.cur_mod, vis: Clone p.cur_vis }).
+    p.cur_vis = "public".
 }
 
 fn parse_prog(&mut p: P) {
@@ -1509,9 +1568,15 @@ fn parse_prog(&mut p: P) {
                 p_adv(p).
             }
             p_term(p).
+        } else if p_is(p, "private") || p_is(p, "public") {
+            p.cur_vis = text::lower(ptext(p)).
+            p.cur_mod = porigin(p).
+            p_adv(p).
         } else if p_is(p, "fn") {
+            p.cur_mod = porigin(p).
             parse_fn(p).
         } else if p_is(p, "define") {
+            p.cur_mod = porigin(p).
             p_adv(p).
             if p_is(p, "record") {
                 parse_record(p).
@@ -1525,6 +1590,8 @@ fn parse_prog(&mut p: P) {
             go = false.
         }
     }
+    p.cur_mod = "".
+    p.cur_vis = "public".
     p.top = parse_stmts_until(p, "").
 }
 // ---------------------------------------------------------------- symbol tables
@@ -1861,14 +1928,15 @@ fn choice_variant_name(&mut p: P, &mut env: Env, eid: Integer, cname0: String, v
 }
 
 fn ensure_concrete_rec(&mut p: P, base: String, targs: List<String>) -> String {
-    Let mutable ri be rec_index(p, Clone base).
+    let rb = resolve_base(p, Clone base).
+    Let mutable ri be rec_index(p, Clone rb).
     if ri < 0 { return Clone base. }
     if len(p.recs[ri].tparams) == 0 { return Clone base. }
     if len(targs) != len(p.recs[ri].tparams) {
-        diag(p, "E2058", "generic record '" + Clone base + "' expects " + to_string(len(p.recs[ri].tparams)) + " type arguments, found " + to_string(len(targs)), 1, 1).
+        diag(p, "E2058", "generic record '" + Clone rb + "' expects " + to_string(len(p.recs[ri].tparams)) + " type arguments, found " + to_string(len(targs)), 1, 1).
         return "Error".
     }
-    Let mutable mname be Clone base.
+    Let mutable mname be Clone rb.
     Let mutable ti be 0.
     while ti < len(targs) {
         mname = mname + "__" + mangle_type(Clone targs[ti]).
@@ -1890,19 +1958,20 @@ fn ensure_concrete_rec(&mut p: P, base: String, targs: List<String>) -> String {
         ftypes.push(subst_type(Clone p.recs[ri].ftypes[fi], Clone p.recs[ri].tparams, Clone targs)).
         fi = fi + 1.
     }
-    p.recs.push(RecDef { name: Clone mname, tparams: no_strs(), fnames: fnames, ftypes: ftypes }).
+    p.recs.push(RecDef { name: Clone mname, tparams: no_strs(), fnames: fnames, ftypes: ftypes, mod: Clone p.recs[ri].mod, vis: Clone p.recs[ri].vis }).
     return Clone mname.
 }
 
 fn ensure_concrete_choice(&mut p: P, base: String, targs: List<String>) -> String {
-    Let mutable ci be choice_index(p, Clone base).
+    let rb = resolve_base(p, Clone base).
+    Let mutable ci be choice_index(p, Clone rb).
     if ci < 0 { return Clone base. }
     if len(p.choices[ci].tparams) == 0 { return Clone base. }
     if len(targs) != len(p.choices[ci].tparams) {
-        diag(p, "E2059", "generic choice '" + Clone base + "' expects " + to_string(len(p.choices[ci].tparams)) + " type arguments, found " + to_string(len(targs)), 1, 1).
+        diag(p, "E2059", "generic choice '" + Clone rb + "' expects " + to_string(len(p.choices[ci].tparams)) + " type arguments, found " + to_string(len(targs)), 1, 1).
         return "Error".
     }
-    Let mutable mname be Clone base.
+    Let mutable mname be Clone rb.
     Let mutable ti be 0.
     while ti < len(targs) {
         mname = mname + "__" + mangle_type(Clone targs[ti]).
@@ -1935,12 +2004,269 @@ fn ensure_concrete_choice(&mut p: P, base: String, targs: List<String>) -> Strin
         }
         vi = vi + 1.
     }
-    p.choices.push(ChoiceDef { name: Clone mname, tparams: no_strs(), vnames: vnames, vpayloads: vpayloads }).
+    p.choices.push(ChoiceDef { name: Clone mname, tparams: no_strs(), vnames: vnames, vpayloads: vpayloads, mod: Clone p.choices[ci].mod, vis: Clone p.choices[ci].vis }).
     return Clone mname.
 }
 
-fn rec_index(&mut p: P, name: String) -> Integer {
+// ---------------------------------------------------------------- module resolution
+
+fn mod_known(&mut p: P, m: String) -> Boolean {
+    Let mutable i be 0.
+    while i < len(p.mods) {
+        if p.mods[i] == m {
+            return true.
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
+// Visibility of an exact (already canonical) declaration name. An empty
+// result means that no function, record or choice has that name.
+fn raw_decl_vis(&mut p: P, name: String) -> String {
+    Let mutable i be 0.
+    while i < len(p.fns) {
+        if p.fns[i].name == name {
+            return Clone p.fns[i].vis.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.recs) {
+        if p.recs[i].name == name {
+            return Clone p.recs[i].vis.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.choices) {
+        if p.choices[i].name == name {
+            return Clone p.choices[i].vis.
+        }
+        i = i + 1.
+    }
+    return "".
+}
+
+fn diag_once(&mut p: P, code: String, msg: String, line: Integer, col: Integer) {
+    let full = "error[" + Clone code + "]: " + Clone msg + " at line " + to_string(line) + ", column " + to_string(col).
+    for each e in p.errors do:
+        if e == full {
+            return.
+        }
+    End.
+    diag(p, Clone code, Clone msg, line, col).
+}
+
+fn alias_target(&mut p: P, name: String) -> String {
+    Let mutable i be 0.
+    while i < len(p.alias_from) {
+        if p.alias_from[i] == name {
+            return Clone p.alias_to[i].
+        }
+        i = i + 1.
+    }
+    return "".
+}
+
+// Map a written module prefix (`sub::util`, an alias, or a module name) to a
+// canonical module identity. Empty when it does not name a module.
+fn resolve_mod_prefix(&mut p: P, prefix: String) -> String {
+    let a = alias_target(p, Clone prefix).
+    if a != "" {
+        return a.
+    }
+    let segs = text::split(Clone prefix, "::").
+    Let mutable joined be "".
+    for each seg in segs do:
+        if joined != "" {
+            joined = joined + "__".
+        }
+        joined = joined + seg.
+    End.
+    if mod_known(p, Clone joined) {
+        return joined.
+    }
+    let last = segs[len(segs) - 1].
+    if mod_known(p, Clone last) {
+        return Clone last.
+    }
+    return "".
+}
+
+// Resolve a written type or declaration name against the current module and
+// its imports. Returns the canonical declaration name.
+fn resolve_base(&mut p: P, name: String) -> String {
+    if name == "" || name == "Error" {
+        return Clone name.
+    }
     let bn = base_type_name(Clone name).
+    if text::contains(bn, "::") {
+        let parts = text::split(Clone bn, "::").
+        let np = len(parts).
+        Let mutable prefix be "".
+        Let mutable i be 0.
+        while i < np - 1 {
+            if i > 0 {
+                prefix = prefix + "::".
+            }
+            prefix = prefix + parts[i].
+            i = i + 1.
+        }
+        let member = Clone parts[np - 1].
+        let m = resolve_mod_prefix(p, Clone prefix).
+        if m == "" {
+            let pfx = resolve_base(p, Clone prefix).
+            if pfx != prefix {
+                return pfx + "::" + Clone member.
+            }
+        }
+        if m != "" {
+            let canon = m + "__" + Clone member.
+            let vis = raw_decl_vis(p, Clone canon).
+            if vis == "" {
+                diag_once(p, "E0203", "module '" + Clone m + "' has no item '" + Clone member + "'", 1, 1).
+                return canon.
+            }
+            if vis == "private" && m != p.cur_mod {
+                diag_once(p, "E0225", "private item '" + Clone member + "' of module '" + Clone m + "' cannot be accessed here", 1, 1).
+            }
+            return canon.
+        }
+        return Clone bn.
+    }
+    if is_type_param_name(p, Clone bn) {
+        return Clone bn.
+    }
+    let local = qualify_name(Clone p.cur_mod, Clone bn).
+    if raw_decl_vis(p, Clone local) != "" {
+        return local.
+    }
+    Let mutable found be "".
+    Let mutable count be 0.
+    Let mutable i be 0.
+    while i < len(p.import_from) {
+        if p.import_from[i] == p.cur_mod {
+            let cand = p.import_to[i] + "__" + Clone bn.
+            if raw_decl_vis(p, Clone cand) == "public" {
+                count = count + 1.
+                found = cand.
+            }
+        }
+        i = i + 1.
+    }
+    if count == 1 {
+        return found.
+    }
+    if count > 1 {
+        diag_once(p, "E0201", "imported name '" + Clone bn + "' is ambiguous; qualify it with a module name", 1, 1).
+        return Clone bn.
+    }
+    return Clone bn.
+}
+
+fn last_seg(name: String) -> String {
+    let parts = text::split(name, "::").
+    if len(parts) == 0 {
+        return Clone name.
+    }
+    return Clone parts[len(parts) - 1].
+}
+
+// Resolve every type name inside a type string, keeping generic arguments.
+fn resolve_type_str(&mut p: P, ty: String) -> String {
+    if ty == "" || ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Bytes" || ty == "Unit" {
+        return Clone ty.
+    }
+    if ty == "Error" {
+        return Clone ty.
+    }
+    let args = generic_type_args(Clone ty).
+    let rb = resolve_base(p, Clone ty).
+    if len(args) == 0 {
+        return rb.
+    }
+    Let mutable out be Clone rb + "<".
+    Let mutable i be 0.
+    while i < len(args) {
+        if i > 0 {
+            out = out + ",".
+        }
+        out = out + resolve_type_str(p, Clone args[i]).
+        i = i + 1.
+    }
+    out = out + ">".
+    return out.
+}
+
+fn resolve_stmts(&mut p: P, ids: List<Integer>) {
+    for each sid in ids do:
+        let tag = sttag(p, sid).
+        if tag == "let" || tag == "let_pat" {
+            let ann = Clone p.stmts[sid].sval2.
+            if ann != "" {
+                p.stmts[sid].sval2 = resolve_type_str(p, Clone ann).
+            }
+        }
+        resolve_stmts(p, Clone p.stmts[sid].body).
+        resolve_stmts(p, Clone p.stmts[sid].body2).
+    End.
+}
+
+// Resolve every declared type name once, after the whole token stream has been
+// parsed, so that forward references inside a module are legal.
+fn resolve_defs(&mut p: P) {
+    Let mutable i be 0.
+    while i < len(p.fns) {
+        p.cur_mod = Clone p.fns[i].mod.
+        p.fns[i].pret = resolve_type_str(p, Clone p.fns[i].pret).
+        Let mutable j be 0.
+        while j < len(p.fns[i].ptypes) {
+            p.fns[i].ptypes[j] = resolve_type_str(p, Clone p.fns[i].ptypes[j]).
+            j = j + 1.
+        }
+        resolve_stmts(p, Clone p.fns[i].body).
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.recs) {
+        p.cur_mod = Clone p.recs[i].mod.
+        Let mutable j be 0.
+        while j < len(p.recs[i].ftypes) {
+            p.recs[i].ftypes[j] = resolve_type_str(p, Clone p.recs[i].ftypes[j]).
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.choices) {
+        p.cur_mod = Clone p.choices[i].mod.
+        Let mutable j be 0.
+        while j < len(p.choices[i].vpayloads) {
+            let pl = Clone p.choices[i].vpayloads[j].
+            if pl != "" {
+                let pts = text::split(pl, ",").
+                Let mutable out be "".
+                Let mutable ti be 0.
+                while ti < len(pts) {
+                    if ti > 0 {
+                        out = out + ",".
+                    }
+                    out = out + resolve_type_str(p, text::trim(Clone pts[ti])).
+                    ti = ti + 1.
+                }
+                p.choices[i].vpayloads[j] = out.
+            }
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    p.cur_mod = "".
+    resolve_stmts(p, Clone p.top).
+}
+
+fn rec_index(&mut p: P, name: String) -> Integer {
+    let bn = resolve_base(p, Clone name).
     Let mutable i be 0.
     while i < len(p.recs) {
         if p.recs[i].name == bn {
@@ -1952,7 +2278,7 @@ fn rec_index(&mut p: P, name: String) -> Integer {
 }
 
 fn choice_index(&mut p: P, name: String) -> Integer {
-    let bn = base_type_name(Clone name).
+    let bn = resolve_base(p, Clone name).
     Let mutable i be 0.
     while i < len(p.choices) {
         if p.choices[i].name == bn {
@@ -1975,9 +2301,10 @@ fn choice_variant_index(&mut p: P, ci: Integer, name: String) -> Integer {
 }
 
 fn fn_index(&mut p: P, name: String) -> Integer {
+    let bn = resolve_base(p, Clone name).
     Let mutable i be 0.
     while i < len(p.fns) {
-        if p.fns[i].name == name {
+        if p.fns[i].name == bn {
             return i.
         }
         i = i + 1.
@@ -2643,7 +2970,11 @@ fn type_mentions_param(mutably borrow p: P, ty: String) -> Boolean {
 }
 
 fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String {
-    let name = esval(p, eid).
+    let name0 = esval(p, eid).
+    let name = resolve_base(p, Clone name0).
+    if name != name0 {
+        p.exprs[eid].sval = Clone name.
+    }
     let n = ekid_count(p, eid).
     if (name == "Set::new" || name == "collections::set_new") && n == 0 {
         if text::starts_with(expected, "Set<") {
@@ -2869,7 +3200,7 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             }
             let new_pret = subst_type(Clone p.fns[fi0].pret, Clone tparams, Clone targs).
             let new_body = clone_stmt_list(p, Clone p.fns[fi0].body, Clone tparams, Clone targs).
-            p.fns.push(FnDef { name: Clone mname, tparams: no_strs(), orig_tparams: Clone tparams, targs: Clone targs, pnames: Clone p.fns[fi0].pnames, ptypes: new_ptypes, pret: new_pret, body: new_body }).
+            p.fns.push(FnDef { name: Clone mname, tparams: no_strs(), orig_tparams: Clone tparams, targs: Clone targs, pnames: Clone p.fns[fi0].pnames, ptypes: new_ptypes, pret: new_pret, body: new_body, mod: Clone p.fns[fi0].mod, vis: Clone p.fns[fi0].vis }).
             inst = len(p.fns) - 1.
         }
         p.exprs[eid].sval = Clone mname.
@@ -3213,7 +3544,14 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
     } else if tag == "unit" {
         ty = "Unit".
     } else if tag == "var" {
-        let name = esval(p, eid).
+        let name0 = esval(p, eid).
+        Let mutable name be Clone name0.
+        if text::contains(name, "::") {
+            name = resolve_base(p, Clone name).
+            if name != name0 {
+                p.exprs[eid].sval = Clone name.
+            }
+        }
         ty = env_lookup(env, Clone name).
         if ty == "" {
             // Nullary variant constructor used as a value.
@@ -3327,7 +3665,10 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
         }
     } else if tag == "rec" {
         let rname0 = esval(p, eid).
-        Let mutable rname = Clone rname0.
+        Let mutable rname = resolve_base(p, Clone rname0).
+        if rname != rname0 {
+            p.exprs[eid].sval = Clone rname.
+        }
         rname = rec_literal_name(p, env, eid, Clone rname, Clone expected).
         if rname == "Error" {
             return "Error".
@@ -3604,13 +3945,27 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
                 env_add(env, Clone vname, Clone scrut_ty).
                 has_default = true.
             } else if ptag == "pat_variant" {
-                let vpath = esval(p, pat_eid).
+                let vpath0 = esval(p, pat_eid).
+                Let mutable vpath be Clone vpath0.
+                if text::contains(vpath, "::") {
+                    vpath = resolve_base(p, Clone vpath).
+                    if vpath != vpath0 {
+                        p.exprs[pat_eid].sval = Clone vpath.
+                    }
+                }
                 Let mutable vcname be "".
                 Let mutable vvname be Clone vpath.
                 if text::contains(vpath, "::") {
                     let parts = text::split(vpath, "::").
-                    vcname = Clone parts[0].
-                    vvname = Clone parts[1].
+                    Let mutable qi be 0.
+                    while qi < len(parts) - 1 {
+                        if qi > 0 {
+                            vcname = vcname + "::".
+                        }
+                        vcname = vcname + Clone parts[qi].
+                        qi = qi + 1.
+                    }
+                    vvname = Clone parts[len(parts) - 1].
                 } else {
                     if is_option_type(Clone scrut_ty) && (vpath == "Some" || vpath == "None") {
                         vcname = Clone scrut_ty.
@@ -3773,6 +4128,7 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
 // parameter and return types, so they are checked like declared functions,
 // and nested generic calls in the body create further instances.
 fn chk_fn_body(&mut p: P, idx: Integer) {
+    p.cur_mod = Clone p.fns[idx].mod.
     Let mutable env be new_env().
     Let mutable j be 0.
     while j < len(p.fns[idx].pnames) {
@@ -3793,6 +4149,7 @@ fn chk_fn_body(&mut p: P, idx: Integer) {
 fn check_prog(&mut p: P) {
     Let mutable i be 0.
     while i < len(p.recs) {
+        p.cur_mod = Clone p.recs[i].mod.
         let rname = Clone p.recs[i].name.
         Let mutable j be 0.
         while j < len(p.recs[i].fnames) {
@@ -3814,6 +4171,7 @@ fn check_prog(&mut p: P) {
     // choice validation
     i = 0.
     while i < len(p.choices) {
+        p.cur_mod = Clone p.choices[i].mod.
         let cname = Clone p.choices[i].name.
         Let mutable j be 0.
         while j < i {
@@ -3849,6 +4207,7 @@ fn check_prog(&mut p: P) {
     }
     i = 0.
     while i < len(p.fns) {
+        p.cur_mod = Clone p.fns[i].mod.
         let fname = Clone p.fns[i].name.
         Let mutable j be 0.
         while j < i {
@@ -3875,6 +4234,7 @@ fn check_prog(&mut p: P) {
         i = i + 1.
     }
     Let mutable checked be i.
+    p.cur_mod = "".
     Let mutable top_env be new_env().
     for each sid in Clone p.top do:
         chk_stmt(p, top_env, sid, "Unit").
@@ -5059,6 +5419,7 @@ fn emit_records(&mut p: P, &mut cg: Cg) {
     }
     ri = 0.
     while ri < len(p.recs) {
+        p.cur_mod = Clone p.recs[ri].mod.
         if len(p.recs[ri].tparams) == 0 {
             Let mutable decl be "struct " + Clone p.recs[ri].name + " {".
             Let mutable i be 0.
@@ -5072,6 +5433,7 @@ fn emit_records(&mut p: P, &mut cg: Cg) {
     }
     ri = 0.
     while ri < len(p.recs) {
+        p.cur_mod = Clone p.recs[ri].mod.
         if len(p.recs[ri].tparams) == 0 {
             Let mutable params be "".
             Let mutable assigns be "".
@@ -5094,6 +5456,7 @@ fn emit_records(&mut p: P, &mut cg: Cg) {
 }
 
 fn emit_fn(&mut p: P, &mut cg: Cg, fi: Integer) {
+    p.cur_mod = Clone p.fns[fi].mod.
     p.subst_params = Clone p.fns[fi].orig_tparams.
     p.subst_targs = Clone p.fns[fi].targs.
     let name = Clone p.fns[fi].name.
@@ -5210,7 +5573,24 @@ fn sh_valid_seg(s: String) -> Boolean {
     return true.
 }
 
-fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip_eof: Boolean) {
+// Canonical module identity from a relative module path: path separators
+// become single underscores, so `sub/util` is module `sub_util`.
+fn modid_of(rel: String) -> String {
+    Let mutable out be "".
+    Let mutable i be 0.
+    while i < len(rel) {
+        let ch = text::substring(rel, i, i + 1).
+        if ch == "/" || ch == "\\" {
+            out = out + "_".
+        } else {
+            out = out + ch.
+        }
+        i = i + 1.
+    }
+    return out.
+}
+
+fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip_eof: Boolean, mod_id: String) {
     if !fs::exists(file_path) {
         ctx.errors.push("error[E0120]: cannot read module '" + file_path + "'").
         return.
@@ -5220,7 +5600,18 @@ fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip
         ctx.errors.push("error[E0120]: cannot read module '" + file_path + "'").
         return.
     }
+    Let mutable known be false.
+    for each m in ctx.mods do:
+        if m == mod_id {
+            known = true.
+        }
+    End.
+    if !known {
+        ctx.mods.push(Clone mod_id).
+        ctx.paths.push(Clone file_path).
+    }
     Let mutable fp be new_p().
+    fp.origin = Clone mod_id.
     lex(Mutably borrow fp, src).
     Let mutable i be 0.
     let n = len(fp.toks).
@@ -5252,7 +5643,11 @@ fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip
                     i = k.
                     continue.
                 }
+                Let mutable as_name be "".
                 if k < n && text::lower(fp.toks[k].text) == "as" {
+                    if k + 1 < n {
+                        as_name = Clone fp.toks[k + 1].text.
+                    }
                     k = k + 2.
                 }
                 while k < n && !(fp.toks[k].kind == "op" && (fp.toks[k].text == "." || fp.toks[k].text == ";")) && fp.toks[k].kind != "eof" {
@@ -5337,9 +5732,16 @@ fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip
                     i = k.
                     continue.
                 }
+                let dep_mod = modid_of(Clone rel).
+                ctx.imp_from.push(Clone mod_id).
+                ctx.imp_to.push(Clone dep_mod).
+                if as_name != "" {
+                    ctx.alias_from.push(as_name).
+                    ctx.alias_to.push(Clone dep_mod).
+                }
                 ctx.stack.push(Clone dep_path).
                 ctx.imports.push(Clone dep_path).
-                sh_expand_tokens(Clone dep_path, Clone base_dir, ctx, true).
+                sh_expand_tokens(Clone dep_path, Clone base_dir, ctx, true, Clone dep_mod).
                 let _popped = ctx.stack.pop().
                 ctx.done.push(Clone dep_path).
                 i = k.
@@ -5405,17 +5807,24 @@ fn compile_main() -> Integer {
     }
     if has_mod {
         let base_dir = sh_parent_dir(Clone path).
-        Let mutable ctx be ModCtx { stack: no_strs(), done: no_strs(), imports: no_strs(), toks: no_toks(), errors: no_strs() }.
+        Let mutable ctx be ModCtx { stack: no_strs(), done: no_strs(), imports: no_strs(), toks: no_toks(), errors: no_strs(), mods: no_strs(), paths: no_strs(), alias_from: no_strs(), alias_to: no_strs(), imp_from: no_strs(), imp_to: no_strs() }.
         ctx.stack.push(Clone path).
-        sh_expand_tokens(Clone path, base_dir, Mutably borrow ctx, false).
+        sh_expand_tokens(Clone path, base_dir, Mutably borrow ctx, false, "").
         Let mutable p2 be new_p().
         p2.toks = Clone ctx.toks.
+        p2.mods = Clone ctx.mods.
+        p2.mod_paths = Clone ctx.paths.
+        p2.alias_from = Clone ctx.alias_from.
+        p2.alias_to = Clone ctx.alias_to.
+        p2.import_from = Clone ctx.imp_from.
+        p2.import_to = Clone ctx.imp_to.
         for each e in ctx.errors do:
             p2.errors.push(e).
         End.
         p = p2.
     }
     parse_prog(Mutably borrow p).
+    resolve_defs(Mutably borrow p).
     check_prog(Mutably borrow p).
     if len(p.errors) > 0 {
         for each e in Clone p.errors do:

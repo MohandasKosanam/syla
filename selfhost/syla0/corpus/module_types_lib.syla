@@ -1,0 +1,20 @@
+Edition 2026.
+Module Shapes.
+
+Define record Point with
+    x: Integer,
+    y: Integer
+End.
+
+Define record Box<T> with
+    item: T
+End.
+
+Define choice Shade with
+    Light,
+    Dark(Integer)
+End.
+
+fn sum_of(p: Point) -> Integer {
+    return p.x + p.y.
+}

@@ -1,0 +1,16 @@
+Edition 2026.
+Use module module_types_lib.
+
+let p: module_types_lib::Point be module_types_lib::Point { x: 2, y: 5 }.
+Yield module_types_lib::sum_of(Clone p).
+
+let b: module_types_lib::Box<Integer> be module_types_lib::Box { item: 7 }.
+Yield b.item.
+
+let s: module_types_lib::Shade be module_types_lib::Shade::Dark(9).
+Let mutable r be 0.
+match s {
+    case module_types_lib::Shade::Light => { r = 0. }
+    case module_types_lib::Shade::Dark(n) => { r = n. }
+}.
+Yield r.

@@ -1,0 +1,6 @@
+Edition 2026.
+Use module module_ns_a as A.
+Use module module_ns_b as B.
+
+Yield A::value() + B::value().
+Yield twice(5).

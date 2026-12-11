@@ -54,7 +54,7 @@ fn run_subset_compiler(input: &Path) -> (bool, String, String) {
 
 #[test]
 fn subset_compiler_lowers_valid_programs_to_c() {
-    for name in ["arith", "text", "records", "lists", "functions", "bigprogram", "choice", "option_result", "module_main", "float", "char", "bytes", "set", "setint", "map", "tuple", "tuple_destr", "map_entries", "inline_block", "record_dots", "generic_fn", "generic_record", "generic_choice", "generic_multi", "generic_nested", "generic_types"] {
+    for name in ["arith", "text", "records", "lists", "functions", "bigprogram", "choice", "option_result", "module_main", "float", "char", "bytes", "set", "setint", "map", "tuple", "tuple_destr", "map_entries", "inline_block", "record_dots", "generic_fn", "generic_record", "generic_choice", "generic_multi", "generic_nested", "generic_types", "module_alias", "module_types"] {
         let input = corpus(&format!("{name}.syla"));
         assert!(input.exists(), "missing corpus program {name}");
         let source = std::fs::read_to_string(&input).expect("read corpus program");
@@ -93,6 +93,8 @@ fn subset_compiler_reports_documented_diagnostics() {
         ("bad_reserved", "error[E1009]"),
         ("bad_variant", "error[E2001]"),
         ("bad_generic_arity", "error[E2058]"),
+        ("module_private", "error[E0225]"),
+        ("module_ambiguous", "error[E0201]"),
     ] {
         let input = corpus(&format!("{name}.syla"));
         assert!(input.exists(), "missing corpus program {name}");

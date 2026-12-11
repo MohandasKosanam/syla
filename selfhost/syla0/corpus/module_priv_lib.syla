@@ -1,0 +1,10 @@
+Edition 2026.
+Module Locked.
+
+private fn hidden() -> Integer {
+    return 5.
+}
+
+fn shown() -> Integer {
+    return 6.
+}
