@@ -1,0 +1,16 @@
+Edition 2026.
+
+fn total(xs: List<List<Integer>>) -> Integer {
+    Let mutable n be 0.
+    for each inner in Clone xs do:
+        n = n + len(inner).
+    End.
+    return n.
+}
+
+let xs: List<List<Integer>> = [[1, 2], [3]].
+Yield to_string(len(xs)).
+Yield to_string(total(Clone xs)).
+if len(xs) < 3 && total(Clone xs) > 2 {
+    Yield "small".
+}

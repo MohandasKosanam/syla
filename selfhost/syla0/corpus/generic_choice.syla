@@ -1,0 +1,18 @@
+Edition 2026.
+
+Define choice Maybe2<T> with
+    Empty,
+    Held(T)
+End.
+
+fn show(m: Maybe2<Integer>) -> Integer {
+    match m {
+        case Empty => { return 0. }
+        case Held(x) => { return x. }
+    }.
+    return 0.
+}
+
+let m = Maybe2::Held(7).
+Yield to_string(show(m)).
+Yield to_string(show(Maybe2::Empty)).

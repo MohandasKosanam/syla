@@ -1,0 +1,29 @@
+Edition 2026.
+
+// Regression: a '.' after an expression terminates the statement even when the
+// next statement starts on the same line inside a `{ ... }` block. A reserved
+// word can never be a field name, so `found = i. break.` is two statements.
+fn first_gap(n: Integer) -> Integer {
+    Let mutable i be 0.
+    Let mutable found be -1.
+    while i < n {
+        if i * i > n { found = i. break. }
+        i = i + 1.
+    }
+    return found.
+}
+
+fn skip_odds(n: Integer) -> Integer {
+    Let mutable total be 0.
+    Let mutable i be 0.
+    while i < n {
+        i = i + 1.
+        if i == 2 { continue. }
+        total = total + i.
+    }
+    return total.
+}
+
+Yield to_string(first_gap(20)).
+Yield to_string(skip_odds(5)).
+Yield to_string(first_gap(0)).

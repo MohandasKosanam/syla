@@ -1,0 +1,20 @@
+Edition 2026.
+
+fn first_of<T>(a: T, b: T) -> T {
+    return a.
+}
+
+fn echo_pair<T>(x: T) -> T {
+    return first_of(Clone x, Clone x).
+}
+
+fn as_text(v: Integer) -> String {
+    return "n=" + to_string(v).
+}
+
+Yield to_string(first_of(7, 9)).
+Yield first_of("left", "right").
+Yield to_string(echo_pair(42)).
+Yield echo_pair("nested").
+Yield to_string(first_of(1.5, 2.5)).
+Yield as_text(first_of(3, 4)).

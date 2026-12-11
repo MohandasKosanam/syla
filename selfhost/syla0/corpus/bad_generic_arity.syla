@@ -1,0 +1,8 @@
+Edition 2026.
+
+Define record Box<T> with
+    item: T
+End.
+
+let b: Box<Integer, String> = Box { item: 3 }.
+Yield to_string(b.item).

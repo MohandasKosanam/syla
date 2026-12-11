@@ -1,0 +1,23 @@
+Edition 2026.
+
+Define record Pt with
+    x: Integer
+End.
+
+Define record Box<T> with
+    item: T
+End.
+
+fn same<T>(a: T, b: T) -> T {
+    return a.
+}
+
+let p1 = Pt { x: 1 }.
+let p2 = Pt { x: 2 }.
+Yield to_string(same(Clone p1, Clone p2).x).
+
+let xs: List<Integer> = [1, 2, 3].
+Yield to_string(len(same(Clone xs, [4]))).
+Yield same("a", "b").
+let boxes: List<Box<Integer>> = [Box { item: 5 }, Box { item: 6 }].
+Yield to_string(boxes[1].item).

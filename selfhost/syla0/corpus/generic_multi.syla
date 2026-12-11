@@ -1,0 +1,17 @@
+Edition 2026.
+
+fn keep<A, B>(a: A, b: B) -> A {
+    return a.
+}
+
+fn depth<T>(x: T, n: Integer) -> Integer {
+    if n <= 0 {
+        return 0.
+    }
+    return 1 + depth(Clone x, n - 1).
+}
+
+Yield to_string(keep(1, "x")).
+Yield keep("s", 2).
+Yield to_string(depth(7, 3)).
+Yield to_string(depth("q", 2)).

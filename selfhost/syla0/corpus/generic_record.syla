@@ -1,0 +1,15 @@
+Edition 2026.
+
+Define record Box<T> with
+    item: T
+End.
+
+fn unbox(b: Box<Integer>) -> Integer {
+    return b.item.
+}
+
+let b = Box { item: 4 }.
+Yield to_string(unbox(b)).
+
+let n = Box { item: Box { item: 6 } }.
+Yield to_string(n.item.item).

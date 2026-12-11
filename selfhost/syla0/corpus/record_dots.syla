@@ -1,0 +1,20 @@
+Edition 2026.
+
+Define record Pair with
+    first: Integer,
+    second: Integer
+End.
+
+fn bump(mutably borrow p: Pair) {
+    p.first = p.first + 1.
+    p.second = p.second + 1.
+}
+
+let mutable p = Pair { first: 1, second: 2 }.
+bump(p).
+Yield to_string(p.first) + "," + to_string(p.second).
+Let mutable i = 0.
+while i < 3 {
+    i = i + 1.
+}
+Yield to_string(i).

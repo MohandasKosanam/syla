@@ -46,6 +46,9 @@ End.
 
 Define record FnDef with
     name: String,
+    tparams: List<String>,
+    orig_tparams: List<String>,
+    targs: List<String>,
     pnames: List<String>,
     ptypes: List<String>,
     pret: String,
@@ -54,12 +57,14 @@ End.
 
 Define record RecDef with
     name: String,
+    tparams: List<String>,
     fnames: List<String>,
     ftypes: List<String>
 End.
 
 Define record ChoiceDef with
     name: String,
+    tparams: List<String>,
     vnames: List<String>,
     vpayloads: List<String>
 End.
@@ -82,7 +87,9 @@ Define record P with
     top: List<Integer>,
     errors: List<String>,
     pos: Integer,
-    depth: Integer
+    depth: Integer,
+    subst_params: List<String>,
+    subst_targs: List<String>
 End.
 
 Define record Env with
@@ -152,6 +159,8 @@ fn new_p() -> P {
         errors: no_strs(),
         pos: 0,
         depth: 0,
+        subst_params: no_strs(),
+        subst_targs: no_strs(),
     }.
 }
 
@@ -542,9 +551,33 @@ fn parse_type(&mut p: P) -> String {
     }
     if p_is(p, "<") {
         p_adv(p).
-        let inner = parse_type(p).
+        Let mutable args: List<String> be [].
+        if !p_is(p, ">") {
+            args.push(parse_type(p)).
+            while p_is(p, ",") {
+                p_adv(p).
+                if !p_is(p, ">") {
+                    args.push(parse_type(p)).
+                }
+            }
+        }
         p_expect(p, ">").
-        return "List<" + inner + ">".
+        // Generic record/choice monomorphisation
+        if rec_index(p, Clone base) >= 0 && len(p.recs[rec_index(p, Clone base)].tparams) > 0 {
+            return ensure_concrete_rec(p, Clone base, Clone args).
+        }
+        if choice_index(p, Clone base) >= 0 && len(p.choices[choice_index(p, Clone base)].tparams) > 0 {
+            return ensure_concrete_choice(p, Clone base, Clone args).
+        }
+        Let mutable out be base + "<".
+        Let mutable j be 0.
+        while j < len(args) {
+            if j > 0 { out = out + ",". }
+            out = out + Clone args[j].
+            j = j + 1.
+        }
+        out = out + ">".
+        return out.
     }
     return base.
 }
@@ -693,6 +726,48 @@ fn parse_primary(&mut p: P) -> Integer {
         let word = ptext(p).
         p_adv(p).
         Let mutable name be word.
+        Let mutable targs: List<String> be [].
+        if p_is(p, "<") {
+            // lookahead: only treat as generic type args if a '(' follows the matching '>'
+            Let mutable depth be 0.
+            Let mutable j be p.pos.
+            Let mutable found be false.
+            while j < len(p.toks) {
+                if p.toks[j].text == "<" {
+                    depth = depth + 1.
+                } else if p.toks[j].text == ">" {
+                    depth = depth - 1.
+                    if depth == 0 {
+                        if j + 1 < len(p.toks) && (p.toks[j + 1].text == "(" || p.toks[j + 1].text == "{" || p.toks[j + 1].text == "::") {
+                            found = true.
+                        }
+                        break.
+                    }
+                }
+                j = j + 1.
+            }
+            if found {
+                p_adv(p).
+                Let mutable tgo be true.
+                while tgo && !p_at_end(p) && !p_is(p, ">") {
+                    targs.push(parse_type(p)).
+                    if p_is(p, ",") { p_adv(p). }
+                    else { tgo = false. }
+                }
+                p_expect(p, ">").
+                if p_is(p, "::") && len(targs) > 0 {
+                    Let mutable gn be Clone name + "<".
+                    Let mutable gi be 0.
+                    while gi < len(targs) {
+                        if gi > 0 { gn = gn + ",". }
+                        gn = gn + Clone targs[gi].
+                        gi = gi + 1.
+                    }
+                    gn = gn + ">".
+                    name = gn.
+                }
+            }
+        }
         while p_is(p, "::") {
             p_adv(p).
             let part = ptext(p).
@@ -701,10 +776,21 @@ fn parse_primary(&mut p: P) -> Integer {
         }
         if p_is(p, "(") {
             let args = parse_args(p).
-            return add_expr(p, Expr { tag: "call", sval: name, ty: "", ival: 0, kids: args, names: no_strs() }).
+            return add_expr(p, Expr { tag: "call", sval: name, ty: "", ival: 0, kids: args, names: targs }).
         }
         if p_is(p, "{") && is_upper_start(name) {
-            return parse_record_lit(p, name).
+            Let mutable rname be Clone name.
+            if len(targs) > 0 {
+                rname = rname + "<".
+                Let mutable ti be 0.
+                while ti < len(targs) {
+                    if ti > 0 { rname = rname + ",". }
+                    rname = rname + Clone targs[ti].
+                    ti = ti + 1.
+                }
+                rname = rname + ">".
+            }
+            return parse_record_lit(p, rname).
         }
         if name == "true" || name == "True" {
             return add_expr(p, Expr { tag: "bool", sval: "", ty: "", ival: 1, kids: no_ints(), names: no_strs() }).
@@ -729,6 +815,15 @@ fn pkind_next(&mut p: P) -> String {
         idx = n - 1.
     }
     return Clone p.toks[idx].kind.
+}
+
+fn ptext_next(&mut p: P) -> String {
+    let n = len(p.toks).
+    Let mutable idx be p.pos + 1.
+    if idx >= n {
+        idx = n - 1.
+    }
+    return Clone p.toks[idx].text.
 }
 
 fn pline_next(&mut p: P) -> Integer {
@@ -756,8 +851,13 @@ fn p_term_ahead(&mut p: P) -> Boolean {
 
 // A '.' is a field/method access only when an identifier follows it on the same
 // line; otherwise it terminates the statement (SYLA/0 lexical rule).
+// A reserved word can never be a field name, so `x. break.` terminates the
+// statement for `x` and starts a `break` statement.
 fn p_is_field_dot(&mut p: P) -> Boolean {
     if pkind_next(p) != "id" && pkind_next(p) != "int" {
+        return false.
+    }
+    if pkind_next(p) == "id" && is_reserved(ptext_next(p)) {
         return false.
     }
     return pline_next(p) == pline(p).
@@ -1219,6 +1319,19 @@ fn parse_record(&mut p: P) {
         diag(p, "E1009", "reserved word '" + Clone name + "' cannot be used as a record name", pline(p), pcol(p)).
     }
     p_adv(p).
+    Let mutable tparams: List<String> be [].
+    if p_is(p, "<") {
+        p_adv(p).
+        Let mutable tgo be true.
+        while tgo && !p_at_end(p) && !p_is(p, ">") {
+            let tp = ptext(p).
+            tparams.push(tp).
+            p_adv(p).
+            if p_is(p, ",") { p_adv(p). }
+            else { tgo = false. }
+        }
+        p_expect(p, ">").
+    }
     p_accept(p, "with").
     Let mutable fnames: List<String> be [].
     Let mutable ftypes: List<String> be [].
@@ -1241,7 +1354,7 @@ fn parse_record(&mut p: P) {
     }
     p_expect(p, "end").
     p_term(p).
-    p.recs.push(RecDef { name: name, fnames: fnames, ftypes: ftypes }).
+    p.recs.push(RecDef { name: name, tparams: tparams, fnames: fnames, ftypes: ftypes }).
 }
 
 fn parse_fn(&mut p: P) {
@@ -1251,6 +1364,19 @@ fn parse_fn(&mut p: P) {
         diag(p, "E1009", "reserved word '" + Clone name + "' cannot be used as a function name", pline(p), pcol(p)).
     }
     p_adv(p).
+    Let mutable tparams: List<String> be [].
+    if p_is(p, "<") {
+        p_adv(p).
+        Let mutable tgo be true.
+        while tgo && !p_at_end(p) && !p_is(p, ">") {
+            let tp = ptext(p).
+            tparams.push(tp).
+            p_adv(p).
+            if p_is(p, ",") { p_adv(p). }
+            else { tgo = false. }
+        }
+        p_expect(p, ">").
+    }
     p_expect(p, "(").
     Let mutable pnames: List<String> be [].
     Let mutable ptypes: List<String> be [].
@@ -1292,7 +1418,7 @@ fn parse_fn(&mut p: P) {
         pret = parse_type(p).
     }
     let body = parse_block(p).
-    p.fns.push(FnDef { name: name, pnames: pnames, ptypes: ptypes, pret: pret, body: body }).
+    p.fns.push(FnDef { name: name, tparams: Clone tparams, orig_tparams: Clone tparams, targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: pret, body: body }).
 }
 
 fn parse_choice(&mut p: P) {
@@ -1302,6 +1428,19 @@ fn parse_choice(&mut p: P) {
         diag(p, "E1009", "reserved word '" + Clone name + "' cannot be used as a choice name", pline(p), pcol(p)).
     }
     p_adv(p).
+    Let mutable tparams: List<String> be [].
+    if p_is(p, "<") {
+        p_adv(p).
+        Let mutable tgo be true.
+        while tgo && !p_at_end(p) && !p_is(p, ">") {
+            let tp = ptext(p).
+            tparams.push(tp).
+            p_adv(p).
+            if p_is(p, ",") { p_adv(p). }
+            else { tgo = false. }
+        }
+        p_expect(p, ">").
+    }
     p_accept(p, "with").
     Let mutable vnames: List<String> be [].
     Let mutable vpayloads: List<String> be [].
@@ -1341,7 +1480,7 @@ fn parse_choice(&mut p: P) {
     }
     p_expect(p, "end").
     p_term(p).
-    p.choices.push(ChoiceDef { name: name, vnames: vnames, vpayloads: vpayloads }).
+    p.choices.push(ChoiceDef { name: name, tparams: tparams, vnames: vnames, vpayloads: vpayloads }).
 }
 
 fn parse_prog(&mut p: P) {
@@ -1390,10 +1529,421 @@ fn parse_prog(&mut p: P) {
 }
 // ---------------------------------------------------------------- symbol tables
 
-fn rec_index(&mut p: P, name: String) -> Integer {
+fn split_top_commas(s: String) -> List<String> {
+    Let mutable out: List<String> be [].
+    Let mutable depth be 0.
+    Let mutable cur be "".
+    Let mutable i be 0.
+    while i < len(s) {
+        let ch = text::substring(s, i, i + 1).
+        if ch == "<" {
+            depth = depth + 1.
+            cur = cur + ch.
+        } else if ch == ">" {
+            depth = depth - 1.
+            cur = cur + ch.
+        } else if ch == "," && depth == 0 {
+            out.push(text::trim(cur)).
+            cur = "".
+        } else {
+            cur = cur + ch.
+        }
+        i = i + 1.
+    }
+    if text::trim(cur) != "" {
+        out.push(text::trim(cur)).
+    }
+    return out.
+}
+
+fn subst_type(ty: String, params: List<String>, targs: List<String>) -> String {
+    // If ty is a bare type param.
+    Let mutable i be 0.
+    while i < len(params) {
+        if ty == params[i] {
+            if i < len(targs) && targs[i] != "" {
+                return Clone targs[i].
+            }
+            return Clone ty.
+        }
+        i = i + 1.
+    }
+    // Composite types.
+    if text::starts_with(ty, "List<") && text::ends_with(ty, ">") {
+        let inner = text::substring(ty, 5, len(ty) - 1).
+        return "List<" + subst_type(Clone inner, Clone params, Clone targs) + ">".
+    }
+    if text::starts_with(ty, "Set<") && text::ends_with(ty, ">") {
+        let inner = text::substring(ty, 4, len(ty) - 1).
+        return "Set<" + subst_type(Clone inner, Clone params, Clone targs) + ">".
+    }
+    if text::starts_with(ty, "Option<") && text::ends_with(ty, ">") {
+        let inner = text::substring(ty, 7, len(ty) - 1).
+        return "Option<" + subst_type(Clone inner, Clone params, Clone targs) + ">".
+    }
+    if text::starts_with(ty, "Map<") && text::ends_with(ty, ">") {
+        let inner = text::substring(ty, 4, len(ty) - 1).
+        let parts = split_top_commas(Clone inner).
+        if len(parts) == 2 {
+            return "Map<" + subst_type(Clone parts[0], Clone params, Clone targs) + "," + subst_type(Clone parts[1], Clone params, Clone targs) + ">".
+        }
+    }
+    if text::starts_with(ty, "Result<") && text::ends_with(ty, ">") {
+        let inner = text::substring(ty, 7, len(ty) - 1).
+        let parts = split_top_commas(Clone inner).
+        if len(parts) == 2 {
+            return "Result<" + subst_type(Clone parts[0], Clone params, Clone targs) + "," + subst_type(Clone parts[1], Clone params, Clone targs) + ">".
+        }
+    }
+    if text::starts_with(ty, "Tuple<") && text::ends_with(ty, ">") {
+        let inner = text::substring(ty, 6, len(ty) - 1).
+        let parts = split_top_commas(Clone inner).
+        Let mutable out be "Tuple<".
+        Let mutable j be 0.
+        while j < len(parts) {
+            if j > 0 { out = out + ",". }
+            out = out + subst_type(Clone parts[j], Clone params, Clone targs).
+            j = j + 1.
+        }
+        out = out + ">".
+        return out.
+    }
+    // Generic record/choice or any Foo<...>.
+    if text::contains(ty, "<") && text::ends_with(ty, ">") {
+        let base = base_type_name(Clone ty).
+        let open = text::index_of(ty, "<").unwrap_or(0).
+        let inner = text::substring(ty, open + 1, len(ty) - 1).
+        let parts = split_top_commas(Clone inner).
+        Let mutable out be base + "<".
+        Let mutable j be 0.
+        while j < len(parts) {
+            if j > 0 { out = out + ",". }
+            out = out + subst_type(Clone parts[j], Clone params, Clone targs).
+            j = j + 1.
+        }
+        out = out + ">".
+        return out.
+    }
+    return Clone ty.
+}
+
+fn mangle_type(ty: String) -> String {
+    Let mutable out be "".
+    Let mutable i be 0.
+    while i < len(ty) {
+        let ch = text::substring(ty, i, i + 1).
+        if len(ch) == 1 && text::contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", Clone ch) {
+            out = out + ch.
+        } else {
+            out = out + "_".
+        }
+        i = i + 1.
+    }
+    return out.
+}
+
+fn clone_expr(mutably borrow p: P, eid: Integer, params: List<String>, targs: List<String>) -> Integer {
+    let tag = Clone p.exprs[eid].tag.
+    let sval = Clone p.exprs[eid].sval.
+    let ty = subst_type(Clone p.exprs[eid].ty, Clone params, Clone targs).
+    let ival = p.exprs[eid].ival.
+    // clone kids
+    Let mutable kids: List<Integer> be [].
+    Let mutable i be 0.
+    while i < len(p.exprs[eid].kids) {
+        let kid = p.exprs[eid].kids[i].
+        kids.push(clone_expr(p, kid, Clone params, Clone targs)).
+        i = i + 1.
+    }
+    // clone names (substitute type strings)
+    Let mutable names: List<String> be [].
+    i = 0.
+    while i < len(p.exprs[eid].names) {
+        names.push(subst_type(Clone p.exprs[eid].names[i], Clone params, Clone targs)).
+        i = i + 1.
+    }
+    return add_expr(p, Expr { tag: tag, sval: sval, ty: ty, ival: ival, kids: kids, names: names }).
+}
+
+fn clone_stmt_list(mutably borrow p: P, body: List<Integer>, params: List<String>, targs: List<String>) -> List<Integer> {
+    Let mutable out: List<Integer> be [].
+    Let mutable i be 0.
+    while i < len(body) {
+        out.push(clone_stmt(p, body[i], Clone params, Clone targs)).
+        i = i + 1.
+    }
+    return out.
+}
+
+fn clone_stmt(mutably borrow p: P, sid: Integer, params: List<String>, targs: List<String>) -> Integer {
+    let tag = Clone p.stmts[sid].tag.
+    let sval = Clone p.stmts[sid].sval.
+    let sval2 = Clone p.stmts[sid].sval2.
+    let ty = subst_type(Clone p.stmts[sid].ty, Clone params, Clone targs).
+    let ival = p.stmts[sid].ival.
+    Let mutable kids: List<Integer> be [].
+    Let mutable i be 0.
+    while i < len(p.stmts[sid].kids) {
+        let kid = p.stmts[sid].kids[i].
+        kids.push(clone_expr(p, kid, Clone params, Clone targs)).
+        i = i + 1.
+    }
+    let body = clone_stmt_list(p, Clone p.stmts[sid].body, Clone params, Clone targs).
+    let body2 = clone_stmt_list(p, Clone p.stmts[sid].body2, Clone params, Clone targs).
+    return add_stmt(p, Stmt { tag: tag, sval: sval, sval2: sval2, ty: ty, ival: ival, kids: kids, body: body, body2: body2 }).
+}
+
+fn base_type_name(ty: String) -> String {
+    Let mutable i be 0.
+    while i < len(ty) {
+        if text::substring(ty, i, i + 1) == "<" {
+            return text::substring(ty, 0, i).
+        }
+        i = i + 1.
+    }
+    return Clone ty.
+}
+
+fn generic_type_args(ty: String) -> List<String> {
+    Let mutable out: List<String> be [].
+    Let mutable lt be -1.
+    Let mutable i be 0.
+    while i < len(ty) {
+        if text::substring(ty, i, i + 1) == "<" {
+            lt = i.
+            break.
+        }
+        i = i + 1.
+    }
+    if lt < 0 { return out. }
+    // find matching >
+    Let mutable depth be 0.
+    Let mutable j be lt.
+    Let mutable gt be -1.
+    while j < len(ty) {
+        let c = text::substring(ty, j, j + 1).
+        if c == "<" { depth = depth + 1. }
+        else if c == ">" {
+            depth = depth - 1.
+            if depth == 0 { gt = j. break. }
+        }
+        j = j + 1.
+    }
+    if gt < 0 { return out. }
+    let inner = text::substring(ty, lt + 1, gt).
+    // split top-level commas
+    Let mutable start be 0.
+    Let mutable d be 0.
+    Let mutable k be 0.
+    while k < len(inner) {
+        let c = text::substring(inner, k, k + 1).
+        if c == "<" { d = d + 1. }
+        else if c == ">" { d = d - 1. }
+        else if c == "," && d == 0 {
+            out.push(text::trim(text::substring(inner, start, k))).
+            start = k + 1.
+        }
+        k = k + 1.
+    }
+    if start <= len(inner) {
+        let last = text::trim(text::substring(inner, start, len(inner))).
+        if last != "" { out.push(last). }
+    }
+    return out.
+}
+
+
+
+// Resolve the concrete type name of a record literal written without type
+// arguments, e.g. `Box { item: 3 }`. The expected type wins; otherwise the
+// written field values determine the type arguments.
+fn rec_literal_name(&mut p: P, &mut env: Env, eid: Integer, rname0: String, expected: String) -> String {
+    if len(generic_type_args(Clone rname0)) > 0 {
+        return Clone rname0.
+    }
+    let rbase = base_type_name(Clone rname0).
+    let rt = rec_index(p, Clone rbase).
+    if rt < 0 || len(p.recs[rt].tparams) == 0 {
+        return Clone rname0.
+    }
+    if text::starts_with(Clone expected, Clone rbase + "__") && rec_index(p, Clone expected) >= 0 {
+        p.exprs[eid].sval = Clone expected.
+        return Clone expected.
+    }
+    let rtps = Clone p.recs[rt].tparams.
+    Let mutable rtargs: List<String> be [].
+    Let mutable rti be 0.
+    while rti < len(rtps) {
+        rtargs.push("").
+        rti = rti + 1.
+    }
+    rti = 0.
+    while rti < len(p.recs[rt].fnames) {
+        let pos_r = name_pos(p, eid, Clone p.recs[rt].fnames[rti]).
+        if pos_r >= 0 {
+            let rat = chk_expr(p, env, ekid(p, eid, pos_r), "").
+            rtargs = match_type_list(Clone p.recs[rt].ftypes[rti], Clone rat, Clone rtps, Clone rtargs).
+        }
+        rti = rti + 1.
+    }
+    Let mutable rmiss be false.
+    rti = 0.
+    while rti < len(rtargs) {
+        if rtargs[rti] == "" || type_mentions_param(p, Clone rtargs[rti]) {
+            rmiss = true.
+        }
+        rti = rti + 1.
+    }
+    if rmiss {
+        diag(p, "E2061", "cannot infer the type arguments of record '" + Clone rbase + "'; write them in the type annotation", pline(p), pcol(p)).
+        return "Error".
+    }
+    let out = ensure_concrete_rec(p, Clone rbase, Clone rtargs).
+    p.exprs[eid].sval = Clone out.
+    return Clone out.
+}
+
+// Resolve the concrete type name of a choice variant written without type
+// arguments, e.g. `Maybe2::Held(5)`. The expected type wins; otherwise the
+// payload arguments determine the type arguments.
+fn choice_variant_name(&mut p: P, &mut env: Env, eid: Integer, cname0: String, vname: String, expected: String) -> String {
+    let cargs = generic_type_args(Clone cname0).
+    let cbase = base_type_name(Clone cname0).
+    if len(cargs) > 0 {
+        let out0 = ensure_concrete_choice(p, Clone cbase, Clone cargs).
+        p.exprs[eid].sval = Clone out0 + "::" + Clone vname.
+        return Clone out0.
+    }
+    if text::starts_with(Clone expected, Clone cbase + "__") && choice_index(p, Clone expected) >= 0 {
+        p.exprs[eid].sval = Clone expected + "::" + Clone vname.
+        return Clone expected.
+    }
+    let ci = choice_index(p, Clone cbase).
+    if ci < 0 {
+        return Clone cname0.
+    }
+    let ctps = Clone p.choices[ci].tparams.
+    Let mutable ctargs: List<String> be [].
+    Let mutable cti be 0.
+    while cti < len(ctps) {
+        ctargs.push("").
+        cti = cti + 1.
+    }
+    let vi = choice_variant_index(p, ci, Clone vname).
+    if vi >= 0 {
+        let pl = Clone p.choices[ci].vpayloads[vi].
+        if pl != "" {
+            let pts = text::split(pl, ",").
+            let n = ekid_count(p, eid).
+            Let mutable cai be 0.
+            while cai < len(pts) && cai < n {
+                let cat = chk_expr(p, env, ekid(p, eid, cai), "").
+                ctargs = match_type_list(text::trim(Clone pts[cai]), Clone cat, Clone ctps, Clone ctargs).
+                cai = cai + 1.
+            }
+        }
+    }
+    Let mutable cmiss be false.
+    cti = 0.
+    while cti < len(ctargs) {
+        if ctargs[cti] == "" || type_mentions_param(p, Clone ctargs[cti]) {
+            cmiss = true.
+        }
+        cti = cti + 1.
+    }
+    if cmiss {
+        diag(p, "E2061", "cannot infer the type arguments of choice '" + Clone cbase + "'; write them in the type annotation", pline(p), pcol(p)).
+        return "Error".
+    }
+    let out = ensure_concrete_choice(p, Clone cbase, Clone ctargs).
+    p.exprs[eid].sval = Clone out + "::" + Clone vname.
+    return Clone out.
+}
+
+fn ensure_concrete_rec(&mut p: P, base: String, targs: List<String>) -> String {
+    Let mutable ri be rec_index(p, Clone base).
+    if ri < 0 { return Clone base. }
+    if len(p.recs[ri].tparams) == 0 { return Clone base. }
+    if len(targs) != len(p.recs[ri].tparams) {
+        diag(p, "E2058", "generic record '" + Clone base + "' expects " + to_string(len(p.recs[ri].tparams)) + " type arguments, found " + to_string(len(targs)), 1, 1).
+        return "Error".
+    }
+    Let mutable mname be Clone base.
+    Let mutable ti be 0.
+    while ti < len(targs) {
+        mname = mname + "__" + mangle_type(Clone targs[ti]).
+        ti = ti + 1.
+    }
+    // already exists?
     Let mutable i be 0.
     while i < len(p.recs) {
-        if p.recs[i].name == name {
+        if p.recs[i].name == mname {
+            return Clone mname.
+        }
+        i = i + 1.
+    }
+    // create concrete
+    Let mutable fnames: List<String> be Clone p.recs[ri].fnames.
+    Let mutable ftypes: List<String> be [].
+    Let mutable fi be 0.
+    while fi < len(p.recs[ri].ftypes) {
+        ftypes.push(subst_type(Clone p.recs[ri].ftypes[fi], Clone p.recs[ri].tparams, Clone targs)).
+        fi = fi + 1.
+    }
+    p.recs.push(RecDef { name: Clone mname, tparams: no_strs(), fnames: fnames, ftypes: ftypes }).
+    return Clone mname.
+}
+
+fn ensure_concrete_choice(&mut p: P, base: String, targs: List<String>) -> String {
+    Let mutable ci be choice_index(p, Clone base).
+    if ci < 0 { return Clone base. }
+    if len(p.choices[ci].tparams) == 0 { return Clone base. }
+    if len(targs) != len(p.choices[ci].tparams) {
+        diag(p, "E2059", "generic choice '" + Clone base + "' expects " + to_string(len(p.choices[ci].tparams)) + " type arguments, found " + to_string(len(targs)), 1, 1).
+        return "Error".
+    }
+    Let mutable mname be Clone base.
+    Let mutable ti be 0.
+    while ti < len(targs) {
+        mname = mname + "__" + mangle_type(Clone targs[ti]).
+        ti = ti + 1.
+    }
+    Let mutable i be 0.
+    while i < len(p.choices) {
+        if p.choices[i].name == mname {
+            return Clone mname.
+        }
+        i = i + 1.
+    }
+    Let mutable vnames: List<String> be Clone p.choices[ci].vnames.
+    Let mutable vpayloads: List<String> be [].
+    Let mutable vi be 0.
+    while vi < len(p.choices[ci].vpayloads) {
+        let pl = Clone p.choices[ci].vpayloads[vi].
+        if pl == "" {
+            vpayloads.push("").
+        } else {
+            let pts = text::split(pl, ",").
+            Let mutable out be "".
+            Let mutable ti2 be 0.
+            while ti2 < len(pts) {
+                if ti2 > 0 { out = out + ",". }
+                out = out + subst_type(text::trim(Clone pts[ti2]), Clone p.choices[ci].tparams, Clone targs).
+                ti2 = ti2 + 1.
+            }
+            vpayloads.push(out).
+        }
+        vi = vi + 1.
+    }
+    p.choices.push(ChoiceDef { name: Clone mname, tparams: no_strs(), vnames: vnames, vpayloads: vpayloads }).
+    return Clone mname.
+}
+
+fn rec_index(&mut p: P, name: String) -> Integer {
+    let bn = base_type_name(Clone name).
+    Let mutable i be 0.
+    while i < len(p.recs) {
+        if p.recs[i].name == bn {
             return i.
         }
         i = i + 1.
@@ -1402,9 +1952,10 @@ fn rec_index(&mut p: P, name: String) -> Integer {
 }
 
 fn choice_index(&mut p: P, name: String) -> Integer {
+    let bn = base_type_name(Clone name).
     Let mutable i be 0.
     while i < len(p.choices) {
-        if p.choices[i].name == name {
+        if p.choices[i].name == bn {
             return i.
         }
         i = i + 1.
@@ -1611,8 +2162,48 @@ fn result_err(ty: String) -> String {
     return text::trim(text::substring(rest, comma + 1, len(rest))).
 }
 
+fn is_type_param_name(mutably borrow p: P, name: String) -> Boolean {
+    Let mutable i be 0.
+    while i < len(p.fns) {
+        Let mutable j be 0.
+        while j < len(p.fns[i].tparams) {
+            if p.fns[i].tparams[j] == name {
+                return true.
+            }
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.recs) {
+        Let mutable j be 0.
+        while j < len(p.recs[i].tparams) {
+            if p.recs[i].tparams[j] == name {
+                return true.
+            }
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.choices) {
+        Let mutable j be 0.
+        while j < len(p.choices[i].tparams) {
+            if p.choices[i].tparams[j] == name {
+                return true.
+            }
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
 fn type_ok(&mut p: P, ty: String) -> Boolean {
     if ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Bytes" || ty == "Unit" {
+        return true.
+    }
+    if is_type_param_name(Clone p, Clone ty) {
         return true.
     }
     if is_list_type(Clone ty) {
@@ -1639,10 +2230,35 @@ fn type_ok(&mut p: P, ty: String) -> Boolean {
     if is_result_type(Clone ty) {
         return type_ok(p, result_ok(Clone ty)) && type_ok(p, result_err(Clone ty)).
     }
-    if rec_index(p, Clone ty) >= 0 {
+    let ri = rec_index(p, Clone ty).
+    if ri >= 0 {
+        let r = Clone p.recs[ri].
+        if len(r.tparams) > 0 {
+            let args = generic_type_args(Clone ty).
+            if len(args) != len(r.tparams) { return false. }
+            Let mutable ai be 0.
+            while ai < len(args) {
+                if !type_ok(p, Clone args[ai]) { return false. }
+                ai = ai + 1.
+            }
+        }
         return true.
     }
-    return choice_index(p, Clone ty) >= 0.
+    let ci = choice_index(p, Clone ty).
+    if ci >= 0 {
+        let c = Clone p.choices[ci].
+        if len(c.tparams) > 0 {
+            let args = generic_type_args(Clone ty).
+            if len(args) != len(c.tparams) { return false. }
+            Let mutable ai be 0.
+            while ai < len(args) {
+                if !type_ok(p, Clone args[ai]) { return false. }
+                ai = ai + 1.
+            }
+        }
+        return true.
+    }
+    return false.
 }
 
 fn env_lookup(&mut env: Env, name: String) -> String {
@@ -1683,7 +2299,7 @@ fn esval(&mut p: P, eid: Integer) -> String {
 }
 
 fn etype(&mut p: P, eid: Integer) -> String {
-    return Clone p.exprs[eid].ty.
+    return subst_type(Clone p.exprs[eid].ty, Clone p.subst_params, Clone p.subst_targs).
 }
 
 fn ekid(&mut p: P, eid: Integer, i: Integer) -> Integer {
@@ -1902,6 +2518,130 @@ fn chk_bin(&mut p: P, &mut env: Env, eid: Integer) -> String {
     return "Integer".
 }
 
+fn match_type_list(formal: String, actual: String, params: List<String>, targs: List<String>) -> List<String> {
+    // formal is a bare type param
+    Let mutable pi be 0.
+    while pi < len(params) {
+        if formal == params[pi] {
+            if pi < len(targs) && targs[pi] == "" {
+                Let mutable nt be Clone targs.
+                nt[pi] = Clone actual.
+                return nt.
+            }
+            return Clone targs.
+        }
+        pi = pi + 1.
+    }
+    if text::starts_with(formal, "List<") && text::starts_with(actual, "List<") {
+        return match_type_list(elem_type(Clone formal), elem_type(Clone actual), Clone params, Clone targs).
+    }
+    if text::starts_with(formal, "Set<") && text::starts_with(actual, "Set<") {
+        return match_type_list(set_elem(Clone formal), set_elem(Clone actual), Clone params, Clone targs).
+    }
+    if text::starts_with(formal, "Option<") && text::starts_with(actual, "Option<") {
+        return match_type_list(option_elem(Clone formal), option_elem(Clone actual), Clone params, Clone targs).
+    }
+    if text::starts_with(formal, "Map<") && text::starts_with(actual, "Map<") {
+        Let mutable t1 be match_type_list(map_key(Clone formal), map_key(Clone actual), Clone params, Clone targs).
+        return match_type_list(map_value(Clone formal), map_value(Clone actual), Clone params, Clone t1).
+    }
+    if text::starts_with(formal, "Result<") && text::starts_with(actual, "Result<") {
+        Let mutable t1 be match_type_list(result_ok(Clone formal), result_ok(Clone actual), Clone params, Clone targs).
+        return match_type_list(result_err(Clone formal), result_err(Clone actual), Clone params, Clone t1).
+    }
+    if text::starts_with(formal, "Tuple<") && text::starts_with(actual, "Tuple<") {
+        let fe = tuple_elems(Clone formal).
+        let ae = tuple_elems(Clone actual).
+        Let mutable tcur be Clone targs.
+        if len(fe) == len(ae) {
+            Let mutable i be 0.
+            while i < len(fe) {
+                tcur = match_type_list(Clone fe[i], Clone ae[i], Clone params, Clone tcur).
+                i = i + 1.
+            }
+        }
+        return tcur.
+    }
+    let fb = base_type_name(Clone formal).
+    let ab = base_type_name(Clone actual).
+    if fb == ab && text::contains(formal, "<") && text::contains(actual, "<") {
+        let fparts = split_top_commas(text::substring(formal, len(fb) + 1, len(formal) - 1)).
+        let aparts = split_top_commas(text::substring(actual, len(ab) + 1, len(actual) - 1)).
+        Let mutable tcur be Clone targs.
+        if len(fparts) == len(aparts) {
+            Let mutable j be 0.
+            while j < len(fparts) {
+                tcur = match_type_list(Clone fparts[j], Clone aparts[j], Clone params, Clone tcur).
+                j = j + 1.
+            }
+        }
+        return tcur.
+    }
+    return Clone targs.
+}
+
+// True when `w` occurs in `s` as a whole name (not as part of a longer name).
+fn contains_word(s: String, w: String) -> Boolean {
+    if w == "" {
+        return false.
+    }
+    Let mutable i be 0.
+    while i + len(w) <= len(s) {
+        if text::substring(s, i, i + len(w)) == w {
+            Let mutable ok be true.
+            if i > 0 && is_alnum(text::substring(s, i - 1, i)) {
+                ok = false.
+            }
+            if i + len(w) < len(s) && is_alnum(text::substring(s, i + len(w), i + len(w) + 1)) {
+                ok = false.
+            }
+            if ok {
+                return true.
+            }
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
+// True when `ty` still mentions a type parameter of any generic declaration.
+fn type_mentions_param(mutably borrow p: P, ty: String) -> Boolean {
+    Let mutable i be 0.
+    while i < len(p.fns) {
+        Let mutable j be 0.
+        while j < len(p.fns[i].tparams) {
+            if contains_word(Clone ty, Clone p.fns[i].tparams[j]) {
+                return true.
+            }
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.recs) {
+        Let mutable j be 0.
+        while j < len(p.recs[i].tparams) {
+            if contains_word(Clone ty, Clone p.recs[i].tparams[j]) {
+                return true.
+            }
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.choices) {
+        Let mutable j be 0.
+        while j < len(p.choices[i].tparams) {
+            if contains_word(Clone ty, Clone p.choices[i].tparams[j]) {
+                return true.
+            }
+            j = j + 1.
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
 fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String {
     let name = esval(p, eid).
     let n = ekid_count(p, eid).
@@ -1925,6 +2665,12 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
         if len(parts) == 2 {
             cname = Clone parts[0].
             vname = Clone parts[1].
+            if choice_index(p, Clone cname) >= 0 && len(p.choices[choice_index(p, Clone cname)].tparams) > 0 {
+                cname = choice_variant_name(p, env, eid, Clone cname, Clone vname, Clone expected).
+                if cname == "Error" {
+                    return "Error".
+                }
+            }
         }
     } else if name == "Some" && n == 1 {
         let at = chk_expr(p, env, ekid(p, eid, 0), "").
@@ -2024,9 +2770,115 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             return Clone cname.
         }
     }
-    let fi = fn_index(p, Clone name).
+    Let mutable fi be fn_index(p, Clone name).
+    if fi >= 0 && len(p.fns[fi].tparams) > 0 {
+        let fi0 = fi.
+        let tparams = Clone p.fns[fi0].tparams.
+        Let mutable targs: List<String> be [].
+        Let mutable ti be 0.
+        while ti < len(tparams) {
+            targs.push("").
+            ti = ti + 1.
+        }
+        let explicit = Clone p.exprs[eid].names.
+        if len(explicit) > 0 && len(explicit) != len(tparams) {
+            diag(p, "E2062", "function '" + Clone name + "' expects " + to_string(len(tparams)) + " type arguments, found " + to_string(len(explicit)), pline(p), pcol(p)).
+            return "Error".
+        }
+        if len(explicit) > 0 {
+            ti = 0.
+            while ti < len(explicit) && ti < len(targs) {
+                targs[ti] = Clone explicit[ti].
+                ti = ti + 1.
+            }
+        } else {
+            Let mutable ai be 0.
+            while ai < n {
+                let formal = Clone p.fns[fi0].ptypes[ai].
+                let actual = chk_expr(p, env, ekid(p, eid, ai), "").
+                targs = match_type_list(Clone formal, Clone actual, Clone tparams, Clone targs).
+                ai = ai + 1.
+            }
+            if expected != "" {
+                targs = match_type_list(Clone p.fns[fi0].pret, Clone expected, Clone tparams, Clone targs).
+            }
+            Let mutable uninf be false.
+            ti = 0.
+            while ti < len(targs) {
+                if targs[ti] == "" {
+                    uninf = true.
+                }
+                ti = ti + 1.
+            }
+            if uninf {
+                diag(p, "E2061", "cannot infer the type arguments of '" + Clone name + "'; annotate the arguments or the result", pline(p), pcol(p)).
+                return "Error".
+            }
+        }
+        // A call inside a generic body is not instantiated here: its type
+        // arguments still mention a type parameter, so the concrete instance
+        // is created when the enclosing generic is instantiated and its body
+        // is re-checked with substitution applied.
+        Let mutable unresolved be false.
+        ti = 0.
+        while ti < len(targs) {
+            if type_mentions_param(p, Clone targs[ti]) {
+                unresolved = true.
+            }
+            ti = ti + 1.
+        }
+        if unresolved {
+            let want = len(p.fns[fi0].ptypes).
+            if want != n {
+                diag(p, "E2013", "function '" + Clone name + "' expects " + to_string(Clone want) + " arguments, found " + to_string(Clone n), pline(p), pcol(p)).
+                return "Error".
+            }
+            Let mutable ai be 0.
+            Let mutable oku be true.
+            while ai < n {
+                let pt = subst_type(Clone p.fns[fi0].ptypes[ai], Clone tparams, Clone targs).
+                let at = chk_expr(p, env, ekid(p, eid, ai), Clone pt).
+                if at != pt {
+                    diag(p, "E2014", "argument " + to_string(ai + 1) + " of '" + Clone name + "' expects '" + Clone pt + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                    oku = false.
+                }
+                ai = ai + 1.
+            }
+            if !oku {
+                return "Error".
+            }
+            return subst_type(Clone p.fns[fi0].pret, Clone tparams, Clone targs).
+        }
+        Let mutable mname be Clone name.
+        ti = 0.
+        while ti < len(targs) {
+            mname = mname + "__" + mangle_type(Clone targs[ti]).
+            ti = ti + 1.
+        }
+        Let mutable inst be fn_index(p, Clone mname).
+        if inst < 0 {
+            if len(p.fns) > 5000 {
+                diag(p, "E2060", "too many monomorphised instances", pline(p), pcol(p)).
+                return "Error".
+            }
+            Let mutable new_ptypes: List<String> be [].
+            Let mutable ai be 0.
+            while ai < len(p.fns[fi0].ptypes) {
+                new_ptypes.push(subst_type(Clone p.fns[fi0].ptypes[ai], Clone tparams, Clone targs)).
+                ai = ai + 1.
+            }
+            let new_pret = subst_type(Clone p.fns[fi0].pret, Clone tparams, Clone targs).
+            let new_body = clone_stmt_list(p, Clone p.fns[fi0].body, Clone tparams, Clone targs).
+            p.fns.push(FnDef { name: Clone mname, tparams: no_strs(), orig_tparams: Clone tparams, targs: Clone targs, pnames: Clone p.fns[fi0].pnames, ptypes: new_ptypes, pret: new_pret, body: new_body }).
+            inst = len(p.fns) - 1.
+        }
+        p.exprs[eid].sval = Clone mname.
+        fi = inst.
+    }
     if fi >= 0 {
-        let want = len(p.fns[fi].pnames).
+        let f = Clone p.fns[fi].
+        let pn = Clone f.pnames.
+        let want = len(pn).
         if want != n {
             diag(p, "E2013", "function '" + Clone name + "' expects " + to_string(Clone want) + " arguments, found " + to_string(Clone n), pline(p), pcol(p)).
             return "Error".
@@ -2035,7 +2887,8 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
         Let mutable okc be true.
         while i < n {
             let pt = Clone p.fns[fi].ptypes[i].
-            let at = chk_expr(p, env, ekid(p, eid, i), Clone pt).
+            let kid = ekid(p, eid, i).
+            let at = chk_expr(p, env, kid, Clone pt).
             if at != pt {
                 diag(p, "E2014", "argument " + to_string(i + 1) + " of '" + Clone name + "' expects '" + Clone pt + "', found '" + Clone at + "'", pline(p), pcol(p)).
                 okc = false.
@@ -2045,7 +2898,8 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
         if !okc {
             return "Error".
         }
-        return Clone p.fns[fi].pret.
+        let pret = Clone p.fns[fi].pret.
+        return Clone pret.
     }
     let ba = builtin_arity(Clone name).
     if ba < 0 {
@@ -2379,7 +3233,7 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             }
             if cname != "" {
                 if is_option_type(Clone cname) && vname == "None" {
-                    ty = Clone cname.
+                    ty = ensure_concrete_choice(p, Clone cname, generic_type_args(Clone cname)).
                 } else {
                     let ci = choice_index(p, Clone cname).
                     Let mutable vi be -1.
@@ -2389,7 +3243,7 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
                     if ci >= 0 && vi >= 0 {
                         let payload_str = Clone p.choices[ci].vpayloads[vi].
                         if payload_str == "" {
-                            ty = Clone cname.
+                            ty = choice_variant_name(p, env, eid, Clone cname, Clone vname, Clone expected).
                         } else {
                             diag(p, "E2001", "unknown variable '" + Clone name + "'", pline(p), pcol(p)).
                             ty = "Error".
@@ -2472,7 +3326,18 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             ty = et.
         }
     } else if tag == "rec" {
-        let rname = esval(p, eid).
+        let rname0 = esval(p, eid).
+        Let mutable rname = Clone rname0.
+        rname = rec_literal_name(p, env, eid, Clone rname, Clone expected).
+        if rname == "Error" {
+            return "Error".
+        }
+        let ri0 = rec_index(p, Clone rname).
+        if ri0 >= 0 && len(p.recs[ri0].tparams) > 0 {
+            let args = generic_type_args(Clone rname).
+            rname = ensure_concrete_rec(p, base_type_name(Clone rname), Clone args).
+            p.exprs[eid].sval = Clone rname.
+        }
         let ri = rec_index(p, Clone rname).
         if ri < 0 {
             diag(p, "E2030", "unknown record '" + Clone rname + "'", pline(p), pcol(p)).
@@ -2484,10 +3349,10 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             } else {
                 Let mutable newkids: List<Integer> be [].
                 Let mutable okr be true.
-                Let mutable i be 0.
-                while i < nf {
-                    let fname = Clone p.recs[ri].fnames[i].
-                    let want = Clone p.recs[ri].ftypes[i].
+                Let mutable fi be 0.
+                while fi < nf {
+                    let fname = Clone p.recs[ri].fnames[fi].
+                    let want = Clone p.recs[ri].ftypes[fi].
                     let at_pos = name_pos(p, eid, Clone fname).
                     if at_pos < 0 {
                         diag(p, "E2031", "record '" + Clone rname + "' has no field '" + Clone fname + "'", pline(p), pcol(p)).
@@ -2500,7 +3365,7 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
                         }
                         newkids.push(ekid(p, eid, at_pos)).
                     }
-                    i = i + 1.
+                    fi = fi + 1.
                 }
                 if okr {
                     p.exprs[eid].kids = newkids.
@@ -2904,6 +3769,27 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
 
 // ---------------------------------------------------------------- program checking
 
+// Check one function body. Concrete instances carry already substituted
+// parameter and return types, so they are checked like declared functions,
+// and nested generic calls in the body create further instances.
+fn chk_fn_body(&mut p: P, idx: Integer) {
+    Let mutable env be new_env().
+    Let mutable j be 0.
+    while j < len(p.fns[idx].pnames) {
+        let pn = Clone p.fns[idx].pnames[j].
+        if len(p.fns[idx].targs) == 0 && env_lookup(env, Clone pn) != "" {
+            diag(p, "E2054", "duplicate parameter '" + Clone pn + "' in '" + Clone p.fns[idx].name + "'", 1, 1).
+        }
+        let pt = Clone p.fns[idx].ptypes[j].
+        env_add(env, Clone pn, Clone pt).
+        j = j + 1.
+    }
+    let ret = Clone p.fns[idx].pret.
+    for each sid in Clone p.fns[idx].body do:
+        chk_stmt(p, env, sid, Clone ret).
+    End.
+}
+
 fn check_prog(&mut p: P) {
     Let mutable i be 0.
     while i < len(p.recs) {
@@ -2985,30 +3871,26 @@ fn check_prog(&mut p: P) {
     }
     i = 0.
     while i < len(p.fns) {
-        Let mutable env be new_env().
-        Let mutable j be 0.
-        while j < len(p.fns[i].pnames) {
-            let pn = Clone p.fns[i].pnames[j].
-            if env_lookup(env, Clone pn) != "" {
-                diag(p, "E2054", "duplicate parameter '" + Clone pn + "' in '" + Clone p.fns[i].name + "'", 1, 1).
-            }
-            env_add(env, Clone pn, Clone p.fns[i].ptypes[j]).
-            j = j + 1.
-        }
-        let ret = Clone p.fns[i].pret.
-        for each sid in Clone p.fns[i].body do:
-            chk_stmt(p, env, sid, Clone ret).
-        End.
+        chk_fn_body(p, i).
         i = i + 1.
     }
+    Let mutable checked be i.
     Let mutable top_env be new_env().
     for each sid in Clone p.top do:
         chk_stmt(p, top_env, sid, "Unit").
     End.
+    // A call in a top-level statement can create a concrete instance whose
+    // body was never checked. Checking one instance can create more, so the
+    // loop runs until no unchecked concrete function remains.
+    while checked < len(p.fns) {
+        chk_fn_body(p, checked).
+        checked = checked + 1.
+    }
 }
 // ---------------------------------------------------------------- C type mapping
 
-fn c_type(&mut p: P, ty: String) -> String {
+fn c_type(&mut p: P, ty0: String) -> String {
+    Let mutable ty be subst_type(Clone ty0, Clone p.subst_params, Clone p.subst_targs).
     if ty == "Integer" {
         return "long long".
     }
@@ -3265,6 +4147,9 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         if len(parts) == 2 {
             vcname = Clone parts[0].
             vvname = Clone parts[1].
+            if choice_index(p, Clone vcname) >= 0 && len(p.choices[choice_index(p, Clone vcname)].tparams) > 0 {
+                vcname = ensure_concrete_choice(p, base_type_name(Clone vcname), generic_type_args(Clone vcname)).
+            }
         }
     } else if name == "Some" {
         vcname = Clone etype(p, eid).
@@ -4158,41 +5043,59 @@ fn emit_stmt(&mut p: P, &mut cg: Cg, sid: Integer) {
 // ---------------------------------------------------------------- program
 
 fn emit_records(&mut p: P, &mut cg: Cg) {
-    for each c in Clone p.choices do:
-        cg_line(cg, "typedef struct SylaChoice " + Clone c.name + ";").
-    End.
-    for each r in Clone p.recs do:
-        cg_line(cg, "typedef struct " + Clone r.name + " " + Clone r.name + ";").
-    End.
-    for each r in Clone p.recs do:
-        Let mutable decl be "struct " + Clone r.name + " {".
-        Let mutable i be 0.
-        while i < len(r.fnames) {
-            decl = decl + " " + c_type(p, Clone r.ftypes[i]) + " " + Clone r.fnames[i] + ";".
-            i = i + 1.
+    Let mutable ci be 0.
+    while ci < len(p.choices) {
+        if len(p.choices[ci].tparams) == 0 {
+            cg_line(cg, "typedef struct SylaChoice " + Clone p.choices[ci].name + ";").
         }
-        cg_line(cg, decl + " };").
-    End.
-    for each r in Clone p.recs do:
-        Let mutable params be "".
-        Let mutable assigns be "".
-        Let mutable i be 0.
-        while i < len(r.fnames) {
-            if i > 0 {
-                params = params + ", ".
+        ci = ci + 1.
+    }
+    Let mutable ri be 0.
+    while ri < len(p.recs) {
+        if len(p.recs[ri].tparams) == 0 {
+            cg_line(cg, "typedef struct " + Clone p.recs[ri].name + " " + Clone p.recs[ri].name + ";").
+        }
+        ri = ri + 1.
+    }
+    ri = 0.
+    while ri < len(p.recs) {
+        if len(p.recs[ri].tparams) == 0 {
+            Let mutable decl be "struct " + Clone p.recs[ri].name + " {".
+            Let mutable i be 0.
+            while i < len(p.recs[ri].fnames) {
+                decl = decl + " " + c_type(p, Clone p.recs[ri].ftypes[i]) + " " + Clone p.recs[ri].fnames[i] + ";".
+                i = i + 1.
             }
-            params = params + c_type(p, Clone r.ftypes[i]) + " a" + to_string(i).
-            assigns = assigns + "r->" + Clone r.fnames[i] + " = a" + to_string(i) + "; ".
-            i = i + 1.
+            cg_line(cg, decl + " };").
         }
-        cg_line(cg, "static " + Clone r.name + "* syla_mk_" + Clone r.name + "(" + params + ") {").
-        cg_line(cg, "  " + Clone r.name + "* r = (" + Clone r.name + "*)syla_alloc(sizeof(" + Clone r.name + "));").
-        cg_line(cg, "  " + assigns + "return r;").
-        cg_line(cg, "}").
-    End.
+        ri = ri + 1.
+    }
+    ri = 0.
+    while ri < len(p.recs) {
+        if len(p.recs[ri].tparams) == 0 {
+            Let mutable params be "".
+            Let mutable assigns be "".
+            Let mutable j be 0.
+            while j < len(p.recs[ri].fnames) {
+                if j > 0 {
+                    params = params + ", ".
+                }
+                params = params + c_type(p, Clone p.recs[ri].ftypes[j]) + " a" + to_string(j).
+                assigns = assigns + "r->" + Clone p.recs[ri].fnames[j] + " = a" + to_string(j) + "; ".
+                j = j + 1.
+            }
+            cg_line(cg, "static " + Clone p.recs[ri].name + "* syla_mk_" + Clone p.recs[ri].name + "(" + params + ") {").
+            cg_line(cg, "  " + Clone p.recs[ri].name + "* r = (" + Clone p.recs[ri].name + "*)syla_alloc(sizeof(" + Clone p.recs[ri].name + "));").
+            cg_line(cg, "  " + assigns + "return r;").
+            cg_line(cg, "}").
+        }
+        ri = ri + 1.
+    }
 }
 
 fn emit_fn(&mut p: P, &mut cg: Cg, fi: Integer) {
+    p.subst_params = Clone p.fns[fi].orig_tparams.
+    p.subst_targs = Clone p.fns[fi].targs.
     let name = Clone p.fns[fi].name.
     let ret = Clone p.fns[fi].pret.
     let params = Clone p.fns[fi].pnames.
@@ -4218,6 +5121,8 @@ fn emit_fn(&mut p: P, &mut cg: Cg, fi: Integer) {
     }
     cg.indent = cg.indent - 1.
     cg_line(cg, "}").
+    p.subst_params = no_strs().
+    p.subst_targs = no_strs().
 }
 
 fn emit_prog(&mut p: P) -> String {
@@ -4230,23 +5135,27 @@ fn emit_prog(&mut p: P) -> String {
     emit_records(p, Mutably borrow cg).
     Let mutable i be 0.
     while i < len(p.fns) {
-        Let mutable ps be "".
-        Let mutable j be 0.
-        while j < len(p.fns[i].ptypes) {
-            if j > 0 {
-                ps = ps + ", ".
+        if !(len(p.fns[i].tparams) > 0 && len(p.fns[i].targs) == 0) {
+            Let mutable ps be "".
+            Let mutable j be 0.
+            while j < len(p.fns[i].ptypes) {
+                if j > 0 {
+                    ps = ps + ", ".
+                }
+                ps = ps + c_type(p, Clone p.fns[i].ptypes[j]).
+                j = j + 1.
             }
-            ps = ps + c_type(p, Clone p.fns[i].ptypes[j]).
-            j = j + 1.
+            cg_line(Mutably borrow cg, "static " + c_type(p, Clone p.fns[i].pret) + " syla_fn_" + Clone p.fns[i].name + "(" + ps + ");").
         }
-        cg_line(Mutably borrow cg, "static " + c_type(p, Clone p.fns[i].pret) + " syla_fn_" + Clone p.fns[i].name + "(" + ps + ");").
         i = i + 1.
     }
     cg_line(Mutably borrow cg, "").
     i = 0.
     while i < len(p.fns) {
-        emit_fn(p, Mutably borrow cg, i).
-        cg_line(Mutably borrow cg, "").
+        if !(len(p.fns[i].tparams) > 0 && len(p.fns[i].targs) == 0) {
+            emit_fn(p, Mutably borrow cg, i).
+            cg_line(Mutably borrow cg, "").
+        }
         i = i + 1.
     }
     cg.raws = no_strs().
