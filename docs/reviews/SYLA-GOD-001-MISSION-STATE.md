@@ -1,12 +1,16 @@
 # SYLA-GOD-001 — mission state
 
 **Branch:** syle-autonomous-correction
-**HEAD:** Phase D checkpoint (this commit); Phase C checkpoint b9d4740.
+**HEAD:** Phase E checkpoint (this commit); Phase D checkpoint 15738f0.
 **Phase C status:** IMPLEMENTED_AND_VERIFIED for the acceptance criteria below.
 **Phase D status:** IMPLEMENTED_AND_VERIFIED for the scope described below
 (independent namespaces, qualified and aliased resolution, visibility,
-cross-module generic instantiation). Unsupported: nested-module *definitions*
-inside one file, module re-exports, and per-occurrence source spans.
+cross-module generic instantiation), checkpoint 15738f0. Unsupported:
+nested-module *definitions* inside one file, module re-exports, and
+per-occurrence source spans.
+**Phase E status (traits and methods):** IMPLEMENTED_AND_VERIFIED for the scope
+below (checkpoint this commit); function values and closures are the next part
+of Phase E and are not yet implemented.
 
 ## Phase B (verified, checkpoint 740a1c8)
 Tuple destructuring (`let_pat`, `for_pat`, `pat_tuple` in `match`) and `Map.entries`.
@@ -101,7 +105,75 @@ Tuple destructuring (`let_pat`, `for_pat`, `pat_tuple` in `match`) and `Map.entr
   Stage 3 executables differ (`f6a7d029…3d14eb` vs `607371ef…0a69c1`), which is the
   known MSVC link-metadata non-determinism documented in Phase Q.
 
-## Phase C/D — known divergences and limitations
+## Phase E — traits, impls and method resolution
+
+### Implemented in `selfhost/syla0/compiler.syla`
+1. `trait Name { ... }` declarations with required methods (`fn m(self) -> T.`)
+   and default methods (`fn m(self) -> T { ... }`). Trait methods are stored as
+   function declarations with kind `trait`; they are never emitted as C.
+2. `impl Trait for Type { ... }` for records and choices. Each method becomes a
+   canonical function `<Type>__<method>` whose first parameter is the receiver;
+   type and trait names are resolved after parsing, like every other
+   declaration, so declaration order does not matter.
+3. Method calls (`value.m(args)`) resolve in this order: an impl method of the
+   receiver's concrete type, then a trait method through the receiver's generic
+   bound, then the built-in List/Map/Set/Text/Bytes methods. Arguments are
+   checked against the resolved signature; C emission calls the receiver-first
+   function.
+4. Default methods are cloned once per impl that does not override them, with
+   `self` bound to the impl type, so a default body that calls other trait
+   methods (`self.score()`) is checked and emitted for that concrete type.
+5. Trait bounds: `<T: Trait>` on generic parameters and `where T: Trait`
+   clauses (several traits with `+`). Bounds are resolved to canonical trait
+   names and checked at instantiation; a type without an impl is rejected with
+   `E0224` (unknown trait also `E0224`).
+6. Impl validation: unknown trait or target type, a method the trait does not
+   declare, a signature mismatch, a duplicate trait impl, and a missing
+   required method are rejected with `E0223` / `E0226`.
+7. A generic body that calls a method on a bare type parameter resolves the
+   return type through the bound, so the declaration checks once; each concrete
+   instance is re-checked (as in Phase C) and resolves the real impl.
+
+### Verified corpus additions (Stage 0 expectations, independently derived)
+- `trait_basic` — record impl, required method, default method that calls a
+  required method. Expected `12`, `24`.
+- `trait_choice` — choice impl whose methods use `match self`, default method
+  calling two required methods. Expected `circle:6`, `square:12`.
+- `trait_bound` — `<T: Scored>` and `where T: Scored`, method call on the type
+  parameter. Expected `22`, `11`.
+- `trait_missing` — `.errors` = `error[E0223]` (missing required method).
+- `trait_bound_missing` — `.errors` = `error[E0224]` (bound not satisfied).
+
+### Evidence (executed this session)
+- Each valid case was first run with the Stage 0 reference
+  (`./target/release/syla.exe run <file>`); the printed values above are that
+  reference output, not the self-hosted compiler's output.
+- The self-hosted compiler lowered every valid case to C; the host C compiler
+  accepted it and the program printed exactly the reference values
+  (`12/24`, `circle:6/square:12`, `22/11`).
+- The two error cases are rejected with `E0223` and `E0224` respectively.
+- `cargo check --workspace --locked` and
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`: exit 0.
+- `scripts/bootstrap.sh all`: Stage 1 built; Stage 2 and Stage 3 C built by
+  MSVC; `REPEATABLE: stage2.c == stage3.c`
+  (`sha256 e033626f7a7e1693cdf945546edd1ac52cdce89c319d736948ed8cb0adc45930`,
+  360294 bytes each).
+- Stage 1/2/3 conformance: **52 passed, 0 failed, 52 total** on each stage.
+
+### Phase E limitations (explicit, not silent)
+- No generic traits and no generic impls (`impl Trait for Box<Integer>`,
+  `impl<T> Trait for Box<T>`): the parser reports `E1008` for a type
+  parameter list on a trait and for a generic impl target.
+- A trait method's first parameter must be the receiver; `self` without a type
+  means the impl type. Other parameters need types.
+- Bounds constrain method calls only. Operators applied to a bare type
+  parameter (`a + b`) remain unchecked until the body is instantiated; there is
+  no operator-trait protocol yet.
+- Method calls on a generic *record* instance (e.g. `Box<Integer>` methods) are
+  not implemented; impls target concrete named records and choices.
+- Function values and closures are not part of this checkpoint.
+
+## Phase C/D/E — known divergences and limitations
 - A generic body that applies an operator to a bare type parameter is not constrained
   (no trait system yet; Phase E).
 - A generic function whose type parameter appears only in a type annotation that the
@@ -117,9 +189,7 @@ Tuple destructuring (`let_pat`, `for_pat`, `pat_tuple` in `match`) and `Map.entr
 - Ownership/borrowing erased in the C target. Map is `String -> Integer`; Set is limited.
 
 ## Next objectives (dependency order)
-1. Traits and method resolution (Phase E) — trait declarations, impls, receiver
-   typing, bounds on generic parameters.
-2. Function values and closures (Phase E), with environment lifetimes.
+1. Function values and closures (Phase E), with environment lifetimes.
 3. Ownership and borrow checking in the self-hosted compiler (Phase F), including
    non-Copy values.
 4. Capability enforcement (Phase G).

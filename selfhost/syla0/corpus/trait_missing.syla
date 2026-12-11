@@ -1,0 +1,12 @@
+Edition 2026.
+
+trait Named {
+    fn name(self) -> String.
+}
+
+Define record Empty with
+    id: Integer
+End.
+
+impl Named for Empty {
+}

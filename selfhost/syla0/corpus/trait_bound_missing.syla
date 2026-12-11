@@ -1,0 +1,16 @@
+Edition 2026.
+
+trait Scored {
+    fn score(self) -> Integer.
+}
+
+Define record Plain with
+    n: Integer
+End.
+
+fn use_score<T: Scored>(a: T) -> Integer {
+    return a.score().
+}
+
+let p = Plain { n: 1 }.
+Yield to_string(use_score(p)).

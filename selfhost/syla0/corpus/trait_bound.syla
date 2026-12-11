@@ -1,0 +1,25 @@
+Edition 2026.
+
+trait Scored {
+    fn score(self) -> Integer.
+}
+
+Define record Alpha with
+    n: Integer
+End.
+
+impl Scored for Alpha {
+    fn score(self) -> Integer { return self.n + 1. }
+}
+
+fn add_score<T: Scored>(a: T, b: T) -> Integer {
+    return a.score() + b.score().
+}
+
+fn score_where<T>(a: T) -> Integer where T: Scored {
+    return a.score().
+}
+
+let x = Alpha { n: 10 }.
+Yield to_string(add_score(Clone x, Clone x)).
+Yield to_string(score_where(x)).

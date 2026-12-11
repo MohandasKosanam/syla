@@ -1,0 +1,36 @@
+Edition 2026.
+
+trait Shaped {
+    fn label(self) -> String.
+    fn weight(self) -> Integer.
+    fn summary(self) -> String {
+        return self.label() + ":" + to_string(self.weight()).
+    }
+}
+
+Define choice Shape with
+    Circle(Integer),
+    Square(Integer)
+End.
+
+impl Shaped for Shape {
+    fn label(self) -> String {
+        match self {
+            case Circle(r) => { return "circle". }
+            case Square(s) => { return "square". }
+        }.
+        return "shape".
+    }
+    fn weight(self) -> Integer {
+        match self {
+            case Circle(r) => { return r * 2. }
+            case Square(s) => { return s * 3. }
+        }.
+        return 0.
+    }
+}
+
+let c = Shape::Circle(3).
+let s = Shape::Square(4).
+Yield c.summary().
+Yield s.summary().

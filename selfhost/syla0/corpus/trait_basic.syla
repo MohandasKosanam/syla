@@ -1,0 +1,20 @@
+Edition 2026.
+
+trait Scored {
+    fn score(self) -> Integer.
+    fn doubled(self) -> Integer {
+        return self.score() * 2.
+    }
+}
+
+Define record Item with
+    points: Integer
+End.
+
+impl Scored for Item {
+    fn score(self) -> Integer { return self.points * 3. }
+}
+
+let a = Item { points: 4 }.
+Yield to_string(a.score()).
+Yield to_string(a.doubled()).
