@@ -1,0 +1,16 @@
+Edition 2026.
+
+fn use_text(s: String) -> Integer {
+    return len(s).
+}
+
+Let mutable msg be "hello".
+Let mutable sum be 0.
+Let mutable i be 0.
+while i < 3 {
+    sum = sum + use_text(Move msg).
+    msg = "iter_" + to_string(i).
+    i = i + 1.
+}
+Yield to_string(sum).
+Yield msg.

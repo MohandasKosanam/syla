@@ -155,7 +155,13 @@ Define record P with
     lam_eids: List<Integer>,
     lam_fns: List<String>,
     caps: List<String>,
-    externs: List<ExternFn>
+    externs: List<ExternFn>,
+    fn_map: Map<String, Integer>,
+    fn_map_len: Integer,
+    rec_map: Map<String, Integer>,
+    rec_map_len: Integer,
+    choice_map: Map<String, Integer>,
+    choice_map_len: Integer
 End.
 
 Define record Env with
@@ -327,6 +333,11 @@ fn no_externs() -> List<ExternFn> {
     return xs.
 }
 
+fn no_map() -> Map<String, Integer> {
+    Let mutable m: Map<String, Integer> be Map::new().
+    return m.
+}
+
 fn new_p() -> P {
     return P {
         toks: no_toks(),
@@ -362,6 +373,12 @@ fn new_p() -> P {
         lam_fns: no_strs(),
         caps: no_strs(),
         externs: no_externs(),
+        fn_map: no_map(),
+        fn_map_len: 0,
+        rec_map: no_map(),
+        rec_map_len: 0,
+        choice_map: no_map(),
+        choice_map_len: 0,
     }.
 }
 
@@ -2425,6 +2442,9 @@ fn split_top_commas(s: String) -> List<String> {
 }
 
 fn subst_type(ty: String, params: List<String>, targs: List<String>) -> String {
+    if len(params) == 0 || ty == "" || ty == "Integer" || ty == "Boolean" || ty == "String" || ty == "Float" || ty == "Character" || ty == "Unit" || ty == "Bytes" || ty == "Handle" {
+        return Clone ty.
+    }
     // If ty is a bare type param.
     Let mutable i be 0.
     while i < len(params) {
@@ -3113,6 +3133,12 @@ fn resolve_stmts(&mut p: P, ids: List<Integer>) {
 // Resolve every declared type name once, after the whole token stream has been
 // parsed, so that forward references inside a module are legal.
 fn resolve_defs(&mut p: P) {
+    p.fn_map = no_map().
+    p.fn_map_len = 0.
+    p.rec_map = no_map().
+    p.rec_map_len = 0.
+    p.choice_map = no_map().
+    p.choice_map_len = 0.
     Let mutable i be 0.
     let n_fns_cap = len(p.fns).
     while i < n_fns_cap {
@@ -3315,26 +3341,45 @@ fn fn_emitted(&mut p: P, i: Integer) -> Boolean {
     return true.
 }
 
+fn is_builtin_non_user_type(name: String) -> Boolean {
+    if name == "" || name == "Integer" || name == "Float" || name == "Boolean" || name == "String" || name == "Text" || name == "Character" || name == "Unit" || name == "Bytes" || name == "Handle" || name == "Error" {
+        return true.
+    }
+    return text::starts_with(name, "List<") || text::starts_with(name, "Option<") || text::starts_with(name, "Result<") || text::starts_with(name, "Set<") || text::starts_with(name, "Map<") || text::starts_with(name, "Tuple<") || text::starts_with(name, "Fn<").
+}
+
 fn rec_index(&mut p: P, name: String) -> Integer {
+    if is_builtin_non_user_type(Clone name) {
+        return -1.
+    }
+    while p.rec_map_len < len(p.recs) {
+        let ri_ins = p.rec_map_len.
+        p.rec_map.insert(Clone p.recs[ri_ins].name, ri_ins).
+        p.rec_map_len = ri_ins + 1.
+    }
     let bn = resolve_base(p, Clone name).
-    Let mutable i be 0.
-    while i < len(p.recs) {
-        if p.recs[i].name == bn {
-            return i.
-        }
-        i = i + 1.
+    let opt = p.rec_map.get(Clone bn).
+    let idx = opt.unwrap_or(-1).
+    if idx >= 0 && idx < len(p.recs) && p.recs[idx].name == bn {
+        return idx.
     }
     return -1.
 }
 
 fn choice_index(&mut p: P, name: String) -> Integer {
+    if is_builtin_non_user_type(Clone name) {
+        return -1.
+    }
+    while p.choice_map_len < len(p.choices) {
+        let ci_ins = p.choice_map_len.
+        p.choice_map.insert(Clone p.choices[ci_ins].name, ci_ins).
+        p.choice_map_len = ci_ins + 1.
+    }
     let bn = resolve_base(p, Clone name).
-    Let mutable i be 0.
-    while i < len(p.choices) {
-        if p.choices[i].name == bn {
-            return i.
-        }
-        i = i + 1.
+    let opt = p.choice_map.get(Clone bn).
+    let idx = opt.unwrap_or(-1).
+    if idx >= 0 && idx < len(p.choices) && p.choices[idx].name == bn {
+        return idx.
     }
     return -1.
 }
@@ -3362,11 +3407,29 @@ fn extern_index(&mut p: P, name: String) -> Integer {
 }
 
 fn fn_index(&mut p: P, name: String) -> Integer {
+    if text::contains(Clone name, "::") && (text::starts_with(Clone name, "text::") || text::starts_with(Clone name, "math::") || text::starts_with(Clone name, "fs::") || text::starts_with(Clone name, "sys::") || text::starts_with(Clone name, "bytes::") || text::starts_with(Clone name, "collections::")) {
+        return -1.
+    }
+    if p.fn_map_len > len(p.fns) {
+        p.fn_map = no_map().
+        p.fn_map_len = 0.
+    }
+    while p.fn_map_len < len(p.fns) {
+        let fi_ins = p.fn_map_len.
+        p.fn_map.insert(Clone p.fns[fi_ins].name, fi_ins).
+        p.fn_map_len = fi_ins + 1.
+    }
     let bn = resolve_base(p, Clone name).
+    let opt = p.fn_map.get(Clone bn).
+    let idx = opt.unwrap_or(-1).
+    if idx >= 0 && idx < len(p.fns) && p.fns[idx].name == bn {
+        return idx.
+    }
     Let mutable i be 0.
     let n_fns_cap = len(p.fns).
     while i < n_fns_cap {
         if p.fns[i].name == bn {
+            p.fn_map.insert(Clone bn, i).
             return i.
         }
         i = i + 1.
@@ -3599,6 +3662,9 @@ fn result_err(ty: String) -> String {
 }
 
 fn is_type_param_name(mutably borrow p: P, name: String) -> Boolean {
+    if name == "" || text::contains(Clone name, "<") || text::contains(Clone name, "::") {
+        return false.
+    }
     Let mutable i be 0.
     let n_fns_cap = len(p.fns).
     while i < n_fns_cap {
@@ -3640,9 +3706,6 @@ fn type_ok(&mut p: P, ty: String) -> Boolean {
     if ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Bytes" || ty == "Handle" || ty == "Unit" {
         return true.
     }
-    if is_type_param_name(Clone p, Clone ty) {
-        return true.
-    }
     if is_list_type(Clone ty) {
         return type_ok(p, elem_type(Clone ty)).
     }
@@ -3675,6 +3738,9 @@ fn type_ok(&mut p: P, ty: String) -> Boolean {
     }
     if is_result_type(Clone ty) {
         return type_ok(p, result_ok(Clone ty)) && type_ok(p, result_err(Clone ty)).
+    }
+    if is_type_param_name(p, Clone ty) {
+        return true.
     }
     let ri = rec_index(p, Clone ty).
     if ri >= 0 {
@@ -3745,6 +3811,9 @@ fn esval(&mut p: P, eid: Integer) -> String {
 }
 
 fn etype(&mut p: P, eid: Integer) -> String {
+    if len(p.subst_params) == 0 {
+        return Clone p.exprs[eid].ty.
+    }
     return subst_type(Clone p.exprs[eid].ty, Clone p.subst_params, Clone p.subst_targs).
 }
 
@@ -6008,6 +6077,70 @@ fn own_new_ctx(in_fn: Boolean) -> OwnCtx {
     }.
 }
 
+fn own_contains_handle(&mut p: P, ty: String, depth: Integer) -> Boolean {
+    if depth >= 16 || ty == "" || ty == "Integer" || ty == "Float" || ty == "Boolean" || ty == "Character" || ty == "String" || ty == "Bytes" || ty == "Unit" || ty == "Error" {
+        return false.
+    }
+    if ty == "Handle" {
+        return true.
+    }
+    let nd = depth + 1.
+    if is_list_type(Clone ty) {
+        return own_contains_handle(p, elem_type(Clone ty), nd).
+    }
+    if is_set_type(Clone ty) {
+        return own_contains_handle(p, set_elem(Clone ty), nd).
+    }
+    if is_option_type(Clone ty) {
+        return own_contains_handle(p, option_elem(Clone ty), nd).
+    }
+    if is_result_type(Clone ty) {
+        return own_contains_handle(p, result_ok(Clone ty), nd) || own_contains_handle(p, result_err(Clone ty), nd).
+    }
+    if is_tuple_type(Clone ty) {
+        let es = tuple_elems(Clone ty).
+        Let mutable i be 0.
+        while i != len(es) {
+            if own_contains_handle(p, Clone es[i], nd) {
+                return true.
+            }
+            i = i + 1.
+        }
+        return false.
+    }
+    let ri = rec_index(p, Clone ty).
+    if ri >= 0 {
+        Let mutable fi2 be 0.
+        let n_rf = len(p.recs[ri].ftypes).
+        while fi2 != n_rf {
+            if own_contains_handle(p, Clone p.recs[ri].ftypes[fi2], nd) {
+                return true.
+            }
+            fi2 = fi2 + 1.
+        }
+    }
+    let ci = choice_index(p, Clone ty).
+    if ci >= 0 {
+        Let mutable vi be 0.
+        let n_cv = len(p.choices[ci].vpayloads).
+        while vi != n_cv {
+            let ps = Clone p.choices[ci].vpayloads[vi].
+            if ps != "" {
+                let parts = text::split(ps, ",").
+                Let mutable pi be 0.
+                while pi != len(parts) {
+                    if own_contains_handle(p, text::trim(Clone parts[pi]), nd) {
+                        return true.
+                    }
+                    pi = pi + 1.
+                }
+            }
+            vi = vi + 1.
+        }
+    }
+    return false.
+}
+
 fn own_is_copy(&mut p: P, ty: String) -> Boolean {
     if ty == "" || ty == "Error" || ty == "Unit" || ty == "Integer" || ty == "Float" || ty == "Boolean" || ty == "Character" {
         return true.
@@ -6383,6 +6516,11 @@ fn own_check_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer, is_move: 
         let mode = esval(p, eid).
         let kid = ekid(p, eid, 0).
         if mode == "clone" {
+            let kt = etype(p, kid).
+            if own_contains_handle(p, kt, 0) {
+                diag(p, "E0232", "Cannot duplicate a foreign handle", 1, 1).
+                return.
+            }
             own_check_expr(p, ctx, kid, false).
             return.
         }
@@ -6666,9 +6804,21 @@ fn own_is_local_ref_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer) ->
     return false.
 }
 
+fn own_snap_differs(borrow a: OwnSnap, borrow b: OwnSnap, n_keep: Integer) -> Boolean {
+    Let mutable i be 0.
+    while i != n_keep && i != len(a.states) && i != len(b.states) {
+        if a.states[i] != b.states[i] || a.mborrows[i] != b.mborrows[i] {
+            return true.
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
 fn own_check_loop(&mut p: P, mutably borrow ctx: OwnCtx, body: List<Integer>, bind_var: String, bind_ty: String, bind_pat: Integer) {
     let saved_brk: List<OwnSnap> = Clone ctx.brk_snaps.
     let saved_cont: List<OwnSnap> = Clone ctx.cont_snaps.
+    let err_before = len(p.errors).
     ctx.brk_snaps = [].
     ctx.cont_snaps = [].
     let n_keep = len(ctx.names).
@@ -6681,9 +6831,9 @@ fn own_check_loop(&mut p: P, mutably borrow ctx: OwnCtx, body: List<Integer>, bi
         own_bind_pat(p, ctx, bind_pat).
     }
     own_block(p, ctx, Clone body).
-    let body_div = ctx.diverged.
+    Let mutable body_div be ctx.diverged.
     own_pop_scope(ctx).
-    let body_snap = own_snap_take(ctx).
+    Let mutable body_snap be own_snap_take(ctx).
     // Check that no outer variable owned at loop entry was moved without reinitialization on any back-edge.
     Let mutable reported: List<String> be [].
     Let mutable check_snaps: List<OwnSnap> be [].
@@ -6691,14 +6841,14 @@ fn own_check_loop(&mut p: P, mutably borrow ctx: OwnCtx, body: List<Integer>, bi
         check_snaps.push(Clone body_snap).
     }
     Let mutable ci be 0.
-    while ci < len(ctx.cont_snaps) {
+    while ci != len(ctx.cont_snaps) {
         check_snaps.push(Clone ctx.cont_snaps[ci]).
         ci = ci + 1.
     }
     Let mutable si be 0.
-    while si < len(check_snaps) {
+    while si != len(check_snaps) {
         Let mutable vi be 0.
-        while vi < n_keep {
+        while vi != n_keep {
             if entry_snap.states[vi] == "owned" && check_snaps[si].states[vi] != "owned" {
                 let vname = Clone ctx.names[vi].
                 if !contains_str(Clone reported, Clone vname) {
@@ -6712,9 +6862,40 @@ fn own_check_loop(&mut p: P, mutably borrow ctx: OwnCtx, body: List<Integer>, bi
     }
     Let mutable exit_snaps: List<OwnSnap> be [Clone entry_snap].
     Let mutable bi be 0.
-    while bi < len(ctx.brk_snaps) {
+    while bi != len(ctx.brk_snaps) {
         exit_snaps.push(Clone ctx.brk_snaps[bi]).
         bi = bi + 1.
+    }
+    // Second-pass loop convergence when pass 1 committed no error yet and loop back-edges altered outer state.
+    if len(p.errors) == err_before && len(check_snaps) != 0 {
+        Let mutable head_snaps: List<OwnSnap> be [Clone entry_snap].
+        Let mutable hi be 0.
+        while hi != len(check_snaps) {
+            head_snaps.push(Clone check_snaps[hi]).
+            hi = hi + 1.
+        }
+        own_merge_snaps(ctx, n_keep, entry_snap, head_snaps).
+        let converged_snap = own_snap_take(ctx).
+        if own_snap_differs(entry_snap, converged_snap, n_keep) {
+            ctx.brk_snaps = [].
+            ctx.cont_snaps = [].
+            ctx.diverged = false.
+            ctx.depth = ctx.depth + 1.
+            if bind_var != "" {
+                own_push(ctx, Clone bind_var, Clone bind_ty, 0, "own").
+            } else if bind_pat >= 0 {
+                own_bind_pat(p, ctx, bind_pat).
+            }
+            own_block(p, ctx, Clone body).
+            body_div = ctx.diverged.
+            own_pop_scope(ctx).
+            body_snap = own_snap_take(ctx).
+            Let mutable b2i be 0.
+            while b2i != len(ctx.brk_snaps) {
+                exit_snaps.push(Clone ctx.brk_snaps[b2i]).
+                b2i = b2i + 1.
+            }
+        }
     }
     if !body_div {
         exit_snaps.push(Clone body_snap).
@@ -8313,7 +8494,10 @@ fn opt_pass(&mut p: P) {
 // ---------------------------------------------------------------- C type mapping
 
 fn c_type(&mut p: P, ty0: String) -> String {
-    Let mutable ty be subst_type(Clone ty0, Clone p.subst_params, Clone p.subst_targs).
+    Let mutable ty be Clone ty0.
+    if len(p.subst_params) != 0 {
+        ty = subst_type(ty, Clone p.subst_params, Clone p.subst_targs).
+    }
     if ty == "Integer" {
         return "long long".
     }

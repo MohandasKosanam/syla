@@ -2882,7 +2882,7 @@ impl SemanticAnalyzer {
             ExprKind::Clone(inner) => {
                 let inner_ty = self.check_expr(inner);
                 let resolved = self.tctx.resolve(&inner_ty);
-                if resolved.contains_handle() {
+                if resolved.contains_handle_deep(&self.records, &self.choices) {
                     self.error(
                         "E0232",
                         "Cannot duplicate a foreign handle",

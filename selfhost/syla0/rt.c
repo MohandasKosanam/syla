@@ -14,17 +14,38 @@
 
 /* ---------- allocation ---------- */
 
+static unsigned long long g_syla_alloc_bytes = 0ULL;
+static unsigned long long g_syla_alloc_limit = 0ULL;
+static int g_syla_alloc_init = 0;
+
+long long syla_alloc_bytes(void) {
+    return (long long)g_syla_alloc_bytes;
+}
+
 void *syla_alloc(long long n) {
     if (n < 0) {
         fputs("syla: invalid negative allocation size\n", stderr);
         exit(70);
     }
+    if (!g_syla_alloc_init) {
+        g_syla_alloc_init = 1;
+        const char *lim = getenv("SYLA_MAX_ALLOC_BYTES");
+        if (lim && lim[0]) {
+            long long parsed = strtoll(lim, NULL, 10);
+            if (parsed > 0) g_syla_alloc_limit = (unsigned long long)parsed;
+        }
+    }
     size_t sz = (size_t)(n > 0 ? n : 1);
+    if (g_syla_alloc_limit > 0ULL && (sz > g_syla_alloc_limit || g_syla_alloc_bytes > g_syla_alloc_limit - (unsigned long long)sz)) {
+        fputs("syla: allocation limit SYLA_MAX_ALLOC_BYTES exceeded\n", stderr);
+        exit(70);
+    }
     void *p = calloc(1, sz);
     if (p == NULL) {
         fputs("syla: out of memory\n", stderr);
         exit(70);
     }
+    g_syla_alloc_bytes += (unsigned long long)sz;
     return p;
 }
 
@@ -1023,30 +1044,73 @@ SylaIntList *syla_set_int_to_list(SylaSetInt *s) {
 }
 
 /* ---------- maps (String -> Integer) ---------- */
+static unsigned long long syla_fnv1a(SylaStr *k) {
+    unsigned long long h = 14695981039346656037ULL;
+    if (k && k->p) {
+        for (long long i = 0; i < k->len; i++) {
+            h ^= (unsigned char)k->p[i];
+            h *= 1099511628211ULL;
+        }
+    }
+    return h;
+}
+static void syla_map_strint_rehash(SylaMapStrInt *m, long long nb) {
+    long long *bk = (long long *)syla_alloc(nb * (long long)sizeof(long long));
+    unsigned long long mask = (unsigned long long)(nb - 1);
+    for (long long i = 0; i < m->len; i++) {
+        unsigned long long pos = syla_fnv1a(m->keys->p[i]) & mask;
+        while (bk[pos] != 0) pos = (pos + 1ULL) & mask;
+        bk[pos] = i + 1;
+    }
+    m->buckets = bk;
+    m->bcap = nb;
+}
 static void syla_map_strint_grow(SylaMapStrInt *m) {
-    if (m->len < m->cap) return;
-    long long nc = m->cap == 0 ? 8 : m->cap * 2;
-    SylaStr **nk = (SylaStr **)syla_alloc(nc * (long long)sizeof(SylaStr *));
-    long long *nv = (long long *)syla_alloc(nc * (long long)sizeof(long long));
-    for (long long i = 0; i < m->len; i++) { nk[i] = m->keys->p[i]; nv[i] = m->vals[i]; }
-    m->keys->p = nk;
-    m->keys->cap = nc;
-    m->vals = nv;
-    m->cap = nc;
+    if (m->len >= m->cap) {
+        long long nc = m->cap == 0 ? 16 : m->cap * 2;
+        SylaStr **nk = (SylaStr **)syla_alloc(nc * (long long)sizeof(SylaStr *));
+        long long *nv = (long long *)syla_alloc(nc * (long long)sizeof(long long));
+        for (long long i = 0; i < m->len; i++) { nk[i] = m->keys->p[i]; nv[i] = m->vals[i]; }
+        m->keys->p = nk;
+        m->keys->cap = nc;
+        m->vals = nv;
+        m->cap = nc;
+    }
+    if (m->bcap == 0 || (m->len + 1) * 2 > m->bcap) {
+        long long nb = m->bcap == 0 ? 32 : m->bcap * 2;
+        while (nb < (m->len + 1) * 2) nb *= 2;
+        syla_map_strint_rehash(m, nb);
+    }
 }
 SylaMapStrInt *syla_map_strint_new(void) {
     SylaMapStrInt *m = (SylaMapStrInt *)syla_alloc((long long)sizeof(SylaMapStrInt));
     m->keys = syla_strlist_new();
     m->vals = NULL;
+    m->buckets = NULL;
     m->len = 0;
     m->cap = 0;
+    m->bcap = 0;
     syla_map_strint_grow(m);
     return m;
 }
 long long syla_map_strint_len(SylaMapStrInt *m) { return m->len; }
 int syla_map_strint_is_empty(SylaMapStrInt *m) { return m->len == 0; }
 static long long syla_map_strint_find(SylaMapStrInt *m, SylaStr *k) {
-    for (long long i = 0; i < m->len; i++) if (syla_eq_str(m->keys->p[i], k)) return i;
+    if (m->bcap <= 0 || m->buckets == NULL) {
+        for (long long i = 0; i < m->len; i++) if (syla_eq_str(m->keys->p[i], k)) return i;
+        return -1;
+    }
+    unsigned long long mask = (unsigned long long)(m->bcap - 1);
+    unsigned long long pos = syla_fnv1a(k) & mask;
+    for (long long probe = 0; probe < m->bcap; probe++) {
+        long long slot = m->buckets[pos];
+        if (slot == 0) return -1;
+        if (slot > 0) {
+            long long idx = slot - 1;
+            if (idx < m->len && syla_eq_str(m->keys->p[idx], k)) return idx;
+        }
+        pos = (pos + 1ULL) & mask;
+    }
     return -1;
 }
 int syla_map_strint_contains_key(SylaMapStrInt *m, SylaStr *k) {
@@ -1061,10 +1125,15 @@ void syla_map_strint_insert(SylaMapStrInt *m, SylaStr *k, long long v) {
     long long i = syla_map_strint_find(m, k);
     if (i >= 0) { m->vals[i] = v; return; }
     syla_map_strint_grow(m);
-    m->keys->p[m->len] = k;
-    m->keys->len = m->len + 1;
-    m->vals[m->len] = v;
-    m->len = m->len + 1;
+    long long idx = m->len;
+    m->keys->p[idx] = k;
+    m->keys->len = idx + 1;
+    m->vals[idx] = v;
+    m->len = idx + 1;
+    unsigned long long mask = (unsigned long long)(m->bcap - 1);
+    unsigned long long pos = syla_fnv1a(k) & mask;
+    while (m->buckets[pos] > 0) pos = (pos + 1ULL) & mask;
+    m->buckets[pos] = idx + 1;
 }
 SylaChoice *syla_map_strint_remove(SylaMapStrInt *m, SylaStr *k) {
     long long i = syla_map_strint_find(m, k);
@@ -1076,6 +1145,7 @@ SylaChoice *syla_map_strint_remove(SylaMapStrInt *m, SylaStr *k) {
     }
     m->len = m->len - 1;
     m->keys->len = m->len;
+    if (m->bcap > 0) syla_map_strint_rehash(m, m->bcap);
     return out;
 }
 SylaStrList *syla_map_strint_keys(SylaMapStrInt *m) {

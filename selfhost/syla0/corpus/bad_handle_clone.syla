@@ -1,0 +1,14 @@
+Edition 2026.
+
+Require capability Ffi.
+
+Define record HandleBox with
+    h: Handle
+End.
+
+Extern "C" fn fake_make_handle() -> Handle.
+
+fn test_clone(b: HandleBox) -> Integer {
+    let dup = Clone b.
+    return 0.
+}

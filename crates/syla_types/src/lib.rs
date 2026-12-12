@@ -1,6 +1,6 @@
 //! Static type representation, unification, and capability model for SYLA.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// Security capabilities governing access to external system resources.
@@ -152,6 +152,107 @@ impl Type {
             }
             Type::Function { params, ret } => {
                 params.iter().any(Type::contains_handle) || ret.contains_handle()
+            }
+            _ => false,
+        }
+    }
+
+    /// Deep handle-containment check resolving record fields and choice variant payloads.
+    pub fn contains_handle_deep(
+        &self,
+        records: &HashMap<String, RecordDef>,
+        choices: &HashMap<String, ChoiceDef>,
+    ) -> bool {
+        let mut visited = HashSet::new();
+        self.contains_handle_rec(records, choices, &mut visited)
+    }
+
+    fn contains_handle_rec(
+        &self,
+        records: &HashMap<String, RecordDef>,
+        choices: &HashMap<String, ChoiceDef>,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        match self {
+            Type::Handle => true,
+            Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Task(t) | Type::Channel(t) => {
+                t.contains_handle_rec(records, choices, visited)
+            }
+            Type::Map(k, v) | Type::Result(k, v) => {
+                k.contains_handle_rec(records, choices, visited)
+                    || v.contains_handle_rec(records, choices, visited)
+            }
+            Type::Tuple(ts) => ts
+                .iter()
+                .any(|t| t.contains_handle_rec(records, choices, visited)),
+            Type::Reference { inner, .. } | Type::Signal(inner) => {
+                inner.contains_handle_rec(records, choices, visited)
+            }
+            Type::Function { params, ret } => {
+                params
+                    .iter()
+                    .any(|p| p.contains_handle_rec(records, choices, visited))
+                    || ret.contains_handle_rec(records, choices, visited)
+            }
+            Type::Record { name, type_args } => {
+                if type_args
+                    .iter()
+                    .any(|t| t.contains_handle_rec(records, choices, visited))
+                {
+                    return true;
+                }
+                let visit_key = format!("R:{}:{:?}", name, type_args);
+                if !visited.insert(visit_key) {
+                    return false;
+                }
+                if let Some(def) = records.get(name) {
+                    let subst: HashMap<String, Type> = def
+                        .type_params
+                        .iter()
+                        .cloned()
+                        .zip(type_args.iter().cloned())
+                        .collect();
+                    return def.fields.iter().any(|(_, ft)| {
+                        let concrete = if subst.is_empty() {
+                            ft.clone()
+                        } else {
+                            ft.substitute(&subst)
+                        };
+                        concrete.contains_handle_rec(records, choices, visited)
+                    });
+                }
+                false
+            }
+            Type::Choice { name, type_args } => {
+                if type_args
+                    .iter()
+                    .any(|t| t.contains_handle_rec(records, choices, visited))
+                {
+                    return true;
+                }
+                let visit_key = format!("C:{}:{:?}", name, type_args);
+                if !visited.insert(visit_key) {
+                    return false;
+                }
+                if let Some(def) = choices.get(name) {
+                    let subst: HashMap<String, Type> = def
+                        .type_params
+                        .iter()
+                        .cloned()
+                        .zip(type_args.iter().cloned())
+                        .collect();
+                    return def.variants.iter().any(|v| {
+                        v.payload.iter().any(|pt| {
+                            let concrete = if subst.is_empty() {
+                                pt.clone()
+                            } else {
+                                pt.substitute(&subst)
+                            };
+                            concrete.contains_handle_rec(records, choices, visited)
+                        })
+                    });
+                }
+                false
             }
             _ => false,
         }

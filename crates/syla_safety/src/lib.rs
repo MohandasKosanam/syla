@@ -1499,7 +1499,7 @@ impl<'a> SafetyAnalyzer<'a> {
                 continue;
             }
 
-            if ty.contains_handle() {
+            if ty.contains_handle_deep(&self.checked.records, &self.checked.choices) {
                 self.error(
                     "E0307",
                     "Cannot move a foreign handle into `spawn`",

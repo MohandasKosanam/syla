@@ -97,6 +97,7 @@ fn subset_compiler_reports_documented_diagnostics() {
         ("module_ambiguous", "error[E0201]"),
         ("trait_missing", "error[E0223]"),
         ("trait_bound_missing", "error[E0224]"),
+        ("bad_handle_clone", "error[E0232]"),
     ] {
         let input = corpus(&format!("{name}.syla"));
         assert!(input.exists(), "missing corpus program {name}");
@@ -434,5 +435,52 @@ fn subset_compiler_emits_verified_ir_and_optimizes_without_ub() {
             .to_string();
         assert_eq!(actual, expected, "{tag} binary output mismatch");
     }
+
+    // Verify SYLA_MAX_ALLOC_BYTES runtime allocation ceiling traps cleanly with exit 70.
+    let cap_exe = dir.join(if cfg!(windows) { "prog_opt.exe" } else { "prog_opt" });
+    let bounded_run = Command::new(&cap_exe)
+        .env("SYLA_MAX_ALLOC_BYTES", "16")
+        .output()
+        .expect("run bounded binary");
+    assert_eq!(
+        bounded_run.status.code(),
+        Some(70),
+        "expected exit 70 when SYLA_MAX_ALLOC_BYTES exceeded, stderr={}",
+        String::from_utf8_lossy(&bounded_run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wrapped_handle_in_record_rejects_clone_and_spawn_capture() {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("syla_hwrap_{}_{}", std::process::id(), ts));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let prog = dir.join("main.syla");
+    std::fs::write(
+        &prog,
+        "Edition 2026.\n\
+         Require capability Ffi, Concurrency.\n\
+         Define record HandleBox with h: Handle End.\n\
+         fn consume(b: HandleBox) -> Integer {\n\
+             let t = spawn { let _x = b. return 1. }.\n\
+             return await t.\n\
+         }\n",
+    )
+    .expect("write program");
+    let chk = Command::new(syla_bin())
+        .args(["check", prog.to_str().unwrap()])
+        .output()
+        .expect("check");
+    assert!(!chk.status.success(), "spawn capturing record containing Handle must fail");
+    let msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    assert!(msg.contains("E0307"), "expected E0307, got:\n{msg}");
     let _ = std::fs::remove_dir_all(&dir);
 }

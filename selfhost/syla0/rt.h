@@ -129,7 +129,8 @@ int syla_set_int_contains(SylaSetInt *s, long long v);
 SylaIntList *syla_set_int_to_list(SylaSetInt *s);
 
 /* ---------- maps (String -> Integer) ---------- */
-typedef struct { SylaStrList *keys; long long *vals; long long len; long long cap; } SylaMapStrInt;
+typedef struct { SylaStrList *keys; long long *vals; long long *buckets; long long len; long long cap; long long bcap; } SylaMapStrInt;
+long long syla_alloc_bytes(void);
 SylaMapStrInt *syla_map_strint_new(void);
 long long syla_map_strint_len(SylaMapStrInt *m);
 int syla_map_strint_is_empty(SylaMapStrInt *m);

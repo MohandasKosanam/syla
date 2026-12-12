@@ -1,6 +1,6 @@
 //! Deterministic register-based Virtual Machine executing SYLA IR.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use syla_ast::{BinaryOp, UnaryOp};
 use syla_ir::{CallTarget, CastKind, IrConst, IrFunction, IrInstr, IrModule, Terminator};
@@ -35,8 +35,17 @@ pub fn execute(module: &IrModule, policy: RuntimePolicy, print_live: bool) -> Re
             effective_policy.allowed.insert(*cap);
         }
     }
+    let fn_indices: Arc<HashMap<String, usize>> = Arc::new(
+        module
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.name.clone(), i))
+            .collect(),
+    );
     let vm = Vm {
         module: Arc::new(module.clone()),
+        fn_indices,
         policy: Arc::new(effective_policy),
         outputs: Arc::new(Mutex::new(Vec::new())),
         dropped_count: Arc::new(Mutex::new(0)),
@@ -63,11 +72,20 @@ pub fn run_tests(module: &IrModule, policy: RuntimePolicy) -> Vec<TestOutcome> {
         }
     }
     let arc_mod = Arc::new(module.clone());
+    let fn_indices: Arc<HashMap<String, usize>> = Arc::new(
+        module
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.name.clone(), i))
+            .collect(),
+    );
     let arc_pol = Arc::new(effective_policy);
     let mut outcomes = Vec::new();
     for test in &module.tests {
         let vm = Vm {
             module: Arc::clone(&arc_mod),
+            fn_indices: Arc::clone(&fn_indices),
             policy: Arc::clone(&arc_pol),
             outputs: Arc::new(Mutex::new(Vec::new())),
             dropped_count: Arc::new(Mutex::new(0)),
@@ -150,6 +168,7 @@ fn reactive_signal_id(value: Option<&Value>, op: &str) -> Result<u64, String> {
 #[derive(Clone)]
 struct Vm {
     module: Arc<IrModule>,
+    fn_indices: Arc<HashMap<String, usize>>,
     policy: Arc<RuntimePolicy>,
     outputs: Arc<Mutex<Vec<String>>>,
     dropped_count: Arc<Mutex<usize>>,
@@ -172,12 +191,11 @@ impl Vm {
         const MAX_STEPS: usize = 50_000_000;
 
         loop {
-            let bb = self
-                .module
-                .functions
-                .iter()
-                .find(|f| f.name == func.name)
-                .and_then(|f| f.blocks.iter().find(|b| b.id == bb_id))
+            let bb = func
+                .blocks
+                .get(bb_id)
+                .filter(|b| b.id == bb_id)
+                .or_else(|| func.blocks.iter().find(|b| b.id == bb_id))
                 .ok_or_else(|| format!("Invalid basic block bb{} in `{}`", bb_id, func.name))?;
 
             for instr in &bb.instrs {
@@ -331,15 +349,21 @@ impl Vm {
                                 guard[i as usize].clone()
                             }
                             (Value::String(s), Value::Int(i)) => {
-                                let chars: Vec<char> = s.chars().collect();
-                                if i < 0 || (i as usize) >= chars.len() {
+                                if i < 0 {
                                     return Err(format!(
                                         "Index {} out of bounds for String of length {}",
                                         i,
-                                        chars.len()
+                                        s.chars().count()
                                     ));
                                 }
-                                Value::Char(chars[i as usize])
+                                let ch = s.chars().nth(i as usize).ok_or_else(|| {
+                                    format!(
+                                        "Index {} out of bounds for String of length {}",
+                                        i,
+                                        s.chars().count()
+                                    )
+                                })?;
+                                Value::Char(ch)
                             }
                             (Value::Map(m), key_val) => {
                                 let k = key_val.map_key_str()?;
@@ -588,8 +612,8 @@ impl Vm {
         if name.starts_with("reactive::") {
             return self.dispatch_reactive(name, args, depth);
         }
-        if let Some(func) = self.module.get_fn(name) {
-            return self.exec_fn(func, args, depth + 1);
+        if let Some(&idx) = self.fn_indices.get(name) {
+            return self.exec_fn(&self.module.functions[idx], args, depth + 1);
         }
         if let Some(sig) = self.module.extern_sigs.iter().find(|e| e.name == name) {
             self.policy.check(Capability::Ffi)?;
