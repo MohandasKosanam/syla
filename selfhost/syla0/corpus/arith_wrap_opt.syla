@@ -1,0 +1,51 @@
+Edition 2026.
+
+Define record Counter with
+    n: Integer
+End.
+
+fn bump_side(&mut c: Counter) -> Integer {
+    c.n = c.n + 1.
+    return 42.
+}
+
+fn dead_after_ret(x: Integer) -> Integer {
+    if false {
+        return 999.
+    }
+    if true {
+        return x + 10.
+    }
+    return -1.
+}
+
+fn fold_arith(a: Integer, b: Boolean) -> Integer {
+    let c = (1 + 2) * (3 + 4).
+    let id1 = a + 0 - 0.
+    let id2 = 1 * id1.
+    let mut_b = !(!b).
+    if mut_b && true {
+        return c + id2.
+    }
+    return 0.
+}
+
+Let mutable ctr be Counter { n: 0 }.
+let dropped = bump_side(Mutably borrow ctr) * 0.
+Yield to_string(dropped).
+Yield to_string(ctr.n).
+Yield to_string(dead_after_ret(5)).
+Yield to_string(fold_arith(100, true)).
+
+let max_i = 9223372036854775807.
+let min_i = max_i + 1.
+Yield to_string(min_i).
+Yield to_string(min_i - 1).
+Yield to_string(-min_i).
+Yield to_string(max_i * 2).
+
+Let mutable w be max_i.
+w += 1.
+Yield to_string(w).
+w -= 1.
+Yield to_string(w).

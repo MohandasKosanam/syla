@@ -329,3 +329,110 @@ Yield neg_bool(false).
     assert_eq!(actual, "42\n60\n63\nffi-selfhost\n3.75\ntrue");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn run_subset_compiler_with_flags(input: &Path, flags: &[&str]) -> (bool, String, String) {
+    let mut args = vec!["run", "selfhost/syla0/compiler.syla", "--"];
+    args.extend_from_slice(flags);
+    args.push(input.to_str().expect("utf-8 path"));
+    let out = Command::new(syla_bin())
+        .current_dir(repo_root())
+        .args(&args)
+        .output()
+        .expect("invoke syla subset compiler");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn subset_compiler_emits_verified_ir_and_optimizes_without_ub() {
+    let input = corpus("arith_wrap_opt.syla");
+    assert!(input.exists(), "missing corpus/arith_wrap_opt.syla");
+
+    let (ok_ir_opt, ir_opt, err_ir_opt) = run_subset_compiler_with_flags(&input, &["--emit-ir"]);
+    assert!(ok_ir_opt, "--emit-ir failed: stdout={ir_opt}\nstderr={err_ir_opt}");
+    assert!(ir_opt.contains("module syla0_ir {"), "missing IR header:\n{ir_opt}");
+    assert!(!ir_opt.contains("E0900"), "unexpected IR verifier error:\n{ir_opt}");
+    assert!(
+        ir_opt.contains("ConstInt 21"),
+        "expected constant-folded 21 in optimized IR:\n{ir_opt}"
+    );
+    assert!(
+        !ir_opt.contains("ConstInt 999"),
+        "expected dead `if false` branch pruned in optimized IR:\n{ir_opt}"
+    );
+
+    let (ok_ir_noopt, ir_noopt, err_ir_noopt) =
+        run_subset_compiler_with_flags(&input, &["--no-opt", "--emit-ir"]);
+    assert!(
+        ok_ir_noopt,
+        "--no-opt --emit-ir failed: stdout={ir_noopt}\nstderr={err_ir_noopt}"
+    );
+    assert!(
+        ir_noopt.contains("ConstInt 999") && ir_noopt.contains("ConstInt 2"),
+        "expected unoptimized instructions & dead branch under --no-opt:\n{ir_noopt}"
+    );
+
+    let (ok_c_opt, c_opt, err_c_opt) = run_subset_compiler(&input);
+    assert!(ok_c_opt, "C emission failed: {err_c_opt}");
+    let (ok_c_noopt, c_noopt, err_c_noopt) =
+        run_subset_compiler_with_flags(&input, &["--no-opt"]);
+    assert!(ok_c_noopt, "--no-opt C emission failed: {err_c_noopt}");
+    assert!(
+        c_opt.contains("unsigned long long"),
+        "expected wrap-safe unsigned long long arithmetic in C99 output"
+    );
+
+    if syla_codegen::c99::find_c_compiler().is_none() {
+        if std::env::var("SYLA_REQUIRE_CC").ok().as_deref() == Some("1") {
+            panic!("SYLA_REQUIRE_CC=1 is set but no host C compiler was found");
+        }
+        return;
+    }
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("syla_hi_test_{}_{}", std::process::id(), ts));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let rt_dir = repo_root().join("selfhost").join("syla0");
+    let rt_c = rt_dir.join("rt.c");
+    let expected = std::fs::read_to_string(corpus("arith_wrap_opt.expected"))
+        .expect("read expected")
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string();
+
+    for (tag, c_src) in [("opt", &c_opt), ("noopt", &c_noopt)] {
+        let c_file = dir.join(format!("prog_{tag}.c"));
+        let exe_file = dir.join(if cfg!(windows) {
+            format!("prog_{tag}.exe")
+        } else {
+            format!("prog_{tag}")
+        });
+        std::fs::write(&c_file, c_src).expect("write generated C");
+        let obj_dir = dir.join(format!("obj_{tag}"));
+        syla_codegen::c99::compile_c_executable(
+            &[c_file.as_path(), rt_c.as_path()],
+            rt_dir.as_path(),
+            obj_dir.as_path(),
+            exe_file.as_path(),
+        )
+        .unwrap_or_else(|e| panic!("C compile ({tag}) failed: {e}"));
+        let run = Command::new(&exe_file).output().expect("run compiled binary");
+        assert!(
+            run.status.success(),
+            "{tag} binary failed: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let actual = String::from_utf8_lossy(&run.stdout)
+            .replace("\r\n", "\n")
+            .trim()
+            .to_string();
+        assert_eq!(actual, expected, "{tag} binary output mismatch");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

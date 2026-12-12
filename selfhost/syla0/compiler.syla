@@ -193,6 +193,75 @@ Define record OwnCtx with
     cont_snaps: List<OwnSnap>
 End.
 
+Define record IrOp with
+    op: String,
+    dst: Integer,
+    ty: String,
+    sval: String,
+    ival: Integer,
+    args: List<Integer>,
+    arg_tys: List<String>,
+    line: Integer,
+    col: Integer
+End.
+
+Define record IrBlock with
+    label: String,
+    ops: List<Integer>,
+    term: String,
+    term_cond: Integer,
+    term_val: Integer,
+    term_ty: String,
+    succs: List<Integer>,
+    preds: List<Integer>,
+    line: Integer
+End.
+
+Define record IrFn with
+    name: String,
+    pnames: List<String>,
+    ptypes: List<String>,
+    ret_ty: String,
+    blocks: List<Integer>,
+    reg_tys: List<String>,
+    next_reg: Integer
+End.
+
+Define record IrMod with
+    ops: List<IrOp>,
+    blocks: List<IrBlock>,
+    fns: List<IrFn>
+End.
+
+Define record IrCtx with
+    cur_fn: Integer,
+    cur_bid: Integer,
+    brk_bids: List<Integer>,
+    cont_bids: List<Integer>,
+    var_names: List<String>,
+    var_tys: List<String>
+End.
+
+fn no_bools() -> List<Boolean> {
+    Let mutable xs: List<Boolean> be [].
+    return xs.
+}
+
+fn no_ir_ops() -> List<IrOp> {
+    Let mutable xs: List<IrOp> be [].
+    return xs.
+}
+
+fn no_ir_blocks() -> List<IrBlock> {
+    Let mutable xs: List<IrBlock> be [].
+    return xs.
+}
+
+fn no_ir_fns() -> List<IrFn> {
+    Let mutable xs: List<IrFn> be [].
+    return xs.
+}
+
 Define record Cg with
     out: List<String>,
     raws: List<String>,
@@ -2821,7 +2890,8 @@ fn mod_known(&mut p: P, m: String) -> Boolean {
 // result means that no function, record or choice has that name.
 fn raw_decl_vis(&mut p: P, name: String) -> String {
     Let mutable i be 0.
-    while i < len(p.fns) {
+    let n_fns_cap = len(p.fns).
+    while i < n_fns_cap {
         if p.fns[i].name == name {
             return Clone p.fns[i].vis.
         }
@@ -3044,7 +3114,8 @@ fn resolve_stmts(&mut p: P, ids: List<Integer>) {
 // parsed, so that forward references inside a module are legal.
 fn resolve_defs(&mut p: P) {
     Let mutable i be 0.
-    while i < len(p.fns) {
+    let n_fns_cap = len(p.fns).
+    while i < n_fns_cap {
         p.cur_mod = Clone p.fns[i].mod.
         p.fns[i].pret = resolve_type_str(p, Clone p.fns[i].pret).
         Let mutable j be 0.
@@ -3293,7 +3364,8 @@ fn extern_index(&mut p: P, name: String) -> Integer {
 fn fn_index(&mut p: P, name: String) -> Integer {
     let bn = resolve_base(p, Clone name).
     Let mutable i be 0.
-    while i < len(p.fns) {
+    let n_fns_cap = len(p.fns).
+    while i < n_fns_cap {
         if p.fns[i].name == bn {
             return i.
         }
@@ -3528,7 +3600,8 @@ fn result_err(ty: String) -> String {
 
 fn is_type_param_name(mutably borrow p: P, name: String) -> Boolean {
     Let mutable i be 0.
-    while i < len(p.fns) {
+    let n_fns_cap = len(p.fns).
+    while i < n_fns_cap {
         Let mutable j be 0.
         while j < len(p.fns[i].tparams) {
             if p.fns[i].tparams[j] == name {
@@ -3980,7 +4053,8 @@ fn contains_word(s: String, w: String) -> Boolean {
 // True when `ty` still mentions a type parameter of any generic declaration.
 fn type_mentions_param(mutably borrow p: P, ty: String) -> Boolean {
     Let mutable i be 0.
-    while i < len(p.fns) {
+    let n_fns_cap = len(p.fns).
+    while i < n_fns_cap {
         Let mutable j be 0.
         while j < len(p.fns[i].tparams) {
             if contains_word(Clone ty, Clone p.fns[i].tparams[j]) {
@@ -6861,7 +6935,8 @@ fn own_stmt(&mut p: P, mutably borrow ctx: OwnCtx, sid: Integer) {
 
 fn verify_ownership(&mut p: P) {
     Let mutable i be 0.
-    while i < len(p.fns) {
+    let n_fns_cap = len(p.fns).
+    while i < n_fns_cap {
         if fn_emitted(p, i) && p.fns[i].kind != "lambda" {
             Let mutable ctx be own_new_ctx(true).
             Let mutable j be 0.
@@ -7049,7 +7124,8 @@ fn cap_check_stmt(&mut p: P, sid: Integer, borrow effs: List<String>) {
 fn verify_capabilities(&mut p: P) {
     Let mutable effs: List<String> be [].
     Let mutable i be 0.
-    while i < len(p.fns) {
+    let n_fns_cap = len(p.fns).
+    while i < n_fns_cap {
         effs.push("").
         i = i + 1.
     }
@@ -7091,6 +7167,1148 @@ fn verify_capabilities(&mut p: P) {
         cap_check_stmt(p, p.top[i], effs).
         i = i + 1.
     }
+}
+
+// ---------------------------------------------------------------- typed CFG IR, structural verifier (E0900) & optimizer
+
+fn ir_new_ctx(fi: Integer, entry_bid: Integer) -> IrCtx {
+    return IrCtx {
+        cur_fn: fi,
+        cur_bid: entry_bid,
+        brk_bids: no_ints(),
+        cont_bids: no_ints(),
+        var_names: no_strs(),
+        var_tys: no_strs(),
+    }.
+}
+
+fn ir_bind_var(&mut ctx: IrCtx, name: String, ty: String) {
+    Let mutable i be len(ctx.var_names) - 1.
+    while i >= 0 {
+        if ctx.var_names[i] == name {
+            ctx.var_tys[i] = Clone ty.
+            return.
+        }
+        i = i - 1.
+    }
+    ctx.var_names.push(Clone name).
+    ctx.var_tys.push(Clone ty).
+}
+
+fn ir_lookup_var(&mut ctx: IrCtx, name: String) -> String {
+    Let mutable i be len(ctx.var_names) - 1.
+    while i >= 0 {
+        if ctx.var_names[i] == name {
+            return Clone ctx.var_tys[i].
+        }
+        i = i - 1.
+    }
+    return "".
+}
+
+fn ir_new_block(&mut ir: IrMod, fi: Integer, label: String, line: Integer) -> Integer {
+    let bid = len(ir.blocks).
+    ir.blocks.push(IrBlock {
+        label: label,
+        ops: no_ints(),
+        term: "",
+        term_cond: -1,
+        term_val: -1,
+        term_ty: "",
+        succs: no_ints(),
+        preds: no_ints(),
+        line: line,
+    }).
+    ir.fns[fi].blocks.push(bid).
+    return bid.
+}
+
+fn ir_new_reg(&mut ir: IrMod, fi: Integer, ty: String) -> Integer {
+    let r = ir.fns[fi].next_reg.
+    ir.fns[fi].next_reg = r + 1.
+    ir.fns[fi].reg_tys.push(Clone ty).
+    return r.
+}
+
+fn ir_emit_op(&mut ir: IrMod, bid: Integer, op: IrOp) -> Integer {
+    let oid = len(ir.ops).
+    let dst = op.dst.
+    ir.ops.push(op).
+    ir.blocks[bid].ops.push(oid).
+    return dst.
+}
+
+fn ir_set_term(&mut ir: IrMod, bid: Integer, term: String, cond: Integer, val: Integer, tty: String, succs: List<Integer>) {
+    ir.blocks[bid].term = term.
+    ir.blocks[bid].term_cond = cond.
+    ir.blocks[bid].term_val = val.
+    ir.blocks[bid].term_ty = Clone tty.
+    ir.blocks[bid].succs = copy_ints(succs).
+    Let mutable i be 0.
+    while i < len(succs) {
+        let s = succs[i].
+        ir.blocks[s].preds.push(bid).
+        i = i + 1.
+    }
+}
+
+fn lower_expr(&mut p: P, &mut ir: IrMod, &mut ctx: IrCtx, eid: Integer) -> Integer {
+    let tag = etag(p, eid).
+    let fi = ctx.cur_fn.
+    let bid = ctx.cur_bid.
+    Let mutable ty be etype(p, eid).
+    if tag == "unit" && ty == "" {
+        ty = "Unit".
+    }
+    if tag == "num" {
+        if ty == "Float" || p.exprs[eid].sval != "" {
+            let dst = ir_new_reg(ir, fi, Clone ty).
+            return ir_emit_op(ir, bid, IrOp { op: "ConstFloat", dst: dst, ty: Clone ty, sval: Clone p.exprs[eid].sval, ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+        }
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        return ir_emit_op(ir, bid, IrOp { op: "ConstInt", dst: dst, ty: Clone ty, sval: "", ival: p.exprs[eid].ival, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+    }
+    if tag == "bool" {
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        return ir_emit_op(ir, bid, IrOp { op: "ConstBool", dst: dst, ty: Clone ty, sval: "", ival: p.exprs[eid].ival, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+    }
+    if tag == "char" {
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        return ir_emit_op(ir, bid, IrOp { op: "ConstChar", dst: dst, ty: Clone ty, sval: Clone p.exprs[eid].sval, ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+    }
+    if tag == "str" {
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        return ir_emit_op(ir, bid, IrOp { op: "ConstStr", dst: dst, ty: Clone ty, sval: Clone p.exprs[eid].sval, ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+    }
+    if tag == "unit" {
+        let dst = ir_new_reg(ir, fi, "Unit").
+        return ir_emit_op(ir, bid, IrOp { op: "ConstUnit", dst: dst, ty: "Unit", sval: "", ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+    }
+    if tag == "lambda" {
+        let fname = get_lambda_fn(p, eid).
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        return ir_emit_op(ir, bid, IrOp { op: "MakeClosure", dst: dst, ty: Clone ty, sval: fname, ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+    }
+    if tag == "fnref" {
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        return ir_emit_op(ir, bid, IrOp { op: "MakeFnRef", dst: dst, ty: Clone ty, sval: esval(p, eid), ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+    }
+    if tag == "var" {
+        let vname = esval(p, eid).
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        return ir_emit_op(ir, bid, IrOp { op: "LoadVar", dst: dst, ty: Clone ty, sval: vname, ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+    }
+    if tag == "ownop" {
+        let kid_r = lower_expr(p, ir, ctx, ekid(p, eid, 0)).
+        let kty = Clone ir.fns[fi].reg_tys[kid_r].
+        if ty == "" {
+            ty = Clone kty.
+        }
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        Let mutable args be no_ints().
+        args.push(kid_r).
+        Let mutable atys be no_strs().
+        atys.push(kty).
+        return ir_emit_op(ir, ctx.cur_bid, IrOp { op: "OwnOp", dst: dst, ty: Clone ty, sval: esval(p, eid), ival: 0, args: args, arg_tys: atys, line: 0, col: 0 }).
+    }
+    if tag == "bin" {
+        let lr = lower_expr(p, ir, ctx, ekid(p, eid, 0)).
+        let rr = lower_expr(p, ir, ctx, ekid(p, eid, 1)).
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        Let mutable args be no_ints().
+        args.push(lr).
+        args.push(rr).
+        Let mutable atys be no_strs().
+        atys.push(Clone ir.fns[fi].reg_tys[lr]).
+        atys.push(Clone ir.fns[fi].reg_tys[rr]).
+        return ir_emit_op(ir, ctx.cur_bid, IrOp { op: "BinOp", dst: dst, ty: Clone ty, sval: esval(p, eid), ival: 0, args: args, arg_tys: atys, line: 0, col: 0 }).
+    }
+    if tag == "un" {
+        let ir0 = lower_expr(p, ir, ctx, ekid(p, eid, 0)).
+        let dst = ir_new_reg(ir, fi, Clone ty).
+        Let mutable args be no_ints().
+        args.push(ir0).
+        Let mutable atys be no_strs().
+        atys.push(Clone ir.fns[fi].reg_tys[ir0]).
+        return ir_emit_op(ir, ctx.cur_bid, IrOp { op: "UnOp", dst: dst, ty: Clone ty, sval: esval(p, eid), ival: 0, args: args, arg_tys: atys, line: 0, col: 0 }).
+    }
+    Let mutable args be no_ints().
+    Let mutable atys be no_strs().
+    Let mutable i be 0.
+    let nk = ekid_count(p, eid).
+    while i < nk {
+        let ar = lower_expr(p, ir, ctx, ekid(p, eid, i)).
+        args.push(ar).
+        atys.push(Clone ir.fns[fi].reg_tys[ar]).
+        i = i + 1.
+    }
+    Let mutable op_name be "Expr".
+    if tag == "call" || tag == "apply" || tag == "apply_expr" {
+        op_name = "Call".
+    } else if tag == "method" {
+        op_name = "MethodCall".
+    } else if tag == "field" {
+        op_name = "FieldGet".
+    } else if tag == "index" {
+        op_name = "IndexGet".
+    } else if tag == "rec" {
+        op_name = "ConstructRec".
+    } else if tag == "list" {
+        op_name = "ConstructList".
+    } else if tag == "tuple" {
+        op_name = "ConstructTuple".
+    }
+    let dst = ir_new_reg(ir, fi, Clone ty).
+    return ir_emit_op(ir, ctx.cur_bid, IrOp { op: op_name, dst: dst, ty: Clone ty, sval: esval(p, eid), ival: p.exprs[eid].ival, args: args, arg_tys: atys, line: 0, col: 0 }).
+}
+
+fn lower_pat_binds(&mut p: P, &mut ir: IrMod, &mut ctx: IrCtx, pat: Integer, ty: String, src_r: Integer) {
+    let ptag = etag(p, pat).
+    if ptag == "pat_var" {
+        let vname = esval(p, pat).
+        ir_bind_var(ctx, Clone vname, Clone ty).
+        Let mutable args be no_ints().
+        args.push(src_r).
+        Let mutable atys be no_strs().
+        atys.push(Clone ir.fns[ctx.cur_fn].reg_tys[src_r]).
+        let unused = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "BindPatVar", dst: -1, ty: Clone ty, sval: vname, ival: 0, args: args, arg_tys: atys, line: 0, col: 0 }).
+        return.
+    }
+    if ptag == "pat_tuple" {
+        let elems = tuple_elems(Clone ty).
+        Let mutable i be 0.
+        let n_pk = ekid_count(p, pat).
+        let n_el = len(elems).
+        while i < n_pk && i < n_el {
+            lower_pat_binds(p, ir, ctx, ekid(p, pat, i), Clone elems[i], src_r).
+            i = i + 1.
+        }
+        return.
+    }
+    if ptag == "pat_variant" {
+        let vpath = esval(p, pat).
+        Let mutable vcname be "".
+        Let mutable vvname be Clone vpath.
+        if text::contains(vpath, "::") {
+            let parts = text::split(vpath, "::").
+            vcname = Clone parts[0].
+            vvname = Clone parts[len(parts) - 1].
+        } else {
+            if is_option_type(Clone ty) && (vpath == "Some" || vpath == "None") {
+                vcname = Clone ty.
+            } else if is_result_type(Clone ty) && (vpath == "Ok" || vpath == "Err") {
+                vcname = Clone ty.
+            } else {
+                Let mutable ci be 0.
+                while ci < len(p.choices) {
+                    if choice_variant_index(p, ci, Clone vpath) >= 0 {
+                        vcname = Clone p.choices[ci].name.
+                    }
+                    ci = ci + 1.
+                }
+            }
+        }
+        Let mutable payload_str be "".
+        if is_option_type(Clone vcname) && vvname == "Some" {
+            payload_str = option_elem(Clone vcname).
+        } else if is_result_type(Clone vcname) {
+            if vvname == "Ok" { payload_str = result_ok(Clone vcname). }
+            else if vvname == "Err" { payload_str = result_err(Clone vcname). }
+        } else {
+            let ci = choice_index(p, Clone vcname).
+            if ci >= 0 {
+                let vi = choice_variant_index(p, ci, Clone vvname).
+                if vi >= 0 {
+                    payload_str = Clone p.choices[ci].vpayloads[vi].
+                }
+            }
+        }
+        Let mutable payloads: List<String> be [].
+        if payload_str != "" {
+            payloads = text::split(payload_str, ",").
+        }
+        Let mutable bi be 0.
+        let n_pk2 = ekid_count(p, pat).
+        let n_pay = len(payloads).
+        while bi < n_pk2 && bi < n_pay {
+            lower_pat_binds(p, ir, ctx, ekid(p, pat, bi), Clone payloads[bi], src_r).
+            bi = bi + 1.
+        }
+    }
+}
+
+fn lower_if_stmt(&mut p: P, &mut ir: IrMod, &mut ctx: IrCtx, sid: Integer) -> Boolean {
+    let fi = ctx.cur_fn.
+    let cond_r = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
+    let then_bid = ir_new_block(ir, fi, "if_then", 0).
+    let else_bid = ir_new_block(ir, fi, "if_else", 0).
+    Let mutable succs be no_ints().
+    succs.push(then_bid).
+    succs.push(else_bid).
+    ir_set_term(ir, ctx.cur_bid, "Branch", cond_r, -1, "Boolean", succs).
+
+    ctx.cur_bid = then_bid.
+    let then_term = lower_stmts(p, ir, ctx, copy_ints(p.stmts[sid].body)).
+    let then_end = ctx.cur_bid.
+
+    ctx.cur_bid = else_bid.
+    Let mutable else_term be false.
+    let elsid = p.stmts[sid].ival.
+    if elsid >= 0 {
+        Let mutable els_one be no_ints().
+        els_one.push(elsid).
+        else_term = lower_stmts(p, ir, ctx, els_one).
+    } else {
+        else_term = lower_stmts(p, ir, ctx, copy_ints(p.stmts[sid].body2)).
+    }
+    let else_end = ctx.cur_bid.
+
+    if then_term && else_term {
+        return true.
+    }
+    let join_bid = ir_new_block(ir, fi, "if_join", 0).
+    if !then_term {
+        Let mutable js be no_ints().
+        js.push(join_bid).
+        ir_set_term(ir, then_end, "Jump", -1, -1, "", js).
+    }
+    if !else_term {
+        Let mutable js be no_ints().
+        js.push(join_bid).
+        ir_set_term(ir, else_end, "Jump", -1, -1, "", js).
+    }
+    ctx.cur_bid = join_bid.
+    return false.
+}
+
+fn lower_stmts(&mut p: P, &mut ir: IrMod, &mut ctx: IrCtx, body: List<Integer>) -> Boolean {
+    let fi = ctx.cur_fn.
+    Let mutable i be 0.
+    while i < len(body) {
+        let sid = body[i].
+        let tag = sttag(p, sid).
+        if tag == "let" {
+            let vname = stsval(p, sid).
+            let vt = Clone p.stmts[sid].ty.
+            let vr = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
+            ir_bind_var(ctx, Clone vname, Clone vt).
+            Let mutable args be no_ints().
+            args.push(vr).
+            Let mutable atys be no_strs().
+            atys.push(Clone ir.fns[fi].reg_tys[vr]).
+            let unused = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "StoreVar", dst: -1, ty: Clone vt, sval: vname, ival: 0, args: args, arg_tys: atys, line: 0, col: 0 }).
+        } else if tag == "let_pat" {
+            let vt = Clone p.stmts[sid].ty.
+            let vr = lower_expr(p, ir, ctx, stkid(p, sid, 1)).
+            lower_pat_binds(p, ir, ctx, stkid(p, sid, 0), vt, vr).
+        } else if tag == "assign" {
+            let target = stkid(p, sid, 0).
+            let ttag = etag(p, target).
+            let tt = etype(p, target).
+            let vr = lower_expr(p, ir, ctx, stkid(p, sid, 1)).
+            Let mutable args be no_ints().
+            Let mutable atys be no_strs().
+            Let mutable aop be "StoreVar".
+            Let mutable aname be "".
+            if ttag == "var" {
+                aname = esval(p, target).
+            } else {
+                aop = "StorePlace".
+                aname = Clone ttag.
+                if ttag == "field" || ttag == "index" {
+                    let objr = lower_expr(p, ir, ctx, ekid(p, target, 0)).
+                    args.push(objr).
+                    atys.push(Clone ir.fns[fi].reg_tys[objr]).
+                    if ttag == "index" {
+                        let ixr = lower_expr(p, ir, ctx, ekid(p, target, 1)).
+                        args.push(ixr).
+                        atys.push(Clone ir.fns[fi].reg_tys[ixr]).
+                    }
+                }
+            }
+            args.push(vr).
+            atys.push(Clone ir.fns[fi].reg_tys[vr]).
+            let unused = ir_emit_op(ir, ctx.cur_bid, IrOp { op: aop, dst: -1, ty: Clone tt, sval: aname, ival: 0, args: args, arg_tys: atys, line: 0, col: 0 }).
+        } else if tag == "return" {
+            if len(p.stmts[sid].kids) == 0 {
+                ir_set_term(ir, ctx.cur_bid, "ReturnVoid", -1, -1, "Unit", no_ints()).
+            } else {
+                let rv = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
+                let rty = Clone ir.fns[fi].reg_tys[rv].
+                ir_set_term(ir, ctx.cur_bid, "Return", -1, rv, rty, no_ints()).
+            }
+            return true.
+        } else if tag == "break" {
+            if len(ctx.brk_bids) != 0 {
+                let tgt = ctx.brk_bids[len(ctx.brk_bids) - 1].
+                Let mutable js be no_ints().
+                js.push(tgt).
+                ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", js).
+                return true.
+            }
+        } else if tag == "continue" {
+            if len(ctx.cont_bids) != 0 {
+                let tgt = ctx.cont_bids[len(ctx.cont_bids) - 1].
+                Let mutable js be no_ints().
+                js.push(tgt).
+                ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", js).
+                return true.
+            }
+        } else if tag == "yield" || tag == "assert" || tag == "expr" {
+            if len(p.stmts[sid].kids) != 0 {
+                let vr = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
+                let vty = Clone ir.fns[fi].reg_tys[vr].
+                Let mutable args be no_ints().
+                args.push(vr).
+                Let mutable atys be no_strs().
+                atys.push(Clone vty).
+                Let mutable opk be "Eval".
+                if tag == "yield" { opk = "Yield". }
+                else if tag == "assert" { opk = "Assert". }
+                let unused = ir_emit_op(ir, ctx.cur_bid, IrOp { op: opk, dst: -1, ty: vty, sval: "", ival: 0, args: args, arg_tys: atys, line: 0, col: 0 }).
+            }
+        } else if tag == "if" {
+            if lower_if_stmt(p, ir, ctx, sid) {
+                return true.
+            }
+        } else if tag == "while" {
+            let cond_bid = ir_new_block(ir, fi, "while_cond", 0).
+            let body_bid = ir_new_block(ir, fi, "while_body", 0).
+            let after_bid = ir_new_block(ir, fi, "while_after", 0).
+            Let mutable js be no_ints().
+            js.push(cond_bid).
+            ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", js).
+
+            ctx.cur_bid = cond_bid.
+            let cond_r = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
+            Let mutable bs be no_ints().
+            bs.push(body_bid).
+            bs.push(after_bid).
+            ir_set_term(ir, cond_bid, "Branch", cond_r, -1, "Boolean", bs).
+
+            ctx.brk_bids.push(after_bid).
+            ctx.cont_bids.push(cond_bid).
+            ctx.cur_bid = body_bid.
+            let body_term = lower_stmts(p, ir, ctx, copy_ints(p.stmts[sid].body)).
+            if !body_term {
+                Let mutable back be no_ints().
+                back.push(cond_bid).
+                ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", back).
+            }
+            ctx.brk_bids.pop().
+            ctx.cont_bids.pop().
+            ctx.cur_bid = after_bid.
+        } else if tag == "for" || tag == "for_pat" {
+            let list_r = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
+            let src_t = Clone ir.fns[fi].reg_tys[list_r].
+            Let mutable et be elem_type(src_t).
+            if et == "" {
+                et = "Integer".
+            }
+            let cond_bid = ir_new_block(ir, fi, "for_cond", 0).
+            let body_bid = ir_new_block(ir, fi, "for_body", 0).
+            let after_bid = ir_new_block(ir, fi, "for_after", 0).
+            Let mutable js be no_ints().
+            js.push(cond_bid).
+            ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", js).
+
+            ctx.cur_bid = cond_bid.
+            let has_r = ir_new_reg(ir, fi, "Boolean").
+            Let mutable cargs be no_ints().
+            cargs.push(list_r).
+            Let mutable catys be no_strs().
+            catys.push(Clone ir.fns[fi].reg_tys[list_r]).
+            let unused_h = ir_emit_op(ir, cond_bid, IrOp { op: "IterHasNext", dst: has_r, ty: "Boolean", sval: "", ival: 0, args: cargs, arg_tys: catys, line: 0, col: 0 }).
+            Let mutable bs be no_ints().
+            bs.push(body_bid).
+            bs.push(after_bid).
+            ir_set_term(ir, cond_bid, "Branch", has_r, -1, "Boolean", bs).
+
+            ctx.brk_bids.push(after_bid).
+            ctx.cont_bids.push(cond_bid).
+            ctx.cur_bid = body_bid.
+            let elem_r = ir_new_reg(ir, fi, Clone et).
+            Let mutable eargs be no_ints().
+            eargs.push(list_r).
+            Let mutable eatys be no_strs().
+            eatys.push(Clone ir.fns[fi].reg_tys[list_r]).
+            let unused_n = ir_emit_op(ir, body_bid, IrOp { op: "IterNext", dst: elem_r, ty: Clone et, sval: "", ival: 0, args: eargs, arg_tys: eatys, line: 0, col: 0 }).
+            if tag == "for" {
+                let vn = stsval(p, sid).
+                ir_bind_var(ctx, Clone vn, Clone et).
+                Let mutable bargs be no_ints().
+                bargs.push(elem_r).
+                Let mutable batys be no_strs().
+                batys.push(Clone et).
+                let unused_b = ir_emit_op(ir, body_bid, IrOp { op: "StoreVar", dst: -1, ty: Clone et, sval: vn, ival: 0, args: bargs, arg_tys: batys, line: 0, col: 0 }).
+            } else {
+                lower_pat_binds(p, ir, ctx, p.stmts[sid].ival, Clone et, elem_r).
+            }
+            let body_term = lower_stmts(p, ir, ctx, copy_ints(p.stmts[sid].body)).
+            if !body_term {
+                Let mutable back be no_ints().
+                back.push(cond_bid).
+                ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", back).
+            }
+            ctx.brk_bids.pop().
+            ctx.cont_bids.pop().
+            ctx.cur_bid = after_bid.
+        } else if tag == "match" {
+            let scrut_r = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
+            let scrut_ty = Clone ir.fns[fi].reg_tys[scrut_r].
+            let arms = copy_ints(p.stmts[sid].body).
+            if len(arms) != 0 {
+                let join_bid = ir_new_block(ir, fi, "match_join", 0).
+                Let mutable any_fallthrough be false.
+                Let mutable ai be 0.
+                while ai < len(arms) {
+                    let aid = arms[ai].
+                    let pat_eid = stkid(p, aid, 0).
+                    let ptag = etag(p, pat_eid).
+                    let arm_bid = ir_new_block(ir, fi, "match_arm", 0).
+                    let is_last = (ai + 1 == len(arms)).
+                    Let mutable next_bid be join_bid.
+                    if !is_last {
+                        next_bid = ir_new_block(ir, fi, "match_chk", 0).
+                    }
+                    if ptag == "pat_wild" || ptag == "pat_var" {
+                        Let mutable js be no_ints().
+                        js.push(arm_bid).
+                        ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", js).
+                    } else {
+                        let mcond = ir_new_reg(ir, fi, "Boolean").
+                        Let mutable margs be no_ints().
+                        margs.push(scrut_r).
+                        Let mutable matys be no_strs().
+                        matys.push(Clone scrut_ty).
+                        let unused_m = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "MatchTag", dst: mcond, ty: "Boolean", sval: esval(p, pat_eid), ival: 0, args: margs, arg_tys: matys, line: 0, col: 0 }).
+                        Let mutable bs be no_ints().
+                        bs.push(arm_bid).
+                        bs.push(next_bid).
+                        ir_set_term(ir, ctx.cur_bid, "Branch", mcond, -1, "Boolean", bs).
+                        if is_last {
+                            any_fallthrough = true.
+                        }
+                    }
+                    ctx.cur_bid = arm_bid.
+                    lower_pat_binds(p, ir, ctx, pat_eid, Clone scrut_ty, scrut_r).
+                    let arm_term = lower_stmts(p, ir, ctx, copy_ints(p.stmts[aid].body)).
+                    if !arm_term {
+                        any_fallthrough = true.
+                        Let mutable js be no_ints().
+                        js.push(join_bid).
+                        ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", js).
+                    }
+                    if !is_last {
+                        ctx.cur_bid = next_bid.
+                    }
+                    ai = ai + 1.
+                }
+                if !any_fallthrough && len(ir.blocks[join_bid].preds) == 0 {
+                    ir_set_term(ir, join_bid, "Unreachable", -1, -1, "", no_ints()).
+                    return true.
+                }
+                ctx.cur_bid = join_bid.
+            }
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
+fn lower_to_ir(&mut p: P) -> IrMod {
+    Let mutable ir be IrMod { ops: no_ir_ops(), blocks: no_ir_blocks(), fns: no_ir_fns() }.
+    Let mutable fi_src be 0.
+    while fi_src < len(p.fns) {
+        if fn_emitted(p, fi_src) {
+            p.subst_params = copy_strs(p.fns[fi_src].orig_tparams).
+            p.subst_targs = copy_strs(p.fns[fi_src].targs).
+            let fname = Clone p.fns[fi_src].name.
+            let pnames = copy_strs(p.fns[fi_src].pnames).
+            let ptypes = copy_strs(p.fns[fi_src].ptypes).
+            let pret = subst_type(Clone p.fns[fi_src].pret, Clone p.subst_params, Clone p.subst_targs).
+            let body = copy_ints(p.fns[fi_src].body).
+            let ir_fi = len(ir.fns).
+            ir.fns.push(IrFn {
+                name: fname,
+                pnames: copy_strs(pnames),
+                ptypes: no_strs(),
+                ret_ty: Clone pret,
+                blocks: no_ints(),
+                reg_tys: no_strs(),
+                next_reg: 0,
+            }).
+            let entry_bid = ir_new_block(Mutably borrow ir, ir_fi, "entry", 0).
+            Let mutable ctx be ir_new_ctx(ir_fi, entry_bid).
+            Let mutable pi be 0.
+            while pi < len(pnames) {
+                let pty = subst_type(Clone ptypes[pi], Clone p.subst_params, Clone p.subst_targs).
+                ir.fns[ir_fi].ptypes.push(Clone pty).
+                let pr = ir_new_reg(Mutably borrow ir, ir_fi, Clone pty).
+                let unused_pr = ir_emit_op(Mutably borrow ir, entry_bid, IrOp { op: "Param", dst: pr, ty: Clone pty, sval: Clone pnames[pi], ival: pi, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+                ir_bind_var(Mutably borrow ctx, Clone pnames[pi], pty).
+                pi = pi + 1.
+            }
+            let term = lower_stmts(p, Mutably borrow ir, Mutably borrow ctx, body).
+            if !term {
+                if pret == "Unit" || pret == "" {
+                    ir_set_term(Mutably borrow ir, ctx.cur_bid, "ReturnVoid", -1, -1, "Unit", no_ints()).
+                } else {
+                    ir_set_term(Mutably borrow ir, ctx.cur_bid, "Unreachable", -1, -1, "", no_ints()).
+                }
+            }
+        }
+        fi_src = fi_src + 1.
+    }
+    p.subst_params = no_strs().
+    p.subst_targs = no_strs().
+    let main_fi = len(ir.fns).
+    ir.fns.push(IrFn {
+        name: "syla_user_main",
+        pnames: no_strs(),
+        ptypes: no_strs(),
+        ret_ty: "Unit",
+        blocks: no_ints(),
+        reg_tys: no_strs(),
+        next_reg: 0,
+    }).
+    let main_entry = ir_new_block(Mutably borrow ir, main_fi, "entry", 0).
+    Let mutable mctx be ir_new_ctx(main_fi, main_entry).
+    let mterm = lower_stmts(p, Mutably borrow ir, Mutably borrow mctx, copy_ints(p.top)).
+    if !mterm {
+        ir_set_term(Mutably borrow ir, mctx.cur_bid, "ReturnVoid", -1, -1, "Unit", no_ints()).
+    }
+    return ir.
+}
+
+fn ir_block_in_fn(&mut ir: IrMod, fi: Integer, bid: Integer) -> Boolean {
+    Let mutable i be 0.
+    while i < len(ir.fns[fi].blocks) {
+        if ir.fns[fi].blocks[i] == bid {
+            return true.
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
+fn ir_list_has(borrow xs: List<Integer>, target: Integer) -> Boolean {
+    Let mutable i be 0.
+    while i < len(xs) {
+        if xs[i] == target {
+            return true.
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
+fn verify_ir(&mut p: P, &mut ir: IrMod) {
+    Let mutable fi be 0.
+    let n_ir_fns1 = len(ir.fns).
+    while fi < n_ir_fns1 {
+        let fname = Clone ir.fns[fi].name.
+        let n_blocks = len(ir.fns[fi].blocks).
+        if n_blocks == 0 {
+            diag(p, "E0900", "Internal compiler error: IR function '" + fname + "' has no entry block", 1, 1).
+            fi = fi + 1.
+            continue.
+        }
+        if ir.fns[fi].ret_ty == "" {
+            diag(p, "E0900", "Internal compiler error: IR function '" + fname + "' has unresolved return type", 1, 1).
+        }
+        let n_regs = ir.fns[fi].next_reg.
+        if n_regs != len(ir.fns[fi].reg_tys) {
+            diag(p, "E0900", "Internal compiler error: IR function '" + fname + "' register table length mismatch", 1, 1).
+        }
+        Let mutable reg_def be no_bools().
+        Let mutable ri be 0.
+        while ri < n_regs {
+            reg_def.push(false).
+            ri = ri + 1.
+        }
+        Let mutable bi be 0.
+        while bi < n_blocks {
+            let bid = ir.fns[fi].blocks[bi].
+            if bid < 0 || bid >= len(ir.blocks) {
+                diag(p, "E0900", "Internal compiler error: IR block id out of bounds in '" + fname + "'", 1, 1).
+                bi = bi + 1.
+                continue.
+            }
+            Let mutable oi be 0.
+            let n_ops = len(ir.blocks[bid].ops).
+            while oi < n_ops {
+                let oid = ir.blocks[bid].ops[oi].
+                let opname = Clone ir.ops[oid].op.
+                let opty = Clone ir.ops[oid].ty.
+                let dst = ir.ops[oid].dst.
+                if opname == "" {
+                    diag(p, "E0900", "Internal compiler error: empty IR opcode in '" + fname + "'", 1, 1).
+                }
+                if opty == "" {
+                    diag(p, "E0900", "Internal compiler error: untyped IR instruction '" + opname + "' in '" + fname + "'", 1, 1).
+                }
+                if len(ir.ops[oid].args) != len(ir.ops[oid].arg_tys) {
+                    diag(p, "E0900", "Internal compiler error: IR operand/type count mismatch in '" + opname + "' of '" + fname + "'", 1, 1).
+                }
+                Let mutable ai be 0.
+                while ai < len(ir.ops[oid].args) {
+                    let ar = ir.ops[oid].args[ai].
+                    if ar < 0 || ar >= n_regs {
+                        diag(p, "E0900", "Internal compiler error: IR register %" + to_string(ar) + " out of bounds in '" + fname + "'", 1, 1).
+                    } else if !reg_def[ar] {
+                        diag(p, "E0900", "Internal compiler error: use of undefined IR register %" + to_string(ar) + " in '" + fname + "'", 1, 1).
+                    }
+                    if Clone ir.ops[oid].arg_tys[ai] == "" {
+                        diag(p, "E0900", "Internal compiler error: empty operand type in '" + opname + "' of '" + fname + "'", 1, 1).
+                    }
+                    ai = ai + 1.
+                }
+                if dst >= 0 {
+                    if dst >= n_regs {
+                        diag(p, "E0900", "Internal compiler error: IR dest register %" + to_string(dst) + " out of bounds in '" + fname + "'", 1, 1).
+                    } else {
+                        if Clone ir.fns[fi].reg_tys[dst] == "" {
+                            diag(p, "E0900", "Internal compiler error: IR register %" + to_string(dst) + " has empty type in '" + fname + "'", 1, 1).
+                        }
+                        reg_def[dst] = true.
+                    }
+                }
+                oi = oi + 1.
+            }
+            let term = Clone ir.blocks[bid].term.
+            let valid_term = (term == "Return" || term == "ReturnVoid" || term == "Jump" || term == "Branch" || term == "Unreachable").
+            if !valid_term {
+                diag(p, "E0900", "Internal compiler error: invalid IR terminator '" + term + "' in '" + fname + "'", 1, 1).
+            }
+            if term == "Return" {
+                let rv = ir.blocks[bid].term_val.
+                if rv < 0 || rv >= n_regs || !reg_def[rv] {
+                    diag(p, "E0900", "Internal compiler error: invalid Return register in '" + fname + "'", 1, 1).
+                }
+                if len(ir.blocks[bid].succs) != 0 {
+                    diag(p, "E0900", "Internal compiler error: Return terminator must have 0 successors in '" + fname + "'", 1, 1).
+                }
+            } else if term == "ReturnVoid" || term == "Unreachable" {
+                if len(ir.blocks[bid].succs) != 0 {
+                    diag(p, "E0900", "Internal compiler error: terminator '" + term + "' must have 0 successors in '" + fname + "'", 1, 1).
+                }
+            } else if term == "Jump" {
+                if len(ir.blocks[bid].succs) != 1 {
+                    diag(p, "E0900", "Internal compiler error: Jump terminator must have 1 successor in '" + fname + "'", 1, 1).
+                }
+            } else if term == "Branch" {
+                let cr = ir.blocks[bid].term_cond.
+                if len(ir.blocks[bid].succs) != 2 {
+                    diag(p, "E0900", "Internal compiler error: Branch terminator must have 2 successors in '" + fname + "'", 1, 1).
+                }
+                if cr < 0 || cr >= n_regs || !reg_def[cr] {
+                    diag(p, "E0900", "Internal compiler error: invalid Branch condition register in '" + fname + "'", 1, 1).
+                }
+                if Clone ir.blocks[bid].term_ty != "Boolean" {
+                    diag(p, "E0900", "Internal compiler error: Branch condition must be Boolean in '" + fname + "'", 1, 1).
+                }
+            }
+            Let mutable si be 0.
+            let n_succs = len(ir.blocks[bid].succs).
+            while si < n_succs {
+                let sbid = ir.blocks[bid].succs[si].
+                if !ir_block_in_fn(ir, fi, sbid) {
+                    diag(p, "E0900", "Internal compiler error: IR edge targets block outside '" + fname + "'", 1, 1).
+                }
+                si = si + 1.
+            }
+            Let mutable pi2 be 0.
+            let n_preds = len(ir.blocks[bid].preds).
+            while pi2 < n_preds {
+                let pbid = ir.blocks[bid].preds[pi2].
+                if !ir_block_in_fn(ir, fi, pbid) {
+                    diag(p, "E0900", "Internal compiler error: IR predecessor block outside '" + fname + "'", 1, 1).
+                } else {
+                    if !ir_list_has(ir.blocks[pbid].succs, bid) {
+                        diag(p, "E0900", "Internal compiler error: inconsistent CFG predecessor edge in '" + fname + "'", 1, 1).
+                    }
+                }
+                pi2 = pi2 + 1.
+            }
+            bi = bi + 1.
+        }
+        fi = fi + 1.
+    }
+}
+
+fn format_ir(&mut ir: IrMod) -> String {
+    Let mutable lines be no_strs().
+    lines.push("module syla0_ir {").
+    Let mutable fi be 0.
+    let n_ir_fns2 = len(ir.fns).
+    while fi < n_ir_fns2 {
+        Let mutable hdr be "  fn " + Clone ir.fns[fi].name + "(".
+        Let mutable pi be 0.
+        let n_pnames = len(ir.fns[fi].pnames).
+        while pi < n_pnames {
+            if pi != 0 { hdr = hdr + ", ". }
+            hdr = hdr + Clone ir.fns[fi].pnames[pi] + ": " + Clone ir.fns[fi].ptypes[pi].
+            pi = pi + 1.
+        }
+        hdr = hdr + ") -> " + Clone ir.fns[fi].ret_ty + " {".
+        lines.push(hdr).
+        Let mutable bi be 0.
+        let n_fblocks = len(ir.fns[fi].blocks).
+        while bi < n_fblocks {
+            let bid = ir.fns[fi].blocks[bi].
+            Let mutable bhdr be "    bb" + to_string(bid) + " (" + Clone ir.blocks[bid].label + "):".
+            if len(ir.blocks[bid].preds) != 0 {
+                bhdr = bhdr + "  // preds: ".
+                Let mutable pri be 0.
+                let n_bpreds = len(ir.blocks[bid].preds).
+                while pri < n_bpreds {
+                    if pri != 0 { bhdr = bhdr + ", ". }
+                    bhdr = bhdr + "bb" + to_string(ir.blocks[bid].preds[pri]).
+                    pri = pri + 1.
+                }
+            }
+            lines.push(bhdr).
+            Let mutable oi be 0.
+            let n_bops = len(ir.blocks[bid].ops).
+            while oi < n_bops {
+                let oid = ir.blocks[bid].ops[oi].
+                Let mutable line be "      ".
+                if ir.ops[oid].dst >= 0 {
+                    line = line + "%" + to_string(ir.ops[oid].dst) + ": " + Clone ir.ops[oid].ty + " = ".
+                }
+                line = line + Clone ir.ops[oid].op.
+                if ir.ops[oid].sval != "" {
+                    line = line + " \"" + Clone ir.ops[oid].sval + "\"".
+                } else if Clone ir.ops[oid].op == "ConstInt" || Clone ir.ops[oid].op == "ConstBool" {
+                    line = line + " " + to_string(ir.ops[oid].ival).
+                }
+                if len(ir.ops[oid].args) != 0 {
+                    line = line + "(".
+                    Let mutable ai be 0.
+                    let n_oargs = len(ir.ops[oid].args).
+                    while ai != n_oargs {
+                        if ai != 0 { line = line + ", ". }
+                        line = line + "%" + to_string(ir.ops[oid].args[ai]) + ": " + Clone ir.ops[oid].arg_tys[ai].
+                        ai = ai + 1.
+                    }
+                    line = line + ")".
+                }
+                lines.push(line).
+                oi = oi + 1.
+            }
+            let term = Clone ir.blocks[bid].term.
+            Let mutable tline be "      " + Clone term.
+            if term == "Return" {
+                tline = tline + " %" + to_string(ir.blocks[bid].term_val) + ": " + Clone ir.blocks[bid].term_ty.
+            } else if term == "Jump" {
+                tline = tline + " bb" + to_string(ir.blocks[bid].succs[0]).
+            } else if term == "Branch" {
+                tline = tline + " %" + to_string(ir.blocks[bid].term_cond) + ": Boolean ? bb" + to_string(ir.blocks[bid].succs[0]) + " : bb" + to_string(ir.blocks[bid].succs[1]).
+            }
+            lines.push(tline).
+            bi = bi + 1.
+        }
+        lines.push("  }").
+        fi = fi + 1.
+    }
+    lines.push("}").
+    return text::join(lines, "\n").
+}
+
+fn is_pure_expr(&mut p: P, eid: Integer) -> Boolean {
+    let tag = etag(p, eid).
+    if tag == "num" || tag == "bool" || tag == "char" || tag == "str" || tag == "unit" || tag == "var" || tag == "fnref" {
+        return true.
+    }
+    if tag == "un" || tag == "ownop" {
+        return is_pure_expr(p, ekid(p, eid, 0)).
+    }
+    if tag == "bin" {
+        let op = esval(p, eid).
+        if op == "/" || op == "%" {
+            return false.
+        }
+        return is_pure_expr(p, ekid(p, eid, 0)) && is_pure_expr(p, ekid(p, eid, 1)).
+    }
+    return false.
+}
+
+fn is_const_int(&mut p: P, eid: Integer) -> Boolean {
+    return etag(p, eid) == "num" && p.exprs[eid].sval == "" && etype(p, eid) == "Integer".
+}
+
+fn is_const_bool(&mut p: P, eid: Integer) -> Boolean {
+    return etag(p, eid) == "bool" && etype(p, eid) == "Boolean".
+}
+
+fn opt_expr(&mut p: P, eid: Integer) -> Integer {
+    let tag = etag(p, eid).
+    Let mutable k be 0.
+    let nk = ekid_count(p, eid).
+    while k != nk {
+        let okid = opt_expr(p, p.exprs[eid].kids[k]).
+        p.exprs[eid].kids[k] = okid.
+        k = k + 1.
+    }
+    let ty = etype(p, eid).
+    if tag == "un" {
+        let op = esval(p, eid).
+        let kid = ekid(p, eid, 0).
+        if op == "-" && ty == "Integer" && is_const_int(p, kid) {
+            let v = p.exprs[kid].ival.
+            let min_val = -9223372036854775807 - 1.
+            if v != min_val {
+                p.exprs[eid].tag = "num".
+                p.exprs[eid].sval = "".
+                p.exprs[eid].ival = 0 - v.
+                p.exprs[eid].kids = no_ints().
+                return eid.
+            }
+        }
+        if op == "!" && ty == "Boolean" {
+            if is_const_bool(p, kid) {
+                p.exprs[eid].tag = "bool".
+                if p.exprs[kid].ival == 0 { p.exprs[eid].ival = 1. } else { p.exprs[eid].ival = 0. }
+                p.exprs[eid].sval = "".
+                p.exprs[eid].kids = no_ints().
+                return eid.
+            }
+            if etag(p, kid) == "un" && esval(p, kid) == "!" {
+                return ekid(p, kid, 0).
+            }
+        }
+        return eid.
+    }
+    if tag == "bin" {
+        let op = esval(p, eid).
+        let l = ekid(p, eid, 0).
+        let r = ekid(p, eid, 1).
+        if ty == "Integer" {
+            if op == "+" {
+                if is_const_int(p, r) && p.exprs[r].ival == 0 { return l. }
+                if is_const_int(p, l) && p.exprs[l].ival == 0 { return r. }
+            } else if op == "-" {
+                if is_const_int(p, r) && p.exprs[r].ival == 0 { return l. }
+            } else if op == "*" {
+                if is_const_int(p, r) && p.exprs[r].ival == 1 { return l. }
+                if is_const_int(p, l) && p.exprs[l].ival == 1 { return r. }
+                if is_const_int(p, r) && p.exprs[r].ival == 0 && is_pure_expr(p, l) { return r. }
+                if is_const_int(p, l) && p.exprs[l].ival == 0 && is_pure_expr(p, r) { return l. }
+            }
+            if is_const_int(p, l) && is_const_int(p, r) {
+                let lv = p.exprs[l].ival.
+                let rv = p.exprs[r].ival.
+                let half_lim = 2305843009213693952.
+                let mul_lim = 3037000499.
+                let min_val = -9223372036854775807 - 1.
+                if (op == "+" || op == "-") && lv >= -half_lim && lv <= half_lim && rv >= -half_lim && rv <= half_lim {
+                    Let mutable res be 0.
+                    if op == "+" { res = lv + rv. } else { res = lv - rv. }
+                    p.exprs[eid].tag = "num".
+                    p.exprs[eid].sval = "".
+                    p.exprs[eid].ival = res.
+                    p.exprs[eid].kids = no_ints().
+                    return eid.
+                }
+                if op == "*" && lv >= -mul_lim && lv <= mul_lim && rv >= -mul_lim && rv <= mul_lim {
+                    p.exprs[eid].tag = "num".
+                    p.exprs[eid].sval = "".
+                    p.exprs[eid].ival = lv * rv.
+                    p.exprs[eid].kids = no_ints().
+                    return eid.
+                }
+                if (op == "/" || op == "%") && rv != 0 && !(lv == min_val && rv == -1) {
+                    Let mutable res be 0.
+                    if op == "/" { res = lv / rv. } else { res = lv % rv. }
+                    p.exprs[eid].tag = "num".
+                    p.exprs[eid].sval = "".
+                    p.exprs[eid].ival = res.
+                    p.exprs[eid].kids = no_ints().
+                    return eid.
+                }
+            }
+        } else if ty == "Boolean" {
+            if is_const_int(p, l) && is_const_int(p, r) {
+                let lv = p.exprs[l].ival.
+                let rv = p.exprs[r].ival.
+                Let mutable bres be false.
+                Let mutable folded be true.
+                if op == "==" { if lv == rv { bres = true. } }
+                else if op == "!=" { if lv != rv { bres = true. } }
+                else if op == "<" { if !(lv >= rv) { bres = true. } }
+                else if op == "<=" { if lv <= rv { bres = true. } }
+                else if op == ">" { if !(lv <= rv) { bres = true. } }
+                else if op == ">=" { if lv >= rv { bres = true. } }
+                else { folded = false. }
+                if folded {
+                    p.exprs[eid].tag = "bool".
+                    p.exprs[eid].sval = "".
+                    if bres { p.exprs[eid].ival = 1. } else { p.exprs[eid].ival = 0. }
+                    p.exprs[eid].kids = no_ints().
+                    return eid.
+                }
+            }
+            if op == "&&" {
+                if is_const_bool(p, l) {
+                    if p.exprs[l].ival != 0 { return r. }
+                    return l.
+                }
+                if is_const_bool(p, r) && p.exprs[r].ival != 0 { return l. }
+                if is_const_bool(p, r) && p.exprs[r].ival == 0 && is_pure_expr(p, l) { return r. }
+            } else if op == "||" {
+                if is_const_bool(p, l) {
+                    if p.exprs[l].ival != 0 { return l. }
+                    return r.
+                }
+                if is_const_bool(p, r) && p.exprs[r].ival == 0 { return l. }
+                if is_const_bool(p, r) && p.exprs[r].ival != 0 && is_pure_expr(p, l) { return r. }
+            }
+            if is_const_bool(p, l) && is_const_bool(p, r) {
+                let lb = (p.exprs[l].ival != 0).
+                let rb = (p.exprs[r].ival != 0).
+                Let mutable bres be false.
+                Let mutable folded be true.
+                if op == "==" { bres = (lb == rb). }
+                else if op == "!=" { bres = (lb != rb). }
+                else { folded = false. }
+                if folded {
+                    p.exprs[eid].tag = "bool".
+                    p.exprs[eid].sval = "".
+                    if bres { p.exprs[eid].ival = 1. } else { p.exprs[eid].ival = 0. }
+                    p.exprs[eid].kids = no_ints().
+                    return eid.
+                }
+            }
+        }
+    }
+    return eid.
+}
+
+fn stmt_is_term(&mut p: P, sid: Integer) -> Boolean {
+    let tag = sttag(p, sid).
+    return tag == "return" || tag == "break" || tag == "continue".
+}
+
+fn opt_stmt_list(&mut p: P, body: List<Integer>) -> List<Integer> {
+    Let mutable out be no_ints().
+    Let mutable i be 0.
+    while i < len(body) {
+        let sid = body[i].
+        let tag = sttag(p, sid).
+        if tag == "let" {
+            p.stmts[sid].kids[0] = opt_expr(p, stkid(p, sid, 0)).
+            out.push(sid).
+        } else if tag == "let_pat" {
+            p.stmts[sid].kids[1] = opt_expr(p, stkid(p, sid, 1)).
+            out.push(sid).
+        } else if tag == "assign" {
+            let tgt = stkid(p, sid, 0).
+            Let mutable tk be 0.
+            let tnk = ekid_count(p, tgt).
+            while tk < tnk {
+                p.exprs[tgt].kids[tk] = opt_expr(p, ekid(p, tgt, tk)).
+                tk = tk + 1.
+            }
+            p.stmts[sid].kids[1] = opt_expr(p, stkid(p, sid, 1)).
+            out.push(sid).
+        } else if tag == "return" {
+            if len(p.stmts[sid].kids) != 0 {
+                p.stmts[sid].kids[0] = opt_expr(p, stkid(p, sid, 0)).
+            }
+            out.push(sid).
+            return out.
+        } else if tag == "break" || tag == "continue" {
+            out.push(sid).
+            return out.
+        } else if tag == "yield" || tag == "assert" || tag == "expr" {
+            if len(p.stmts[sid].kids) != 0 {
+                p.stmts[sid].kids[0] = opt_expr(p, stkid(p, sid, 0)).
+            }
+            out.push(sid).
+        } else if tag == "if" {
+            let oc = opt_expr(p, stkid(p, sid, 0)).
+            p.stmts[sid].kids[0] = oc.
+            p.stmts[sid].body = opt_stmt_list(p, copy_ints(p.stmts[sid].body)).
+            let elsid = p.stmts[sid].ival.
+            if elsid >= 0 {
+                Let mutable one be no_ints().
+                one.push(elsid).
+                let eout = opt_stmt_list(p, one).
+                if len(eout) == 0 {
+                    p.stmts[sid].ival = -1.
+                    p.stmts[sid].body2 = no_ints().
+                } else if len(eout) == 1 && sttag(p, eout[0]) == "if" {
+                    p.stmts[sid].ival = eout[0].
+                } else {
+                    p.stmts[sid].ival = -1.
+                    p.stmts[sid].body2 = eout.
+                }
+            } else {
+                p.stmts[sid].body2 = opt_stmt_list(p, copy_ints(p.stmts[sid].body2)).
+            }
+            if is_const_bool(p, oc) {
+                Let mutable branch_stmts be no_ints().
+                if p.exprs[oc].ival != 0 {
+                    branch_stmts = copy_ints(p.stmts[sid].body).
+                } else if p.stmts[sid].ival >= 0 {
+                    branch_stmts.push(p.stmts[sid].ival).
+                } else {
+                    branch_stmts = copy_ints(p.stmts[sid].body2).
+                }
+                Let mutable bi be 0.
+                while bi < len(branch_stmts) {
+                    let bsid = branch_stmts[bi].
+                    out.push(bsid).
+                    if stmt_is_term(p, bsid) {
+                        return out.
+                    }
+                    bi = bi + 1.
+                }
+            } else {
+                out.push(sid).
+            }
+        } else if tag == "while" {
+            let oc = opt_expr(p, stkid(p, sid, 0)).
+            p.stmts[sid].kids[0] = oc.
+            p.stmts[sid].body = opt_stmt_list(p, copy_ints(p.stmts[sid].body)).
+            if !(is_const_bool(p, oc) && p.exprs[oc].ival == 0) {
+                out.push(sid).
+            }
+        } else if tag == "for" || tag == "for_pat" {
+            p.stmts[sid].kids[0] = opt_expr(p, stkid(p, sid, 0)).
+            p.stmts[sid].body = opt_stmt_list(p, copy_ints(p.stmts[sid].body)).
+            out.push(sid).
+        } else if tag == "match" {
+            p.stmts[sid].kids[0] = opt_expr(p, stkid(p, sid, 0)).
+            Let mutable ai be 0.
+            while ai < len(p.stmts[sid].body) {
+                let aid = p.stmts[sid].body[ai].
+                p.stmts[aid].body = opt_stmt_list(p, copy_ints(p.stmts[aid].body)).
+                ai = ai + 1.
+            }
+            out.push(sid).
+        } else {
+            out.push(sid).
+        }
+        i = i + 1.
+    }
+    return out.
+}
+
+fn opt_pass(&mut p: P) {
+    Let mutable fi be 0.
+    while fi < len(p.fns) {
+        if fn_emitted(p, fi) {
+            p.subst_params = copy_strs(p.fns[fi].orig_tparams).
+            p.subst_targs = copy_strs(p.fns[fi].targs).
+            p.fns[fi].body = opt_stmt_list(p, copy_ints(p.fns[fi].body)).
+        }
+        fi = fi + 1.
+    }
+    p.subst_params = no_strs().
+    p.subst_targs = no_strs().
+    p.top = opt_stmt_list(p, copy_ints(p.top)).
 }
 // ---------------------------------------------------------------- C type mapping
 
@@ -7312,7 +8530,22 @@ fn emit_bin(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         if etype(p, eid) == "String" {
             return "syla_cat(" + l + ", " + r + ")".
         }
+        if etype(p, eid) == "Integer" {
+            return "(long long)((unsigned long long)(" + l + ") + (unsigned long long)(" + r + "))".
+        }
         return "(" + l + " + " + r + ")".
+    }
+    if op == "-" {
+        if etype(p, eid) == "Integer" {
+            return "(long long)((unsigned long long)(" + l + ") - (unsigned long long)(" + r + "))".
+        }
+        return "(" + l + " - " + r + ")".
+    }
+    if op == "*" {
+        if etype(p, eid) == "Integer" {
+            return "(long long)((unsigned long long)(" + l + ") * (unsigned long long)(" + r + "))".
+        }
+        return "(" + l + " * " + r + ")".
     }
     if op == "/" {
         if etype(p, eid) == "Float" {
@@ -7823,6 +9056,9 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         let op = esval(p, eid).
         let inner = emit_expr(p, cg, ekid(p, eid, 0)).
         if op == "-" {
+            if etype(p, eid) == "Integer" {
+                return "(long long)(0ULL - (unsigned long long)(" + inner + "))".
+            }
             return "(-" + inner + ")".
         }
         return "(!" + inner + ")".
@@ -7939,11 +9175,17 @@ fn emit_assign(&mut p: P, &mut cg: Cg, sid: Integer) {
         } else if op == "+=" {
             if tt == "String" {
                 cg_line(cg, cn + " = syla_cat(" + cn + ", " + v + ");").
+            } else if tt == "Integer" {
+                cg_line(cg, cn + " = (long long)((unsigned long long)(" + cn + ") + (unsigned long long)(" + v + "));").
             } else {
                 cg_line(cg, cn + " = " + cn + " + " + v + ";").
             }
         } else {
-            cg_line(cg, cn + " = " + cn + " - " + v + ";").
+            if tt == "Integer" {
+                cg_line(cg, cn + " = (long long)((unsigned long long)(" + cn + ") - (unsigned long long)(" + v + "));").
+            } else {
+                cg_line(cg, cn + " = " + cn + " - " + v + ";").
+            }
         }
         return.
     }
@@ -7956,11 +9198,17 @@ fn emit_assign(&mut p: P, &mut cg: Cg, sid: Integer) {
         } else if op == "+=" {
             if tt == "String" {
                 cg_line(cg, place + " = syla_cat(" + Clone place + ", " + v + ");").
+            } else if tt == "Integer" {
+                cg_line(cg, place + " = (long long)((unsigned long long)(" + Clone place + ") + (unsigned long long)(" + v + "));").
             } else {
                 cg_line(cg, place + " = " + Clone place + " + " + v + ";").
             }
         } else {
-            cg_line(cg, place + " = " + Clone place + " - " + v + ";").
+            if tt == "Integer" {
+                cg_line(cg, place + " = (long long)((unsigned long long)(" + Clone place + ") - (unsigned long long)(" + v + "));").
+            } else {
+                cg_line(cg, place + " = " + Clone place + " - " + v + ";").
+            }
         }
         return.
     }
@@ -7991,7 +9239,9 @@ fn emit_pat_bind(&mut p: P, &mut cg: Cg, pat: Integer, ty: String, src: String) 
     } else if ptag == "pat_tuple" {
         let elems = tuple_elems(Clone ty).
         Let mutable i be 0.
-        while i < ekid_count(p, pat) && i < len(elems) {
+        let n_pk = ekid_count(p, pat).
+        let n_el = len(elems).
+        while i < n_pk && i < n_el {
             let child_ty = Clone elems[i].
             let field_expr = "syla_ptrlist_at(" + Clone src + ", " + to_string(i) + ")".
             Let mutable child_src be Clone field_expr.
@@ -8424,7 +9674,8 @@ fn emit_prog(&mut p: P) -> String {
     emit_records(p, Mutably borrow cg).
     // Environment structs for closures with captures.
     Let mutable i be 0.
-    while i < len(p.fns) {
+    let n_fns_cap = len(p.fns).
+    while i < n_fns_cap {
         if fn_emitted(p, i) && p.fns[i].kind == "lambda" && len(p.fns[i].captures) > 0 {
             cg_line(Mutably borrow cg, "typedef struct SylaEnv_" + Clone p.fns[i].name + " {").
             Let mutable ci be 0.
@@ -8930,11 +10181,25 @@ fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip
 
 fn compile_main() -> Integer {
     let args = sys::args().
-    if len(args) == 0 {
-        Yield "error[E0001]: usage: syla0c <input.syla>".
+    Let mutable path be "".
+    Let mutable no_opt be false.
+    Let mutable emit_ir be false.
+    Let mutable ai be 0.
+    while ai < len(args) {
+        let a = Clone args[ai].
+        if a == "--no-opt" {
+            no_opt = true.
+        } else if a == "--emit-ir" {
+            emit_ir = true.
+        } else if path == "" {
+            path = a.
+        }
+        ai = ai + 1.
+    }
+    if path == "" {
+        Yield "error[E0001]: usage: syla0c [--no-opt] [--emit-ir] <input.syla>".
         return 1.
     }
-    let path = args[0].
     if !fs::exists(path) {
         Yield "error[E0002]: cannot read '" + path + "'".
         return 1.
@@ -8978,6 +10243,19 @@ fn compile_main() -> Integer {
     if len(p.errors) == 0 {
         verify_ownership(Mutably borrow p).
         verify_capabilities(Mutably borrow p).
+    }
+    if len(p.errors) == 0 {
+        Let mutable ir be lower_to_ir(Mutably borrow p).
+        verify_ir(Mutably borrow p, Mutably borrow ir).
+        if !no_opt && len(p.errors) == 0 {
+            opt_pass(Mutably borrow p).
+            ir = lower_to_ir(Mutably borrow p).
+            verify_ir(Mutably borrow p, Mutably borrow ir).
+        }
+        if len(p.errors) == 0 && emit_ir {
+            Yield format_ir(Mutably borrow ir).
+            return 0.
+        }
     }
     if len(p.errors) > 0 {
         for each e in Clone p.errors do:
