@@ -15,6 +15,10 @@
 /* ---------- allocation ---------- */
 
 void *syla_alloc(long long n) {
+    if (n < 0) {
+        fputs("syla: invalid negative allocation size\n", stderr);
+        exit(70);
+    }
     size_t sz = (size_t)(n > 0 ? n : 1);
     void *p = calloc(1, sz);
     if (p == NULL) {

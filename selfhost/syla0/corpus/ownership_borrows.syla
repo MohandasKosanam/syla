@@ -1,0 +1,45 @@
+fn sink(s: String) -> Integer {
+    return len(s).
+}
+
+fn borrow_len(borrow s: String) -> Integer {
+    return len(s).
+}
+
+fn append_val(mutably borrow xs: List<Integer>, v: Integer) {
+    xs.push(v).
+}
+
+fn keep_if(flag: Boolean, s: String) -> Integer {
+    if flag {
+        return sink(s).
+    }
+    return len(s).
+}
+
+let s1 = "hello".
+Yield borrow_len(Borrow s1).
+Yield borrow_len(&s1).
+Yield sink(Clone s1).
+Yield s1.
+
+let r = Borrow s1.
+Yield borrow_len(r).
+// r is dead here (NLL), so moving s1 now is safe:
+Yield sink(s1).
+
+Let mutable s2 be "first".
+Yield sink(s2).
+s2 = "second".
+Yield s2.
+
+Let mutable xs: List<Integer> be [1, 2].
+append_val(Mutably borrow xs, 3).
+Yield xs[2].
+
+Yield keep_if(true, "abc").
+Yield keep_if(false, "wxyz").
+
+let tup = (10, true).
+let tup2 = tup.
+Yield tup.0 + tup2.0.

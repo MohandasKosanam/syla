@@ -1,0 +1,8 @@
+fn consume(s: String) -> Integer {
+    return len(s).
+}
+
+let msg = "secret".
+let n = consume(msg).
+Yield n.
+Yield msg.

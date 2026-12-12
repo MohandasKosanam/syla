@@ -1,0 +1,13 @@
+fn peek(borrow xs: List<Integer>) -> Integer {
+    return len(xs).
+}
+
+fn touch(mutably borrow xs: List<Integer>) {
+    xs.push(4).
+}
+
+Let mutable nums: List<Integer> be [1, 2].
+let r = Borrow nums.
+let m = Mutably borrow nums.
+touch(m).
+Yield peek(r).

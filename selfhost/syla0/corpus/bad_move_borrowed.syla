@@ -1,0 +1,12 @@
+fn consume(s: String) -> Integer {
+    return len(s).
+}
+
+fn peek(borrow s: String) -> Integer {
+    return len(s).
+}
+
+let text_val = "pinned".
+let r = Borrow text_val.
+let _n = consume(text_val).
+Yield peek(r).

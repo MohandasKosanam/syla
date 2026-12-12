@@ -52,6 +52,7 @@ Define record FnDef with
     targs: List<String>,
     pnames: List<String>,
     ptypes: List<String>,
+    pmodes: List<String>,
     pret: String,
     body: List<Integer>,
     mod: String,
@@ -147,6 +148,36 @@ End.
 Define record Env with
     names: List<String>,
     types: List<String>
+End.
+
+Define record OwnSnap with
+    states: List<String>,
+    sborrows: List<Integer>,
+    mborrows: List<Integer>,
+    b_vars: List<String>,
+    b_targets: List<String>,
+    b_muts: List<Integer>,
+    b_depths: List<Integer>
+End.
+
+Define record OwnCtx with
+    names: List<String>,
+    types: List<String>,
+    muts: List<Integer>,
+    ref_kinds: List<String>,
+    depths: List<Integer>,
+    states: List<String>,
+    sborrows: List<Integer>,
+    mborrows: List<Integer>,
+    b_vars: List<String>,
+    b_targets: List<String>,
+    b_muts: List<Integer>,
+    b_depths: List<Integer>,
+    depth: Integer,
+    in_fn: Boolean,
+    diverged: Boolean,
+    brk_snaps: List<OwnSnap>,
+    cont_snaps: List<OwnSnap>
 End.
 
 Define record Cg with
@@ -274,6 +305,16 @@ fn copy_strs(borrow xs: List<String>) -> List<String> {
     Let mutable i be 0.
     while i < len(xs) {
         out.push(Clone xs[i]).
+        i = i + 1.
+    }
+    return out.
+}
+
+fn copy_ints(borrow xs: List<Integer>) -> List<Integer> {
+    Let mutable out: List<Integer> be [].
+    Let mutable i be 0.
+    while i < len(xs) {
+        out.push(xs[i]).
         i = i + 1.
     }
     return out.
@@ -652,6 +693,20 @@ fn p_term(&mut p: P) {
 // ---------------------------------------------------------------- types
 
 fn parse_type(&mut p: P) -> String {
+    if p_is(p, "&") {
+        p_adv(p).
+        p_accept(p, "mut").
+        return parse_type(p).
+    }
+    if p_is(p, "mutably") {
+        p_adv(p).
+        p_accept(p, "borrow").
+        return parse_type(p).
+    }
+    if p_is(p, "borrow") {
+        p_adv(p).
+        return parse_type(p).
+    }
     if p_is(p, "(") {
         p_adv(p).
         Let mutable elems: List<String> be [].
@@ -1209,14 +1264,35 @@ fn parse_unary(&mut p: P) -> Integer {
 }
 
 fn parse_unary_inner(&mut p: P) -> Integer {
-    if p_is(p, "clone") || p_is(p, "borrow") || p_is(p, "own") || p_is(p, "move") {
+    if p_is(p, "clone") {
         p_adv(p).
-        return parse_unary(p).
+        let inner = parse_unary(p).
+        return add_expr(p, Expr { tag: "ownop", sval: "clone", ty: "", ival: 0, kids: [inner], names: no_strs() }).
+    }
+    if p_is(p, "borrow") {
+        p_adv(p).
+        let inner = parse_unary(p).
+        return add_expr(p, Expr { tag: "ownop", sval: "borrow", ty: "", ival: 0, kids: [inner], names: no_strs() }).
+    }
+    if p_is(p, "own") || p_is(p, "move") {
+        p_adv(p).
+        let inner = parse_unary(p).
+        return add_expr(p, Expr { tag: "ownop", sval: "move", ty: "", ival: 0, kids: [inner], names: no_strs() }).
     }
     if p_is(p, "mutably") {
         p_adv(p).
         p_accept(p, "borrow").
-        return parse_unary(p).
+        let inner = parse_unary(p).
+        return add_expr(p, Expr { tag: "ownop", sval: "borrow_mut", ty: "", ival: 0, kids: [inner], names: no_strs() }).
+    }
+    if p_is(p, "&") {
+        p_adv(p).
+        if p_accept(p, "mut") {
+            let inner = parse_unary(p).
+            return add_expr(p, Expr { tag: "ownop", sval: "borrow_mut", ty: "", ival: 0, kids: [inner], names: no_strs() }).
+        }
+        let inner = parse_unary(p).
+        return add_expr(p, Expr { tag: "ownop", sval: "borrow", ty: "", ival: 0, kids: [inner], names: no_strs() }).
     }
     if p_is(p, "!") || p_is(p, "not") || p_is(p, "-") {
         let op = text::lower(ptext(p)).
@@ -1719,17 +1795,25 @@ fn parse_fn(&mut p: P) {
     p_expect(p, "(").
     Let mutable pnames: List<String> be [].
     Let mutable ptypes: List<String> be [].
+    Let mutable pmodes: List<String> be [].
     if !p_is(p, ")") {
         Let mutable go be true.
         while go {
+            Let mutable pm be "own".
             if p_is(p, "mutably") {
                 p_adv(p).
                 p_accept(p, "borrow").
-            } else if p_is(p, "borrow") || p_is(p, "own") || p_is(p, "move") {
+                pm = "mut".
+            } else if p_is(p, "borrow") {
                 p_adv(p).
+                pm = "borrow".
+            } else if p_is(p, "own") || p_is(p, "move") {
+                p_adv(p).
+                pm = "own_explicit".
             } else if p_is(p, "&") {
                 p_adv(p).
-                p_accept(p, "mut").
+                if p_accept(p, "mut") { pm = "mut". }
+                else { pm = "borrow". }
             }
             let pn = ptext(p).
             if is_reserved(Clone pn) {
@@ -1740,6 +1824,7 @@ fn parse_fn(&mut p: P) {
             let pt = parse_type(p).
             pnames.push(pn).
             ptypes.push(pt).
+            pmodes.push(pm).
             if p_is(p, ",") {
                 p_adv(p).
                 if p_is(p, ")") {
@@ -1780,7 +1865,7 @@ fn parse_fn(&mut p: P) {
     }
     let body = parse_block(p).
     let cname = qualify_name(Clone p.cur_mod, Clone name).
-    p.fns.push(FnDef { name: cname, tparams: Clone tparams, orig_tparams: Clone tparams, targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis, bounds: bounds, kind: "fn", captures: no_strs(), capture_types: no_strs() }).
+    p.fns.push(FnDef { name: cname, tparams: Clone tparams, orig_tparams: Clone tparams, targs: no_strs(), pnames: pnames, ptypes: ptypes, pmodes: pmodes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis, bounds: bounds, kind: "fn", captures: no_strs(), capture_types: no_strs() }).
     p.cur_vis = "public".
 }
 
@@ -1862,17 +1947,25 @@ fn parse_method_sig(&mut p: P, kind: String) -> Integer {
     p_expect(p, "(").
     Let mutable pnames: List<String> be [].
     Let mutable ptypes: List<String> be [].
+    Let mutable pmodes: List<String> be [].
     if !p_is(p, ")") {
         Let mutable go be true.
         while go {
+            Let mutable pm be "own".
             if p_is(p, "mutably") {
                 p_adv(p).
                 p_accept(p, "borrow").
-            } else if p_is(p, "borrow") || p_is(p, "own") || p_is(p, "move") {
+                pm = "mut".
+            } else if p_is(p, "borrow") {
                 p_adv(p).
+                pm = "borrow".
+            } else if p_is(p, "own") || p_is(p, "move") {
+                p_adv(p).
+                pm = "own_explicit".
             } else if p_is(p, "&") {
                 p_adv(p).
-                p_accept(p, "mut").
+                if p_accept(p, "mut") { pm = "mut". }
+                else { pm = "borrow". }
             }
             let pn = ptext(p).
             p_adv(p).
@@ -1883,8 +1976,12 @@ fn parse_method_sig(&mut p: P, kind: String) -> Integer {
             } else if pn != "self" {
                 diag(p, "E1008", "method parameter '" + Clone pn + "' needs a type", pline(p), pcol(p)).
             }
+            if pn == "self" && pm == "own" {
+                pm = "self_default".
+            }
             pnames.push(pn).
             ptypes.push(pt).
+            pmodes.push(pm).
             if p_is(p, ",") {
                 p_adv(p).
                 if p_is(p, ")") {
@@ -1907,7 +2004,7 @@ fn parse_method_sig(&mut p: P, kind: String) -> Integer {
     } else {
         p_term(p).
     }
-    p.fns.push(FnDef { name: mname, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis, bounds: no_strs(), kind: Clone kind, captures: no_strs(), capture_types: no_strs() }).
+    p.fns.push(FnDef { name: mname, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: pnames, ptypes: ptypes, pmodes: pmodes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis, bounds: no_strs(), kind: Clone kind, captures: no_strs(), capture_types: no_strs() }).
     return len(p.fns) - 1.
 }
 
@@ -3991,7 +4088,7 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             }
             let new_pret = subst_type(Clone p.fns[fi0].pret, Clone tparams, Clone targs).
             let new_body = clone_stmt_list(p, Clone p.fns[fi0].body, Clone tparams, Clone targs).
-            p.fns.push(FnDef { name: Clone mname, tparams: no_strs(), orig_tparams: Clone tparams, targs: Clone targs, pnames: Clone p.fns[fi0].pnames, ptypes: new_ptypes, pret: new_pret, body: new_body, mod: Clone p.fns[fi0].mod, vis: Clone p.fns[fi0].vis, bounds: Clone p.fns[fi0].bounds, kind: "fn", captures: Clone p.fns[fi0].captures, capture_types: Clone p.fns[fi0].capture_types }).
+            p.fns.push(FnDef { name: Clone mname, tparams: no_strs(), orig_tparams: Clone tparams, targs: Clone targs, pnames: Clone p.fns[fi0].pnames, ptypes: new_ptypes, pmodes: Clone p.fns[fi0].pmodes, pret: new_pret, body: new_body, mod: Clone p.fns[fi0].mod, vis: Clone p.fns[fi0].vis, bounds: Clone p.fns[fi0].bounds, kind: "fn", captures: Clone p.fns[fi0].captures, capture_types: Clone p.fns[fi0].capture_types }).
             inst = len(p.fns) - 1.
         }
         p.exprs[eid].sval = Clone mname.
@@ -4611,6 +4708,8 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
                 }
             }
         }
+    } else if tag == "ownop" {
+        ty = chk_expr(p, env, ekid(p, eid, 0), Clone expected).
     } else if tag == "bin" {
         ty = chk_bin(p, env, eid).
     } else if tag == "un" {
@@ -4924,7 +5023,13 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             }
         }
         // push function
-        p.fns.push(FnDef { name: Clone fname, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: Clone lnames, ptypes: Clone param_types, pret: Clone ret_ty, body: Clone body_stmts, mod: Clone p.cur_mod, vis: "public", bounds: no_strs(), kind: "lambda", captures: Clone captures, capture_types: Clone capture_types }).
+        Let mutable lmodes: List<String> be [].
+        Let mutable mi be 0.
+        while mi < len(lnames) {
+            lmodes.push("own").
+            mi = mi + 1.
+        }
+        p.fns.push(FnDef { name: Clone fname, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: Clone lnames, ptypes: Clone param_types, pmodes: lmodes, pret: Clone ret_ty, body: Clone body_stmts, mod: Clone p.cur_mod, vis: "public", bounds: no_strs(), kind: "lambda", captures: Clone captures, capture_types: Clone capture_types }).
         // type of lambda
         Let mutable out be "Fn<Tuple<".
         j = 0.
@@ -5433,13 +5538,24 @@ fn check_impls(&mut p: P) {
                         let mbody = clone_stmt_list(p, Clone p.fns[tmi].body, no_strs(), no_strs()).
                         Let mutable pnames: List<String> be ["self"].
                         Let mutable ptypes: List<String> be [Clone tn].
+                        Let mutable pmodes: List<String> be [].
+                        if len(p.fns[tmi].pmodes) > 0 {
+                            pmodes.push(Clone p.fns[tmi].pmodes[0]).
+                        } else {
+                            pmodes.push("self_default").
+                        }
                         Let mutable ai be 1.
                         while ai < len(p.fns[tmi].ptypes) {
                             pnames.push(Clone p.fns[tmi].pnames[ai]).
                             ptypes.push(Clone p.fns[tmi].ptypes[ai]).
+                            if ai < len(p.fns[tmi].pmodes) {
+                                pmodes.push(Clone p.fns[tmi].pmodes[ai]).
+                            } else {
+                                pmodes.push("own").
+                            }
                             ai = ai + 1.
                         }
-                        p.fns.push(FnDef { name: Clone tn + "__" + Clone mn, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: Clone p.fns[tmi].pret, body: mbody, mod: Clone p.impls[i].mod, vis: "public", bounds: no_strs(), kind: "impl", captures: no_strs(), capture_types: no_strs() }).
+                        p.fns.push(FnDef { name: Clone tn + "__" + Clone mn, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: pnames, ptypes: ptypes, pmodes: pmodes, pret: Clone p.fns[tmi].pret, body: mbody, mod: Clone p.impls[i].mod, vis: "public", bounds: no_strs(), kind: "impl", captures: no_strs(), capture_types: no_strs() }).
                         p.impls[i].mnames.push(Clone mn).
                         p.impls[i].mindices.push(len(p.fns) - 1).
                     }
@@ -5557,6 +5673,971 @@ fn check_prog(&mut p: P) {
         }
         checked = checked + 1.
     }
+}
+
+// ---------------------------------------------------------------- ownership & borrow verification
+
+fn own_new_ctx(in_fn: Boolean) -> OwnCtx {
+    return OwnCtx {
+        names: no_strs(),
+        types: no_strs(),
+        muts: no_ints(),
+        ref_kinds: no_strs(),
+        depths: no_ints(),
+        states: no_strs(),
+        sborrows: no_ints(),
+        mborrows: no_ints(),
+        b_vars: no_strs(),
+        b_targets: no_strs(),
+        b_muts: no_ints(),
+        b_depths: no_ints(),
+        depth: 0,
+        in_fn: in_fn,
+        diverged: false,
+        brk_snaps: [],
+        cont_snaps: []
+    }.
+}
+
+fn own_is_copy(&mut p: P, ty: String) -> Boolean {
+    if ty == "" || ty == "Error" || ty == "Unit" || ty == "Integer" || ty == "Float" || ty == "Boolean" || ty == "Character" {
+        return true.
+    }
+    if is_fn_type(Clone ty) {
+        return true.
+    }
+    if is_tuple_type(Clone ty) {
+        let es = tuple_elems(Clone ty).
+        Let mutable i be 0.
+        while i < len(es) {
+            if !own_is_copy(p, Clone es[i]) {
+                return false.
+            }
+            i = i + 1.
+        }
+        return true.
+    }
+    if is_option_type(Clone ty) {
+        return own_is_copy(p, option_elem(Clone ty)).
+    }
+    if is_result_type(Clone ty) {
+        return own_is_copy(p, result_ok(Clone ty)) && own_is_copy(p, result_err(Clone ty)).
+    }
+    return false.
+}
+
+fn own_find(mutably borrow ctx: OwnCtx, name: String) -> Integer {
+    Let mutable i be len(ctx.names) - 1.
+    while i >= 0 {
+        if ctx.names[i] == name {
+            return i.
+        }
+        i = i - 1.
+    }
+    return -1.
+}
+
+fn own_push(mutably borrow ctx: OwnCtx, name: String, ty: String, is_mut: Integer, ref_kind: String) {
+    ctx.names.push(name).
+    ctx.types.push(ty).
+    ctx.muts.push(is_mut).
+    ctx.ref_kinds.push(ref_kind).
+    ctx.depths.push(ctx.depth).
+    ctx.states.push("owned").
+    ctx.sborrows.push(0).
+    ctx.mborrows.push(0).
+}
+
+fn own_take_borrow(mutably borrow ctx: OwnCtx, target: String, is_mut: Boolean, mutably borrow p_err: P) -> Boolean {
+    let idx = own_find(ctx, Clone target).
+    if idx < 0 {
+        return true.
+    }
+    if ctx.states[idx] != "owned" {
+        diag(p_err, "E0301", "cannot borrow moved variable '" + Clone target + "'", 1, 1).
+        return false.
+    }
+    if is_mut {
+        if ctx.muts[idx] == 0 {
+            diag(p_err, "E0303", "cannot mutably borrow immutable variable '" + Clone target + "'", 1, 1).
+            return false.
+        }
+        if ctx.mborrows[idx] > 0 || ctx.sborrows[idx] > 0 {
+            diag(p_err, "E0302", "cannot mutably borrow '" + Clone target + "' while another borrow is active", 1, 1).
+            return false.
+        }
+        ctx.mborrows[idx] = 1.
+        return true.
+    }
+    if ctx.mborrows[idx] > 0 {
+        diag(p_err, "E0302", "cannot borrow '" + Clone target + "' while mutably borrowed", 1, 1).
+        return false.
+    }
+    ctx.sborrows[idx] = ctx.sborrows[idx] + 1.
+    return true.
+}
+
+fn own_release_borrow(mutably borrow ctx: OwnCtx, target: String, is_mut: Boolean) {
+    let idx = own_find(ctx, Clone target).
+    if idx < 0 {
+        return.
+    }
+    if is_mut {
+        ctx.mborrows[idx] = 0.
+    } else if ctx.sborrows[idx] > 0 {
+        ctx.sborrows[idx] = ctx.sborrows[idx] - 1.
+    }
+}
+
+fn own_pop_scope(mutably borrow ctx: OwnCtx) {
+    let target_depth = ctx.depth.
+    // Release named borrows introduced at this scope depth.
+    Let mutable bi be len(ctx.b_depths) - 1.
+    while bi >= 0 {
+        if ctx.b_depths[bi] >= target_depth {
+            let bt = Clone ctx.b_targets[bi].
+            let bm = ctx.b_muts[bi] != 0.
+            own_release_borrow(ctx, bt, bm).
+            let _v = ctx.b_vars.pop().
+            let _t = ctx.b_targets.pop().
+            let _m = ctx.b_muts.pop().
+            let _d = ctx.b_depths.pop().
+            bi = bi - 1.
+        } else {
+            bi = -1.
+        }
+    }
+    while len(ctx.depths) > 0 && ctx.depths[len(ctx.depths) - 1] >= target_depth {
+        let _a = ctx.names.pop().
+        let _b = ctx.types.pop().
+        let _c = ctx.muts.pop().
+        let _r = ctx.ref_kinds.pop().
+        let _d = ctx.depths.pop().
+        let _s = ctx.states.pop().
+        let _sb = ctx.sborrows.pop().
+        let _mb = ctx.mborrows.pop().
+    }
+    if ctx.depth > 0 {
+        ctx.depth = ctx.depth - 1.
+    }
+}
+
+fn own_snap_take(mutably borrow ctx: OwnCtx) -> OwnSnap {
+    return OwnSnap {
+        states: copy_strs(ctx.states),
+        sborrows: copy_ints(ctx.sborrows),
+        mborrows: copy_ints(ctx.mborrows),
+        b_vars: copy_strs(ctx.b_vars),
+        b_targets: copy_strs(ctx.b_targets),
+        b_muts: copy_ints(ctx.b_muts),
+        b_depths: copy_ints(ctx.b_depths)
+    }.
+}
+
+fn own_snap_restore(mutably borrow ctx: OwnCtx, n_keep: Integer, borrow snap: OwnSnap) {
+    // Drop slots added inside the branch.
+    while len(ctx.names) > n_keep {
+        let _a = ctx.names.pop().
+        let _b = ctx.types.pop().
+        let _c = ctx.muts.pop().
+        let _r = ctx.ref_kinds.pop().
+        let _d = ctx.depths.pop().
+        let _s = ctx.states.pop().
+        let _sb = ctx.sborrows.pop().
+        let _mb = ctx.mborrows.pop().
+    }
+    Let mutable i be 0.
+    while i < n_keep && i < len(snap.states) {
+        ctx.states[i] = Clone snap.states[i].
+        ctx.sborrows[i] = snap.sborrows[i].
+        ctx.mborrows[i] = snap.mborrows[i].
+        i = i + 1.
+    }
+    ctx.b_vars = copy_strs(snap.b_vars).
+    ctx.b_targets = copy_strs(snap.b_targets).
+    ctx.b_muts = copy_ints(snap.b_muts).
+    ctx.b_depths = copy_ints(snap.b_depths).
+}
+
+fn own_merge_snaps(mutably borrow ctx: OwnCtx, n_keep: Integer, borrow base: OwnSnap, snaps: List<OwnSnap>) {
+    own_snap_restore(ctx, n_keep, base).
+    if len(snaps) == 0 {
+        return.
+    }
+    Let mutable i be 0.
+    while i < n_keep {
+        Let mutable all_moved be true.
+        Let mutable any_moved be false.
+        Let mutable max_sb be 0.
+        Let mutable max_mb be 0.
+        Let mutable si be 0.
+        while si < len(snaps) {
+            let st = Clone snaps[si].states[i].
+            if st == "owned" {
+                all_moved = false.
+            } else {
+                any_moved = true.
+                if st == "maybe_moved" {
+                    all_moved = false.
+                }
+            }
+            if snaps[si].sborrows[i] > max_sb {
+                max_sb = snaps[si].sborrows[i].
+            }
+            if snaps[si].mborrows[i] > max_mb {
+                max_mb = snaps[si].mborrows[i].
+            }
+            si = si + 1.
+        }
+        if all_moved && any_moved {
+            ctx.states[i] = "moved".
+        } else if any_moved {
+            ctx.states[i] = "maybe_moved".
+        } else {
+            ctx.states[i] = "owned".
+        }
+        ctx.sborrows[i] = max_sb.
+        ctx.mborrows[i] = max_mb.
+        i = i + 1.
+    }
+}
+
+fn own_expr_mentions(&mut p: P, eid: Integer, vname: String) -> Boolean {
+    let tag = etag(p, eid).
+    if tag == "var" || tag == "call" || tag == "apply" {
+        if esval(p, eid) == vname {
+            return true.
+        }
+    }
+    if tag == "lambda" {
+        let lfn = get_lambda_fn(p, eid).
+        let lfi = fn_index(p, Clone lfn).
+        if lfi >= 0 && contains_str(Clone p.fns[lfi].captures, Clone vname) {
+            return true.
+        }
+        Let mutable k be 0.
+        if p.exprs[eid].ival == 1 {
+            while k < len(p.exprs[eid].kids) {
+                if own_stmt_mentions(p, p.exprs[eid].kids[k], Clone vname) {
+                    return true.
+                }
+                k = k + 1.
+            }
+        } else if ekid_count(p, eid) > 0 {
+            return own_expr_mentions(p, ekid(p, eid, 0), Clone vname).
+        }
+        return false.
+    }
+    Let mutable i be 0.
+    while i < ekid_count(p, eid) {
+        if own_expr_mentions(p, ekid(p, eid, i), Clone vname) {
+            return true.
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
+fn own_stmt_mentions(&mut p: P, sid: Integer, vname: String) -> Boolean {
+    let tag = sttag(p, sid).
+    if tag == "for" && stsval(p, sid) == vname {
+        return true.
+    }
+    Let mutable i be 0.
+    while i < len(p.stmts[sid].kids) {
+        if own_expr_mentions(p, p.stmts[sid].kids[i], Clone vname) {
+            return true.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.stmts[sid].body) {
+        if own_stmt_mentions(p, p.stmts[sid].body[i], Clone vname) {
+            return true.
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.stmts[sid].body2) {
+        if own_stmt_mentions(p, p.stmts[sid].body2[i], Clone vname) {
+            return true.
+        }
+        i = i + 1.
+    }
+    if tag == "if" && p.stmts[sid].ival >= 0 {
+        if own_stmt_mentions(p, p.stmts[sid].ival, Clone vname) {
+            return true.
+        }
+    }
+    return false.
+}
+
+fn own_release_dead_borrows(&mut p: P, mutably borrow ctx: OwnCtx, stmts: List<Integer>, start_idx: Integer) {
+    Let mutable keep_v: List<String> be [].
+    Let mutable keep_t: List<String> be [].
+    Let mutable keep_m: List<Integer> be [].
+    Let mutable keep_d: List<Integer> be [].
+    Let mutable i be 0.
+    while i < len(ctx.b_vars) {
+        let bv = Clone ctx.b_vars[i].
+        let bt = Clone ctx.b_targets[i].
+        let bm = ctx.b_muts[i].
+        let bd = ctx.b_depths[i].
+        Let mutable live be bd < ctx.depth.
+        if !live {
+            Let mutable si be start_idx.
+            while si < len(stmts) && !live {
+                if own_stmt_mentions(p, stmts[si], Clone bv) {
+                    live = true.
+                }
+                si = si + 1.
+            }
+        }
+        if live {
+            keep_v.push(bv).
+            keep_t.push(bt).
+            keep_m.push(bm).
+            keep_d.push(bd).
+        } else {
+            own_release_borrow(ctx, bt, bm != 0).
+        }
+        i = i + 1.
+    }
+    ctx.b_vars = keep_v.
+    ctx.b_targets = keep_t.
+    ctx.b_muts = keep_m.
+    ctx.b_depths = keep_d.
+}
+
+fn own_root_var(&mut p: P, eid: Integer) -> String {
+    let tag = etag(p, eid).
+    if tag == "var" {
+        return esval(p, eid).
+    }
+    if tag == "ownop" && ekid_count(p, eid) > 0 {
+        return own_root_var(p, ekid(p, eid, 0)).
+    }
+    if tag == "field" && ekid_count(p, eid) > 0 {
+        return own_root_var(p, ekid(p, eid, 0)).
+    }
+    return "".
+}
+
+fn own_builtin_arg_borrows(fname: String) -> Boolean {
+    if fname == "len" || fname == "to_string" || fname == "parse_int" || fname == "parse_float" {
+        return true.
+    }
+    if text::starts_with(Clone fname, "text::") || text::starts_with(Clone fname, "path::") || text::starts_with(Clone fname, "fs::") || text::starts_with(Clone fname, "collections::") || text::starts_with(Clone fname, "bytes::") || text::starts_with(Clone fname, "json::") || text::starts_with(Clone fname, "math::") || text::starts_with(Clone fname, "time::") || text::starts_with(Clone fname, "sys::") || text::starts_with(Clone fname, "net::") || text::starts_with(Clone fname, "py::") {
+        return true.
+    }
+    return false.
+}
+
+fn own_use_or_move(&mut p: P, mutably borrow ctx: OwnCtx, name: String, is_move: Boolean) {
+    let idx = own_find(ctx, Clone name).
+    if idx < 0 {
+        return.
+    }
+    if ctx.states[idx] != "owned" {
+        diag(p, "E0301", "use of moved variable '" + Clone name + "'", 1, 1).
+        return.
+    }
+    if ctx.mborrows[idx] > 0 {
+        diag(p, "E0302", "cannot access '" + Clone name + "' while mutably borrowed", 1, 1).
+        return.
+    }
+    if is_move && !own_is_copy(p, Clone ctx.types[idx]) {
+        if ctx.ref_kinds[idx] == "borrow" {
+            diag(p, "E0304", "cannot move out of borrowed parameter '" + Clone name + "'", 1, 1).
+            return.
+        }
+        if ctx.ref_kinds[idx] == "mut" {
+            // Reborrowing a `&mut` reference is safe; moving ownership out of `&mut` is disallowed.
+            diag(p, "E0304", "cannot move out of mutably borrowed parameter '" + Clone name + "'", 1, 1).
+            return.
+        }
+        if ctx.sborrows[idx] > 0 || ctx.mborrows[idx] > 0 {
+            diag(p, "E0304", "cannot move '" + Clone name + "' while borrowed", 1, 1).
+            return.
+        }
+        ctx.states[idx] = "moved".
+    }
+}
+
+fn own_check_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer, is_move: Boolean) {
+    let tag = etag(p, eid).
+    if tag == "var" {
+        own_use_or_move(p, ctx, esval(p, eid), is_move).
+        return.
+    }
+    if tag == "ownop" {
+        let mode = esval(p, eid).
+        let kid = ekid(p, eid, 0).
+        if mode == "clone" {
+            own_check_expr(p, ctx, kid, false).
+            return.
+        }
+        if mode == "move" {
+            own_check_expr(p, ctx, kid, true).
+            return.
+        }
+        if mode == "borrow_mut" {
+            let rv = own_root_var(p, kid).
+            if rv != "" {
+                let idx = own_find(ctx, Clone rv).
+                if idx >= 0 {
+                    if ctx.states[idx] != "owned" {
+                        diag(p, "E0301", "cannot mutably borrow moved variable '" + Clone rv + "'", 1, 1).
+                        return.
+                    }
+                    if ctx.muts[idx] == 0 {
+                        diag(p, "E0303", "cannot mutably borrow immutable variable '" + Clone rv + "'", 1, 1).
+                        return.
+                    }
+                    if ctx.sborrows[idx] > 0 || ctx.mborrows[idx] > 0 {
+                        diag(p, "E0302", "conflicting mutable borrow of '" + Clone rv + "'", 1, 1).
+                        return.
+                    }
+                }
+            }
+            own_check_expr(p, ctx, kid, false).
+            return.
+        }
+        own_check_expr(p, ctx, kid, false).
+        return.
+    }
+    if tag == "bin" {
+        own_check_expr(p, ctx, ekid(p, eid, 0), false).
+        own_check_expr(p, ctx, ekid(p, eid, 1), false).
+        return.
+    }
+    if tag == "un" || tag == "index" {
+        Let mutable i be 0.
+        while i < ekid_count(p, eid) {
+            own_check_expr(p, ctx, ekid(p, eid, i), false).
+            i = i + 1.
+        }
+        return.
+    }
+    if tag == "field" {
+        let rv = own_root_var(p, ekid(p, eid, 0)).
+        if is_move && rv != "" && !own_is_copy(p, etype(p, eid)) {
+            let idx = own_find(ctx, Clone rv).
+            if idx >= 0 && (ctx.ref_kinds[idx] == "borrow" || ctx.ref_kinds[idx] == "mut") {
+                diag(p, "E0304", "cannot move non-Copy field out of borrowed reference '" + Clone rv + "'", 1, 1).
+            }
+            own_check_expr(p, ctx, ekid(p, eid, 0), false).
+            return.
+        }
+        own_check_expr(p, ctx, ekid(p, eid, 0), false).
+        return.
+    }
+    if tag == "list" || tag == "tuple" || tag == "rec" {
+        Let mutable i be 0.
+        while i < ekid_count(p, eid) {
+            own_check_expr(p, ctx, ekid(p, eid, i), true).
+            i = i + 1.
+        }
+        return.
+    }
+    if tag == "method" {
+        let mname = esval(p, eid).
+        let recv_id = ekid(p, eid, 0).
+        let recv_ty = etype(p, recv_id).
+        let mi = impl_method_index(p, Clone recv_ty, Clone mname).
+        Let mutable mut_recv be mname == "push" || mname == "pop" || mname == "insert" || mname == "remove" || mname == "set".
+        Let mutable move_recv be false.
+        if mi >= 0 && len(p.fns[mi].pmodes) > 0 {
+            let sm = Clone p.fns[mi].pmodes[0].
+            if sm == "mut" { mut_recv = true. }
+            else if sm == "own_explicit" { move_recv = true. }
+        }
+        if mut_recv {
+            let rv = own_root_var(p, recv_id).
+            if rv != "" {
+                let idx = own_find(ctx, Clone rv).
+                if idx >= 0 {
+                    if ctx.states[idx] != "owned" {
+                        diag(p, "E0301", "cannot mutate moved variable '" + Clone rv + "'", 1, 1).
+                    } else if ctx.muts[idx] == 0 {
+                        diag(p, "E0303", "method '" + Clone mname + "' requires '" + Clone rv + "' to be mutable", 1, 1).
+                    } else if ctx.sborrows[idx] > 0 || ctx.mborrows[idx] > 0 {
+                        diag(p, "E0302", "cannot call mutating method '" + Clone mname + "' on '" + Clone rv + "' while borrowed", 1, 1).
+                    }
+                }
+            }
+        }
+        own_check_expr(p, ctx, recv_id, move_recv).
+        Let mutable ai be 1.
+        while ai < ekid_count(p, eid) {
+            Let mutable arg_mv be mname == "push" || mname == "insert" || mname == "set".
+            if mi >= 0 && ai < len(p.fns[mi].pmodes) {
+                let am = Clone p.fns[mi].pmodes[ai].
+                if am == "borrow" || am == "mut" { arg_mv = false. }
+                else { arg_mv = true. }
+            }
+            own_check_expr(p, ctx, ekid(p, eid, ai), arg_mv).
+            ai = ai + 1.
+        }
+        return.
+    }
+    if tag == "call" || tag == "apply" || tag == "apply_expr" {
+        Let mutable start_arg be 0.
+        Let mutable fn_idx be -1.
+        let cname = esval(p, eid).
+        if tag == "apply_expr" {
+            own_check_expr(p, ctx, ekid(p, eid, 0), false).
+            start_arg = 1.
+        } else if tag == "apply" {
+            own_use_or_move(p, ctx, Clone cname, false).
+        } else {
+            fn_idx = fn_index(p, Clone cname).
+        }
+        Let mutable tmp_targets: List<String> be [].
+        Let mutable tmp_muts: List<Integer> be [].
+        // Pass 1: evaluate arguments in call-by-value order without pinning outer reference args across sibling sub-calls.
+        Let mutable ai be start_arg.
+        while ai < ekid_count(p, eid) {
+            let aid = ekid(p, eid, ai).
+            Let mutable amode be "own".
+            if tag == "call" {
+                let param_i = ai - start_arg.
+                if fn_idx >= 0 && param_i < len(p.fns[fn_idx].pmodes) {
+                    amode = Clone p.fns[fn_idx].pmodes[param_i].
+                } else if fn_idx < 0 && own_builtin_arg_borrows(Clone cname) {
+                    amode = "borrow".
+                }
+            }
+            if etag(p, aid) == "ownop" {
+                let opm = esval(p, aid).
+                if opm == "borrow" { amode = "borrow". }
+                else if opm == "borrow_mut" { amode = "mut". }
+            }
+            if amode == "borrow" || amode == "mut" {
+                own_check_expr(p, ctx, aid, false).
+            } else {
+                own_check_expr(p, ctx, aid, true).
+            }
+            ai = ai + 1.
+        }
+        // Pass 2: bind simultaneous reference arguments for the call duration to catch aliasing conflicts (E0302).
+        ai = start_arg.
+        while ai < ekid_count(p, eid) {
+            let aid = ekid(p, eid, ai).
+            Let mutable amode be "own".
+            if tag == "call" {
+                let param_i = ai - start_arg.
+                if fn_idx >= 0 && param_i < len(p.fns[fn_idx].pmodes) {
+                    amode = Clone p.fns[fn_idx].pmodes[param_i].
+                }
+            }
+            if etag(p, aid) == "ownop" {
+                let opm = esval(p, aid).
+                if opm == "borrow" { amode = "borrow". }
+                else if opm == "borrow_mut" { amode = "mut". }
+            }
+            if amode == "borrow" {
+                let rv = own_root_var(p, aid).
+                if rv != "" && own_take_borrow(ctx, Clone rv, false, p) {
+                    tmp_targets.push(rv).
+                    tmp_muts.push(0).
+                }
+            } else if amode == "mut" {
+                let rv = own_root_var(p, aid).
+                if rv != "" {
+                    let ridx = own_find(ctx, Clone rv).
+                    if ridx >= 0 && ctx.ref_kinds[ridx] == "mut" {
+                        if ctx.sborrows[ridx] > 0 || ctx.mborrows[ridx] > 0 {
+                            diag(p, "E0302", "conflicting mutable reborrow of '" + Clone rv + "'", 1, 1).
+                        } else {
+                            ctx.mborrows[ridx] = 1.
+                            tmp_targets.push(rv).
+                            tmp_muts.push(1).
+                        }
+                    } else if own_take_borrow(ctx, Clone rv, true, p) {
+                        tmp_targets.push(rv).
+                        tmp_muts.push(1).
+                    }
+                }
+            }
+            ai = ai + 1.
+        }
+        // Release temporary call-scoped borrows.
+        Let mutable ti be len(tmp_targets) - 1.
+        while ti >= 0 {
+            own_release_borrow(ctx, Clone tmp_targets[ti], tmp_muts[ti] != 0).
+            ti = ti - 1.
+        }
+        return.
+    }
+    if tag == "lambda" {
+        let fname = get_lambda_fn(p, eid).
+        let lfi = fn_index(p, Clone fname).
+        if lfi >= 0 {
+            let prev_div = ctx.diverged.
+            ctx.diverged = false.
+            ctx.depth = ctx.depth + 1.
+            Let mutable pi be 0.
+            while pi < len(p.fns[lfi].pnames) {
+                own_push(ctx, Clone p.fns[lfi].pnames[pi], Clone p.fns[lfi].ptypes[pi], 0, "own").
+                pi = pi + 1.
+            }
+            own_block(p, ctx, Clone p.fns[lfi].body).
+            own_pop_scope(ctx).
+            ctx.diverged = prev_div.
+        }
+        return.
+    }
+}
+
+fn own_bind_pat(&mut p: P, mutably borrow ctx: OwnCtx, pat: Integer) {
+    let pt = etag(p, pat).
+    if pt == "pat_var" {
+        own_push(ctx, esval(p, pat), etype(p, pat), 0, "own").
+        return.
+    }
+    Let mutable i be 0.
+    while i < ekid_count(p, pat) {
+        own_bind_pat(p, ctx, ekid(p, pat, i)).
+        i = i + 1.
+    }
+}
+
+fn own_is_local_ref_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer) -> Boolean {
+    if etag(p, eid) == "ownop" {
+        let op = esval(p, eid).
+        if op == "borrow" || op == "borrow_mut" {
+            let rv = own_root_var(p, ekid(p, eid, 0)).
+            if rv != "" {
+                let idx = own_find(ctx, Clone rv).
+                if idx >= 0 {
+                    return true.
+                }
+            }
+        }
+        return false.
+    }
+    if etag(p, eid) == "var" {
+        let vn = esval(p, eid).
+        Let mutable bi be 0.
+        while bi < len(ctx.b_vars) {
+            if ctx.b_vars[bi] == vn {
+                return true.
+            }
+            bi = bi + 1.
+        }
+        return false.
+    }
+    if etag(p, eid) == "lambda" {
+        let lfn = get_lambda_fn(p, eid).
+        let lfi = fn_index(p, Clone lfn).
+        if lfi >= 0 {
+            Let mutable ci be 0.
+            while ci < len(p.fns[lfi].captures) {
+                let cname = Clone p.fns[lfi].captures[ci].
+                Let mutable bi be 0.
+                while bi < len(ctx.b_vars) {
+                    if ctx.b_vars[bi] == cname {
+                        return true.
+                    }
+                    bi = bi + 1.
+                }
+                ci = ci + 1.
+            }
+        }
+    }
+    return false.
+}
+
+fn own_check_loop(&mut p: P, mutably borrow ctx: OwnCtx, body: List<Integer>, bind_var: String, bind_ty: String, bind_pat: Integer) {
+    let saved_brk: List<OwnSnap> = Clone ctx.brk_snaps.
+    let saved_cont: List<OwnSnap> = Clone ctx.cont_snaps.
+    ctx.brk_snaps = [].
+    ctx.cont_snaps = [].
+    let n_keep = len(ctx.names).
+    let entry_snap = own_snap_take(ctx).
+    ctx.diverged = false.
+    ctx.depth = ctx.depth + 1.
+    if bind_var != "" {
+        own_push(ctx, Clone bind_var, Clone bind_ty, 0, "own").
+    } else if bind_pat >= 0 {
+        own_bind_pat(p, ctx, bind_pat).
+    }
+    own_block(p, ctx, Clone body).
+    let body_div = ctx.diverged.
+    own_pop_scope(ctx).
+    let body_snap = own_snap_take(ctx).
+    // Check that no outer variable owned at loop entry was moved without reinitialization on any back-edge.
+    Let mutable reported: List<String> be [].
+    Let mutable check_snaps: List<OwnSnap> be [].
+    if !body_div {
+        check_snaps.push(Clone body_snap).
+    }
+    Let mutable ci be 0.
+    while ci < len(ctx.cont_snaps) {
+        check_snaps.push(Clone ctx.cont_snaps[ci]).
+        ci = ci + 1.
+    }
+    Let mutable si be 0.
+    while si < len(check_snaps) {
+        Let mutable vi be 0.
+        while vi < n_keep {
+            if entry_snap.states[vi] == "owned" && check_snaps[si].states[vi] != "owned" {
+                let vname = Clone ctx.names[vi].
+                if !contains_str(Clone reported, Clone vname) {
+                    reported.push(Clone vname).
+                    diag(p, "E0305", "variable '" + Clone vname + "' is moved inside loop without being reinitialized", 1, 1).
+                }
+            }
+            vi = vi + 1.
+        }
+        si = si + 1.
+    }
+    Let mutable exit_snaps: List<OwnSnap> be [Clone entry_snap].
+    Let mutable bi be 0.
+    while bi < len(ctx.brk_snaps) {
+        exit_snaps.push(Clone ctx.brk_snaps[bi]).
+        bi = bi + 1.
+    }
+    if !body_div {
+        exit_snaps.push(Clone body_snap).
+    }
+    own_merge_snaps(ctx, n_keep, entry_snap, exit_snaps).
+    ctx.diverged = false.
+    ctx.brk_snaps = saved_brk.
+    ctx.cont_snaps = saved_cont.
+}
+
+fn own_block(&mut p: P, mutably borrow ctx: OwnCtx, stmts: List<Integer>) {
+    Let mutable i be 0.
+    while i < len(stmts) {
+        if ctx.diverged {
+            return.
+        }
+        own_release_dead_borrows(p, ctx, Clone stmts, i).
+        own_stmt(p, ctx, stmts[i]).
+        i = i + 1.
+    }
+}
+
+fn own_stmt(&mut p: P, mutably borrow ctx: OwnCtx, sid: Integer) {
+    let tag = sttag(p, sid).
+    if tag == "let" {
+        let name = stsval(p, sid).
+        let mutf = p.stmts[sid].ival.
+        let init_eid = stkid(p, sid, 0).
+        Let mutable btarget be "".
+        Let mutable bmut be 0.
+        if etag(p, init_eid) == "ownop" {
+            let op = esval(p, init_eid).
+            if op == "borrow" || op == "borrow_mut" {
+                btarget = own_root_var(p, ekid(p, init_eid, 0)).
+                if op == "borrow_mut" { bmut = 1. }
+            }
+        }
+        Let mutable ref_kind be "own".
+        Let mutable eff_mut be mutf.
+        if btarget != "" {
+            own_check_expr(p, ctx, init_eid, false).
+            let _ok = own_take_borrow(ctx, Clone btarget, bmut != 0, p).
+            ctx.b_vars.push(Clone name).
+            ctx.b_targets.push(Clone btarget).
+            ctx.b_muts.push(bmut).
+            ctx.b_depths.push(ctx.depth).
+            if bmut != 0 {
+                ref_kind = "mut".
+                eff_mut = 1.
+            } else {
+                ref_kind = "borrow".
+            }
+        } else {
+            own_check_expr(p, ctx, init_eid, true).
+        }
+        own_push(ctx, name, Clone p.stmts[sid].ty, eff_mut, ref_kind).
+        return.
+    }
+    if tag == "let_pat" {
+        own_check_expr(p, ctx, stkid(p, sid, 1), true).
+        own_bind_pat(p, ctx, stkid(p, sid, 0)).
+        return.
+    }
+    if tag == "assign" {
+        let op = stsval(p, sid).
+        let target = stkid(p, sid, 0).
+        let ttag = etag(p, target).
+        if ttag == "var" {
+            let vname = esval(p, target).
+            let idx = own_find(ctx, Clone vname).
+            if idx >= 0 && ctx.muts[idx] == 0 {
+                diag(p, "E0303", "cannot assign to immutable variable '" + Clone vname + "'", 1, 1).
+            }
+            if op != "=" && idx >= 0 {
+                own_use_or_move(p, ctx, Clone vname, false).
+            }
+            own_check_expr(p, ctx, stkid(p, sid, 1), true).
+            if idx >= 0 {
+                if ctx.sborrows[idx] > 0 || ctx.mborrows[idx] > 0 {
+                    diag(p, "E0304", "cannot reassign '" + Clone vname + "' while borrowed", 1, 1).
+                } else {
+                    ctx.states[idx] = "owned".
+                }
+            }
+        } else {
+            let rv = own_root_var(p, target).
+            if rv != "" {
+                let idx = own_find(ctx, Clone rv).
+                if idx >= 0 && ctx.muts[idx] == 0 {
+                    diag(p, "E0303", "cannot mutate field of immutable variable '" + Clone rv + "'", 1, 1).
+                }
+                if idx >= 0 && ctx.states[idx] != "owned" {
+                    diag(p, "E0301", "cannot mutate field of moved variable '" + Clone rv + "'", 1, 1).
+                }
+            }
+            own_check_expr(p, ctx, stkid(p, sid, 1), true).
+        }
+        return.
+    }
+    if tag == "return" {
+        if len(p.stmts[sid].kids) > 0 {
+            let reid = stkid(p, sid, 0).
+            if ctx.in_fn && own_is_local_ref_expr(p, ctx, reid) {
+                diag(p, "E0306", "cannot return reference or closure borrowing a local variable", 1, 1).
+            }
+            own_check_expr(p, ctx, reid, true).
+        }
+        ctx.diverged = true.
+        return.
+    }
+    if tag == "break" {
+        ctx.brk_snaps.push(own_snap_take(ctx)).
+        ctx.diverged = true.
+        return.
+    }
+    if tag == "continue" {
+        ctx.cont_snaps.push(own_snap_take(ctx)).
+        ctx.diverged = true.
+        return.
+    }
+    if tag == "yield" || tag == "assert" || tag == "expr" {
+        let mv = false.
+        if len(p.stmts[sid].kids) > 0 {
+            own_check_expr(p, ctx, stkid(p, sid, 0), mv).
+        }
+        return.
+    }
+    if tag == "if" {
+        own_check_expr(p, ctx, stkid(p, sid, 0), false).
+        let n_keep = len(ctx.names).
+        let base_snap = own_snap_take(ctx).
+        Let mutable branch_snaps: List<OwnSnap> be [].
+        // then branch
+        ctx.diverged = false.
+        ctx.depth = ctx.depth + 1.
+        own_block(p, ctx, Clone p.stmts[sid].body).
+        let then_div = ctx.diverged.
+        own_pop_scope(ctx).
+        if !then_div {
+            branch_snaps.push(own_snap_take(ctx)).
+        }
+        // else / else-if branch
+        own_snap_restore(ctx, n_keep, base_snap).
+        ctx.diverged = false.
+        let elsid = p.stmts[sid].ival.
+        if elsid >= 0 {
+            own_stmt(p, ctx, elsid).
+            if !ctx.diverged {
+                branch_snaps.push(own_snap_take(ctx)).
+            }
+        } else if len(p.stmts[sid].body2) > 0 {
+            ctx.depth = ctx.depth + 1.
+            own_block(p, ctx, Clone p.stmts[sid].body2).
+            let else_div = ctx.diverged.
+            own_pop_scope(ctx).
+            if !else_div {
+                branch_snaps.push(own_snap_take(ctx)).
+            }
+        } else {
+            branch_snaps.push(Clone base_snap).
+        }
+        if len(branch_snaps) == 0 {
+            own_snap_restore(ctx, n_keep, base_snap).
+            ctx.diverged = true.
+        } else {
+            own_merge_snaps(ctx, n_keep, base_snap, branch_snaps).
+            ctx.diverged = false.
+        }
+        return.
+    }
+    if tag == "while" {
+        own_check_expr(p, ctx, stkid(p, sid, 0), false).
+        own_check_loop(p, ctx, Clone p.stmts[sid].body, "", "", -1).
+        return.
+    }
+    if tag == "for" {
+        own_check_expr(p, ctx, stkid(p, sid, 0), false).
+        let et = elem_type(etype(p, stkid(p, sid, 0))).
+        own_check_loop(p, ctx, Clone p.stmts[sid].body, stsval(p, sid), et, -1).
+        return.
+    }
+    if tag == "for_pat" {
+        own_check_expr(p, ctx, stkid(p, sid, 0), false).
+        own_check_loop(p, ctx, Clone p.stmts[sid].body, "", "", p.stmts[sid].ival).
+        return.
+    }
+    if tag == "match" {
+        own_check_expr(p, ctx, stkid(p, sid, 0), false).
+        let arms = Clone p.stmts[sid].body.
+        let n_keep = len(ctx.names).
+        let base_snap = own_snap_take(ctx).
+        Let mutable arm_snaps: List<OwnSnap> be [].
+        Let mutable ai be 0.
+        while ai < len(arms) {
+            let aid = arms[ai].
+            own_snap_restore(ctx, n_keep, base_snap).
+            ctx.diverged = false.
+            ctx.depth = ctx.depth + 1.
+            own_bind_pat(p, ctx, stkid(p, aid, 0)).
+            own_block(p, ctx, Clone p.stmts[aid].body).
+            let adiv = ctx.diverged.
+            own_pop_scope(ctx).
+            if !adiv {
+                arm_snaps.push(own_snap_take(ctx)).
+            }
+            ai = ai + 1.
+        }
+        if len(arm_snaps) == 0 {
+            own_snap_restore(ctx, n_keep, base_snap).
+            ctx.diverged = true.
+        } else {
+            own_merge_snaps(ctx, n_keep, base_snap, arm_snaps).
+            ctx.diverged = false.
+        }
+        return.
+    }
+}
+
+fn verify_ownership(&mut p: P) {
+    Let mutable i be 0.
+    while i < len(p.fns) {
+        if fn_emitted(p, i) && p.fns[i].kind != "lambda" {
+            Let mutable ctx be own_new_ctx(true).
+            Let mutable j be 0.
+            while j < len(p.fns[i].pnames) {
+                Let mutable rk be "own".
+                if j < len(p.fns[i].pmodes) {
+                    rk = Clone p.fns[i].pmodes[j].
+                }
+                Let mutable pm be 0.
+                if rk == "mut" { pm = 1. }
+                own_push(ctx, Clone p.fns[i].pnames[j], Clone p.fns[i].ptypes[j], pm, rk).
+                j = j + 1.
+            }
+            own_block(p, ctx, Clone p.fns[i].body).
+        }
+        i = i + 1.
+    }
+    Let mutable top_ctx be own_new_ctx(false).
+    own_block(p, top_ctx, Clone p.top).
 }
 // ---------------------------------------------------------------- C type mapping
 
@@ -6272,6 +7353,9 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
             }
         }
         return cg_find(cg, name).
+    }
+    if tag == "ownop" {
+        return emit_expr(p, cg, ekid(p, eid, 0)).
     }
     if tag == "bin" {
         return emit_bin(p, cg, eid).
@@ -7366,6 +8450,9 @@ fn compile_main() -> Integer {
     parse_prog(Mutably borrow p).
     resolve_defs(Mutably borrow p).
     check_prog(Mutably borrow p).
+    if len(p.errors) == 0 {
+        verify_ownership(Mutably borrow p).
+    }
     if len(p.errors) > 0 {
         for each e in Clone p.errors do:
             Yield e.

@@ -1,0 +1,6 @@
+fn leak_ref() -> &String {
+    let local = "ephemeral".
+    return &local.
+}
+
+Yield leak_ref().

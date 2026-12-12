@@ -1,0 +1,3 @@
+let immutable_nums: List<Integer> = [1, 2].
+immutable_nums.push(3).
+Yield len(immutable_nums).

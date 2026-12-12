@@ -1,0 +1,10 @@
+fn consume(s: String) -> Integer {
+    return len(s).
+}
+
+let item = "once".
+Let mutable k be 0.
+while k < 2 {
+    let _n = consume(item).
+    k = k + 1.
+}
