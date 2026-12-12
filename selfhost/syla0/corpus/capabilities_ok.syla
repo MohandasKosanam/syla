@@ -1,0 +1,10 @@
+Edition 2026.
+
+Require capability FileRead.
+
+fn probe(path: String) -> Boolean {
+    return fs::exists(path).
+}
+
+Yield probe("selfhost/syla0/compiler.syla").
+Yield probe("selfhost/syla0/does_not_exist_xyz.syla").

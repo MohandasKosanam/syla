@@ -200,3 +200,132 @@ fn bootstrap_chain_reaches_a_c_fixpoint() {
     assert!(first.contains("int main(int argc, char** argv)"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn subset_compiler_lowers_and_executes_dynamic_ffi_with_handle_and_bytes() {
+    if syla_codegen::c99::find_c_compiler().is_none() {
+        if std::env::var("SYLA_REQUIRE_CC").ok().as_deref() == Some("1") {
+            panic!("SYLA_REQUIRE_CC=1 is set but no host C compiler was found");
+        }
+        eprintln!("SKIPPED selfhost dynamic FFI runtime check: no C compiler found");
+        return;
+    }
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("syla_sh_ffi_{}_{}", std::process::id(), nanos));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let c_lib_src = dir.join("sh_ffi_lib.c");
+    let lib_code = r#"
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#define SYLA_EXP __declspec(dllexport)
+#else
+#define SYLA_EXP
+#endif
+
+SYLA_EXP void *open_box(int64_t val) {
+    int64_t *p = (int64_t *)malloc(sizeof(int64_t));
+    *p = val;
+    return (void *)p;
+}
+SYLA_EXP int64_t read_box(void *h) {
+    return h ? *(int64_t *)h : -1;
+}
+SYLA_EXP void close_box(void *h) {
+    free(h);
+}
+SYLA_EXP int64_t span_sum(const unsigned char *p, size_t n) {
+    int64_t s = 0;
+    for (size_t i = 0; i < n; i++) s += (int64_t)p[i];
+    return s;
+}
+SYLA_EXP void xor_buf(unsigned char *p, size_t n, int64_t key) {
+    for (size_t i = 0; i < n; i++) p[i] ^= (unsigned char)(key & 0xff);
+}
+SYLA_EXP const char *greet_echo(const char *s) {
+    return s ? s : "";
+}
+SYLA_EXP double add_f64(double a, double b) {
+    return a + b;
+}
+SYLA_EXP int neg_bool(int v) {
+    return !v;
+}
+"#;
+    std::fs::write(&c_lib_src, lib_code).expect("write shared fixture C");
+    let lib_path = syla_codegen::c99::compile_c_shared_library(&c_lib_src, &dir, "sh_ffi_lib")
+        .expect("build C shared library");
+    let lib_escaped = lib_path.to_string_lossy().replace('\\', "/");
+
+    let prog_src = format!(
+        r#"Edition 2026.
+Require capability Ffi.
+
+Extern "C" from "{lib}" fn open_box(v: Integer) -> Handle.
+Extern "C" from "{lib}" fn read_box(h: Handle) -> Integer.
+Extern "C" from "{lib}" fn close_box(h: Handle).
+Extern "C" from "{lib}" fn span_sum(borrow b: Bytes) -> Integer.
+Extern "C" from "{lib}" fn xor_buf(mutably borrow b: Bytes, key: Integer).
+Extern "C" from "{lib}" fn greet_echo(s: Text) -> Text.
+Extern "C" from "{lib}" fn add_f64(a: Float, b: Float) -> Float.
+Extern "C" from "{lib}" fn neg_bool(v: Boolean) -> Boolean.
+
+let h1: Handle = open_box(42).
+Yield read_box(h1).
+let h2: Handle = open_box(99).
+close_box(h2).
+
+Let mutable data be bytes::from_text("").
+match bytes::from_list([10, 20, 30]) {{
+    case Ok(b) => {{ data = b. }}
+    case Err(_) => {{}}
+}}.
+Yield span_sum(Borrow data).
+xor_buf(Mutably borrow data, 1).
+Yield span_sum(Borrow data).
+Yield greet_echo("ffi-selfhost").
+Yield add_f64(1.5, 2.25).
+Yield neg_bool(false).
+"#,
+        lib = lib_escaped
+    );
+    let prog_path = dir.join("ffi_prog.syla");
+    std::fs::write(&prog_path, prog_src).expect("write FFI test program");
+
+    let (ok, c_out, err) = run_subset_compiler(&prog_path);
+    assert!(ok, "selfhost compiler failed on FFI test: {err}\n{c_out}");
+    assert!(c_out.contains("syla_ffi_sym"));
+    assert!(c_out.contains("syla_ext_open_box"));
+    assert!(c_out.contains("syla_str_from_cstr"));
+
+    let c_app = dir.join("ffi_prog.c");
+    std::fs::write(&c_app, c_out).expect("write emitted C");
+    let rt_c = repo_root().join("selfhost").join("syla0").join("rt.c");
+    let inc_dir = repo_root().join("selfhost").join("syla0");
+    let exe = dir.join(if cfg!(windows) { "ffi_prog.exe" } else { "ffi_prog" });
+    let obj_dir = dir.join("obj");
+    syla_codegen::c99::compile_c_executable(&[&c_app, &rt_c], &inc_dir, &obj_dir, &exe)
+        .expect("compile Stage 2 FFI C output");
+
+    let run = Command::new(&exe).output().expect("execute Stage 2 FFI binary");
+    assert!(
+        run.status.success(),
+        "FFI binary failed: stderr={}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let actual = String::from_utf8_lossy(&run.stdout)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string();
+    assert_eq!(actual, "42\n60\n63\nffi-selfhost\n3.75\ntrue");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,5 @@
+Edition 2026.
+
+Extern "C" from "./lib/libdemo.dll" fn ping() -> Integer.
+
+Yield ping().

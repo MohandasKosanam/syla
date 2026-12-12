@@ -1,0 +1,6 @@
+Edition 2026.
+
+Require capability Ffi.
+Extern "C" from "demo.dll" fn f() -> Integer.
+
+Yield f().

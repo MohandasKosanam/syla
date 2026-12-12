@@ -1099,3 +1099,65 @@ SylaPtrList *syla_map_strint_entries(SylaMapStrInt *m) {
 
 long long syla_unbox_int(void *p) { return p ? *(long long *)p : 0; }
 double syla_unbox_f64(void *p) { return p ? *(double *)p : 0.0; }
+
+/* ---------- foreign function interface (Phase G) ---------- */
+SylaStr *syla_str_from_cstr(const char *p) {
+    if (p == NULL) return syla_str("");
+    return syla_str(p);
+}
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+typedef HMODULE syla_dl_t;
+static syla_dl_t syla_dl_open(const char *path) { return LoadLibraryA(path); }
+static void *syla_dl_sym(syla_dl_t h, const char *sym) { return (void *)GetProcAddress(h, sym); }
+#else
+#include <dlfcn.h>
+typedef void *syla_dl_t;
+static syla_dl_t syla_dl_open(const char *path) { return dlopen(path, RTLD_LAZY); }
+static void *syla_dl_sym(syla_dl_t h, const char *sym) { return dlsym(h, sym); }
+#endif
+
+static struct {
+    char *path;
+    syla_dl_t handle;
+} g_ffi_libs[64];
+static int g_ffi_lib_count = 0;
+
+void *syla_ffi_sym(SylaStr *lib, SylaStr *sym) {
+    const char *lp = lib && lib->p ? lib->p : "";
+    const char *sp = sym && sym->p ? sym->p : "";
+    syla_dl_t h = NULL;
+    for (int i = 0; i < g_ffi_lib_count; i++) {
+        if (strcmp(g_ffi_libs[i].path, lp) == 0) {
+            h = g_ffi_libs[i].handle;
+            break;
+        }
+    }
+    if (h == NULL) {
+        h = syla_dl_open(lp);
+        if (h == NULL) {
+            fflush(stdout);
+            fprintf(stderr, "runtime error: failed to load foreign library '%s'\n", lp);
+            exit(1);
+        }
+        if (g_ffi_lib_count < 64) {
+            size_t len = strlen(lp);
+            char *cp = (char *)syla_alloc((long long)(len + 1));
+            memcpy(cp, lp, len + 1);
+            g_ffi_libs[g_ffi_lib_count].path = cp;
+            g_ffi_libs[g_ffi_lib_count].handle = h;
+            g_ffi_lib_count++;
+        }
+    }
+    void *fn = syla_dl_sym(h, sp);
+    if (fn == NULL) {
+        fflush(stdout);
+        fprintf(stderr, "runtime error: failed to resolve foreign symbol '%s' in '%s'\n", sp, lp);
+        exit(1);
+    }
+    return fn;
+}

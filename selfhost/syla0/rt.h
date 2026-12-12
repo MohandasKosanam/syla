@@ -218,4 +218,8 @@ SylaChoice *syla_read_bytes(SylaStr *path);
 SylaChoice *syla_write_bytes(SylaStr *path, SylaBytes *content);
 long long syla_bytes_len(SylaBytes *b);
 
+/* ---------- foreign function interface (Phase G) ---------- */
+SylaStr *syla_str_from_cstr(const char *p);
+void *syla_ffi_sym(SylaStr *lib, SylaStr *sym);
+
 #endif /* SYLA0_RT_H */

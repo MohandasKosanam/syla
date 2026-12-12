@@ -79,6 +79,17 @@ Define record ImplDecl with
     mindices: List<Integer>
 End.
 
+Define record ExternFn with
+    name: String,
+    abi: String,
+    library: String,
+    has_lib: Boolean,
+    pnames: List<String>,
+    ptypes: List<String>,
+    pmodes: List<String>,
+    pret: String
+End.
+
 Define record RecDef with
     name: String,
     tparams: List<String>,
@@ -142,7 +153,9 @@ Define record P with
     infer_ret: String,
     lam_seq: Integer,
     lam_eids: List<Integer>,
-    lam_fns: List<String>
+    lam_fns: List<String>,
+    caps: List<String>,
+    externs: List<ExternFn>
 End.
 
 Define record Env with
@@ -240,6 +253,11 @@ fn no_impls() -> List<ImplDecl> {
     return xs.
 }
 
+fn no_externs() -> List<ExternFn> {
+    let xs: List<ExternFn> = [].
+    return xs.
+}
+
 fn new_p() -> P {
     return P {
         toks: no_toks(),
@@ -273,6 +291,8 @@ fn new_p() -> P {
         lam_seq: 0,
         lam_eids: no_ints(),
         lam_fns: no_strs(),
+        caps: no_strs(),
+        externs: no_externs(),
     }.
 }
 
@@ -2075,6 +2095,181 @@ fn parse_impl(&mut p: P) {
     p.impls.push(ImplDecl { trait: trait0, tname: tname0, mod: Clone p.cur_mod, mnames: mnames, mindices: mindices }).
 }
 
+fn canon_cap_name(raw: String) -> String {
+    let lc = text::lower(Clone raw).
+    if lc == "console" { return "Console". }
+    if lc == "fileread" || lc == "file_read" || lc == "fs_read" { return "FileRead". }
+    if lc == "filewrite" || lc == "file_write" || lc == "fs_write" { return "FileWrite". }
+    if lc == "network" || lc == "net" { return "Network". }
+    if lc == "systemenv" || lc == "system_env" || lc == "env" { return "SystemEnv". }
+    if lc == "process" || lc == "proc" { return "Process". }
+    if lc == "time" || lc == "clock" { return "Time". }
+    if lc == "concurrency" || lc == "threads" { return "Concurrency". }
+    if lc == "ffi" || lc == "extern" { return "Ffi". }
+    if lc == "pythonhost" || lc == "python_host" || lc == "python" { return "PythonHost". }
+    return "".
+}
+
+fn parse_require_stmt(&mut p: P) {
+    p_adv(p).
+    p_accept(p, "capability").
+    p_accept(p, "capabilities").
+    Let mutable go be true.
+    while go && !p_at_end(p) && !p_is(p, ".") && !p_is(p, ";") {
+        let cap_raw = ptext(p).
+        let cap_canon = canon_cap_name(Clone cap_raw).
+        if cap_canon == "" {
+            diag(p, "E0402", "unknown capability '" + Clone cap_raw + "'", pline(p), pcol(p)).
+        } else if !contains_str(Clone p.caps, Clone cap_canon) {
+            p.caps.push(cap_canon).
+        }
+        p_adv(p).
+        if p_is(p, ",") || p_is(p, "and") {
+            p_adv(p).
+        } else {
+            go = false.
+        }
+    }
+    while !p_at_end(p) && !p_is(p, ".") && !p_is(p, ";") {
+        p_adv(p).
+    }
+    p_term(p).
+}
+
+fn ffi_norm_ty(ty: String) -> String {
+    if ty == "Text" { return "String". }
+    return ty.
+}
+
+fn ffi_param_ok(ty0: String, pmode: String) -> Boolean {
+    let ty = ffi_norm_ty(Clone ty0).
+    if ty == "Integer" || ty == "Float" || ty == "Boolean" || ty == "String" || ty == "Handle" {
+        return true.
+    }
+    if ty == "Bytes" && (pmode == "borrow" || pmode == "mut") {
+        return true.
+    }
+    return false.
+}
+
+fn ffi_ret_ok(ty0: String) -> Boolean {
+    let ty = ffi_norm_ty(Clone ty0).
+    return ty == "Integer" || ty == "Float" || ty == "Boolean" || ty == "String" || ty == "Handle" || ty == "Unit".
+}
+
+fn ffi_path_confined(path: String) -> Boolean {
+    if len(text::trim(Clone path)) == 0 {
+        return false.
+    }
+    Let mutable explicit be false.
+    if text::starts_with(Clone path, "/") || text::starts_with(Clone path, "\\") || text::starts_with(Clone path, "./") || text::starts_with(Clone path, ".\\") || text::starts_with(Clone path, "../") || text::starts_with(Clone path, "..\\") {
+        explicit = true.
+    } else if len(path) >= 2 && text::substring(Clone path, 1, 2) == ":" {
+        explicit = true.
+    }
+    if !explicit {
+        return false.
+    }
+    let norm = text::replace(Clone path, "\\", "/").
+    let parts = text::split(norm, "/").
+    Let mutable i be 0.
+    while i < len(parts) {
+        if parts[i] == ".." {
+            return false.
+        }
+        i = i + 1.
+    }
+    return true.
+}
+
+fn parse_extern_stmt(&mut p: P) {
+    p_adv(p).
+    Let mutable abi be "C".
+    if pkind(p) == "str" {
+        abi = ptext(p).
+        p_adv(p).
+    }
+    Let mutable has_lib be false.
+    Let mutable library be "".
+    if p_is(p, "from") {
+        p_adv(p).
+        has_lib = true.
+        if pkind(p) == "str" {
+            library = ptext(p).
+            p_adv(p).
+        } else {
+            diag(p, "E1008", "expected library path string after 'from' in extern declaration", pline(p), pcol(p)).
+        }
+    }
+    if p_is(p, "fn") || p_is(p, "function") {
+        p_adv(p).
+    }
+    let ename = ptext(p).
+    p_adv(p).
+    p_expect(p, "(").
+    Let mutable pnames: List<String> be [].
+    Let mutable ptypes: List<String> be [].
+    Let mutable pmodes: List<String> be [].
+    if !p_is(p, ")") {
+        Let mutable go be true.
+        while go {
+            Let mutable pm be "own".
+            if p_is(p, "mutably") {
+                p_adv(p).
+                p_accept(p, "borrow").
+                pm = "mut".
+            } else if p_is(p, "borrow") {
+                p_adv(p).
+                pm = "borrow".
+            } else if p_is(p, "own") || p_is(p, "move") {
+                p_adv(p).
+                pm = "own".
+            } else if p_is(p, "&") {
+                p_adv(p).
+                if p_accept(p, "mut") { pm = "mut". }
+                else { pm = "borrow". }
+            }
+            let pn = ptext(p).
+            p_adv(p).
+            p_expect(p, ":").
+            let pt = ffi_norm_ty(parse_type(p)).
+            pnames.push(pn).
+            ptypes.push(pt).
+            pmodes.push(pm).
+            if p_is(p, ",") {
+                p_adv(p).
+                if p_is(p, ")") { go = false. }
+            } else {
+                go = false.
+            }
+        }
+    }
+    p_expect(p, ")").
+    Let mutable eret be "Unit".
+    if p_is(p, "->") || p_is(p, "returning") {
+        p_adv(p).
+        eret = ffi_norm_ty(parse_type(p)).
+    }
+    p_term(p).
+    if text::lower(Clone abi) != "c" {
+        diag(p, "E0413", "unsupported foreign ABI '" + Clone abi + "'; only \"C\" is supported", pline(p), pcol(p)).
+    }
+    if has_lib && !ffi_path_confined(Clone library) {
+        diag(p, "E0415", "unconfined foreign library path '" + Clone library + "' in '" + Clone ename + "'", pline(p), pcol(p)).
+    }
+    Let mutable pi be 0.
+    while pi < len(ptypes) {
+        if !ffi_param_ok(Clone ptypes[pi], Clone pmodes[pi]) {
+            diag(p, "E0414", "unsupported foreign C ABI parameter type '" + Clone ptypes[pi] + "' in '" + Clone ename + "'", pline(p), pcol(p)).
+        }
+        pi = pi + 1.
+    }
+    if !ffi_ret_ok(Clone eret) {
+        diag(p, "E0414", "unsupported foreign C ABI return type '" + Clone eret + "' in '" + Clone ename + "'", pline(p), pcol(p)).
+    }
+    p.externs.push(ExternFn { name: ename, abi: abi, library: library, has_lib: has_lib, pnames: pnames, ptypes: ptypes, pmodes: pmodes, pret: eret }).
+}
+
 fn parse_prog(&mut p: P) {
     if p_is(p, "edition") {
         p_adv(p).
@@ -2086,11 +2281,9 @@ fn parse_prog(&mut p: P) {
     Let mutable go be true.
     while go {
         if p_is(p, "require") {
-            p_adv(p).
-            while !p_at_end(p) && !p_is(p, ".") && !p_is(p, ";") {
-                p_adv(p).
-            }
-            p_term(p).
+            parse_require_stmt(p).
+        } else if p_is(p, "extern") {
+            parse_extern_stmt(p).
         } else if p_is(p, "module") {
             p_adv(p).
             p_adv(p).
@@ -2785,8 +2978,14 @@ fn last_seg(name: String) -> String {
 
 // Resolve every type name inside a type string, keeping generic arguments.
 fn resolve_type_str(&mut p: P, ty: String) -> String {
-    if ty == "" || ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Bytes" || ty == "Unit" {
+    if ty == "" || ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Bytes" || ty == "Handle" || ty == "Unit" {
         return Clone ty.
+    }
+    if ty == "Text" {
+        let loc_t = qualify_name(Clone p.cur_mod, "Text").
+        if raw_decl_vis(p, loc_t) == "" {
+            return "String".
+        }
     }
     if ty == "Error" {
         return Clone ty.
@@ -3080,6 +3279,17 @@ fn choice_variant_index(&mut p: P, ci: Integer, name: String) -> Integer {
     return -1.
 }
 
+fn extern_index(&mut p: P, name: String) -> Integer {
+    Let mutable i be 0.
+    while i < len(p.externs) {
+        if p.externs[i].name == name {
+            return i.
+        }
+        i = i + 1.
+    }
+    return -1.
+}
+
 fn fn_index(&mut p: P, name: String) -> Integer {
     let bn = resolve_base(p, Clone name).
     Let mutable i be 0.
@@ -3354,7 +3564,7 @@ fn is_type_param_name(mutably borrow p: P, name: String) -> Boolean {
 }
 
 fn type_ok(&mut p: P, ty: String) -> Boolean {
-    if ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Bytes" || ty == "Unit" {
+    if ty == "Integer" || ty == "Float" || ty == "Character" || ty == "Boolean" || ty == "String" || ty == "Bytes" || ty == "Handle" || ty == "Unit" {
         return true.
     }
     if is_type_param_name(Clone p, Clone ty) {
@@ -4119,6 +4329,31 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
         }
         let pret = Clone p.fns[fi].pret.
         return Clone pret.
+    }
+    let efi = extern_index(p, Clone name0).
+    if efi >= 0 {
+        let want = len(p.externs[efi].pnames).
+        if want != n {
+            diag(p, "E2013", "foreign function '" + Clone name0 + "' expects " + to_string(Clone want) + " arguments, found " + to_string(Clone n), pline(p), pcol(p)).
+            return "Error".
+        }
+        Let mutable i be 0.
+        Let mutable oke be true.
+        while i < n {
+            let pt = Clone p.externs[efi].ptypes[i].
+            let kid = ekid(p, eid, i).
+            let at = chk_expr(p, env, kid, Clone pt).
+            if at != pt {
+                diag(p, "E2014", "argument " + to_string(i + 1) + " of foreign function '" + Clone name0 + "' expects '" + Clone pt + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                oke = false.
+            }
+            i = i + 1.
+        }
+        if !oke {
+            return "Error".
+        }
+        p.exprs[eid].sval = Clone p.externs[efi].name.
+        return Clone p.externs[efi].pret.
     }
     let ba = builtin_arity(Clone name).
     if ba < 0 {
@@ -6184,6 +6419,7 @@ fn own_check_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer, is_move: 
     if tag == "call" || tag == "apply" || tag == "apply_expr" {
         Let mutable start_arg be 0.
         Let mutable fn_idx be -1.
+        Let mutable ext_idx be -1.
         let cname = esval(p, eid).
         if tag == "apply_expr" {
             own_check_expr(p, ctx, ekid(p, eid, 0), false).
@@ -6192,6 +6428,9 @@ fn own_check_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer, is_move: 
             own_use_or_move(p, ctx, Clone cname, false).
         } else {
             fn_idx = fn_index(p, Clone cname).
+            if fn_idx < 0 {
+                ext_idx = extern_index(p, Clone cname).
+            }
         }
         Let mutable tmp_targets: List<String> be [].
         Let mutable tmp_muts: List<Integer> be [].
@@ -6204,6 +6443,8 @@ fn own_check_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer, is_move: 
                 let param_i = ai - start_arg.
                 if fn_idx >= 0 && param_i < len(p.fns[fn_idx].pmodes) {
                     amode = Clone p.fns[fn_idx].pmodes[param_i].
+                } else if ext_idx >= 0 && param_i < len(p.externs[ext_idx].pmodes) {
+                    amode = Clone p.externs[ext_idx].pmodes[param_i].
                 } else if fn_idx < 0 && own_builtin_arg_borrows(Clone cname) {
                     amode = "borrow".
                 }
@@ -6229,6 +6470,8 @@ fn own_check_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer, is_move: 
                 let param_i = ai - start_arg.
                 if fn_idx >= 0 && param_i < len(p.fns[fn_idx].pmodes) {
                     amode = Clone p.fns[fn_idx].pmodes[param_i].
+                } else if ext_idx >= 0 && param_i < len(p.externs[ext_idx].pmodes) {
+                    amode = Clone p.externs[ext_idx].pmodes[param_i].
                 }
             }
             if etag(p, aid) == "ownop" {
@@ -6639,6 +6882,216 @@ fn verify_ownership(&mut p: P) {
     Let mutable top_ctx be own_new_ctx(false).
     own_block(p, top_ctx, Clone p.top).
 }
+
+// ---------------------------------------------------------------- capability & effect verification
+
+fn required_builtin_cap(name: String) -> String {
+    if name == "fs::read_file" || name == "fs::read_bytes" || name == "fs::exists" {
+        return "FileRead".
+    }
+    if name == "fs::write_file" || name == "fs::write_bytes" || name == "fs::remove_file" {
+        return "FileWrite".
+    }
+    if name == "sys::args" || name == "sys::env" {
+        return "SystemEnv".
+    }
+    if name == "sys::exec" {
+        return "Process".
+    }
+    if name == "time::now_millis" || name == "time::sleep_ms" {
+        return "Time".
+    }
+    if name == "net::http_get" {
+        return "Network".
+    }
+    if name == "py::eval_json" || name == "py::call" {
+        return "PythonHost".
+    }
+    return "".
+}
+
+fn cap_effect_merge(cur0: String, add: String) -> String {
+    Let mutable cur be Clone cur0.
+    if add == "" {
+        return cur.
+    }
+    let parts = text::split(add, "|").
+    Let mutable i be 0.
+    while i < len(parts) {
+        let c = Clone parts[i].
+        if c != "" {
+            let cur_parts = text::split(Clone cur, "|").
+            if !contains_str(cur_parts, Clone c) {
+                if cur == "" {
+                    cur = Clone c.
+                } else {
+                    cur = Clone cur + "|" + Clone c.
+                }
+            }
+        }
+        i = i + 1.
+    }
+    return cur.
+}
+
+fn cap_collect_expr(&mut p: P, eid: Integer, borrow effs: List<String>, out0: String) -> String {
+    Let mutable out be Clone out0.
+    let tag = etag(p, eid).
+    if tag == "call" {
+        let cname = esval(p, eid).
+        let req = required_builtin_cap(Clone cname).
+        if req != "" {
+            out = cap_effect_merge(Clone out, req).
+        } else if extern_index(p, Clone cname) >= 0 {
+            out = cap_effect_merge(Clone out, "Ffi").
+        } else {
+            let fi = fn_index(p, Clone cname).
+            if fi >= 0 && fi < len(effs) {
+                out = cap_effect_merge(Clone out, Clone effs[fi]).
+            }
+        }
+    } else if tag == "fnref" {
+        let fi = fn_index(p, esval(p, eid)).
+        if fi >= 0 && fi < len(effs) {
+            out = cap_effect_merge(Clone out, Clone effs[fi]).
+        }
+    } else if tag == "lambda" {
+        let lfi = fn_index(p, get_lambda_fn(p, eid)).
+        if lfi >= 0 && lfi < len(effs) {
+            out = cap_effect_merge(Clone out, Clone effs[lfi]).
+        }
+    }
+    Let mutable i be 0.
+    while i < ekid_count(p, eid) {
+        out = cap_collect_expr(p, ekid(p, eid, i), effs, out).
+        i = i + 1.
+    }
+    return out.
+}
+
+fn cap_collect_stmt(&mut p: P, sid: Integer, borrow effs: List<String>, out0: String) -> String {
+    Let mutable out be Clone out0.
+    let tag = sttag(p, sid).
+    Let mutable i be 0.
+    while i < len(p.stmts[sid].kids) {
+        out = cap_collect_expr(p, p.stmts[sid].kids[i], effs, out).
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.stmts[sid].body) {
+        out = cap_collect_stmt(p, p.stmts[sid].body[i], effs, out).
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.stmts[sid].body2) {
+        out = cap_collect_stmt(p, p.stmts[sid].body2[i], effs, out).
+        i = i + 1.
+    }
+    if tag == "if" && p.stmts[sid].ival >= 0 {
+        out = cap_collect_stmt(p, p.stmts[sid].ival, effs, out).
+    }
+    return out.
+}
+
+fn cap_check_expr(&mut p: P, eid: Integer, borrow effs: List<String>) {
+    let tag = etag(p, eid).
+    if tag == "call" {
+        let cname = esval(p, eid).
+        Let mutable req be required_builtin_cap(Clone cname).
+        if req == "" && extern_index(p, Clone cname) >= 0 {
+            req = "Ffi".
+        }
+        if req != "" && !contains_str(Clone p.caps, Clone req) {
+            diag(p, "E0401", "calling '" + Clone cname + "' requires capability '" + Clone req + "', which has not been declared", 1, 1).
+        }
+        let fi = fn_index(p, Clone cname).
+        if fi >= 0 && fi < len(effs) && effs[fi] != "" {
+            let cs = text::split(Clone effs[fi], "|").
+            Let mutable ci be 0.
+            while ci < len(cs) {
+                let c = Clone cs[ci].
+                if c != "" && !contains_str(Clone p.caps, Clone c) {
+                    diag(p, "E0401", "calling '" + Clone cname + "' transitively requires capability '" + Clone c + "', which has not been declared", 1, 1).
+                }
+                ci = ci + 1.
+            }
+        }
+    }
+    Let mutable i be 0.
+    while i < ekid_count(p, eid) {
+        cap_check_expr(p, ekid(p, eid, i), effs).
+        i = i + 1.
+    }
+}
+
+fn cap_check_stmt(&mut p: P, sid: Integer, borrow effs: List<String>) {
+    let tag = sttag(p, sid).
+    Let mutable i be 0.
+    while i < len(p.stmts[sid].kids) {
+        cap_check_expr(p, p.stmts[sid].kids[i], effs).
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.stmts[sid].body) {
+        cap_check_stmt(p, p.stmts[sid].body[i], effs).
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.stmts[sid].body2) {
+        cap_check_stmt(p, p.stmts[sid].body2[i], effs).
+        i = i + 1.
+    }
+    if tag == "if" && p.stmts[sid].ival >= 0 {
+        cap_check_stmt(p, p.stmts[sid].ival, effs).
+    }
+}
+
+fn verify_capabilities(&mut p: P) {
+    Let mutable effs: List<String> be [].
+    Let mutable i be 0.
+    while i < len(p.fns) {
+        effs.push("").
+        i = i + 1.
+    }
+    // Fixed-point propagation of required capabilities across function calls.
+    Let mutable changed be true.
+    Let mutable iters be 0.
+    while changed && iters <= len(p.fns) + 2 {
+        changed = false.
+        i = 0.
+        while i < len(p.fns) {
+            Let mutable cur be Clone effs[i].
+            Let mutable si be 0.
+            while si < len(p.fns[i].body) {
+                cur = cap_collect_stmt(p, p.fns[i].body[si], effs, cur).
+                si = si + 1.
+            }
+            if cur != effs[i] {
+                effs[i] = cur.
+                changed = true.
+            }
+            i = i + 1.
+        }
+        iters = iters + 1.
+    }
+    // Verify calls in emitted functions and top-level statements.
+    i = 0.
+    while i < len(p.fns) {
+        if fn_emitted(p, i) {
+            Let mutable si be 0.
+            while si < len(p.fns[i].body) {
+                cap_check_stmt(p, p.fns[i].body[si], effs).
+                si = si + 1.
+            }
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.top) {
+        cap_check_stmt(p, p.top[i], effs).
+        i = i + 1.
+    }
+}
 // ---------------------------------------------------------------- C type mapping
 
 fn c_type(&mut p: P, ty0: String) -> String {
@@ -6660,6 +7113,9 @@ fn c_type(&mut p: P, ty0: String) -> String {
     }
     if ty == "Bytes" {
         return "SylaBytes*".
+    }
+    if ty == "Handle" {
+        return "void*".
     }
     if ty == "Unit" {
         return "void".
@@ -7009,6 +7465,9 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     }
     if fn_index(p, Clone name) >= 0 {
         return "syla_fn_" + name + "(" + args + ")".
+    }
+    if extern_index(p, Clone name) >= 0 {
+        return "syla_ext_" + name + "(" + args + ")".
     }
     if name == "len" {
         let at = etype(p, ekid(p, eid, 0)).
@@ -8035,6 +8494,72 @@ fn emit_prog(&mut p: P) -> String {
         cg_line(Mutably borrow cg, "static SylaClosure* syla_mk_wrap_" + Clone p.fnrefs[i] + "(void);").
         i = i + 1.
     }
+    // Emit C99 foreign function wrappers.
+    i = 0.
+    while i < len(p.externs) {
+        let ef = Clone p.externs[i].
+        let wret = c_type(p, Clone ef.pret).
+        Let mutable abi_ret be Clone wret.
+        if ef.pret == "String" { abi_ret = "const char*". }
+        Let mutable wps be "".
+        Let mutable abi_ps be "".
+        Let mutable cargs be "".
+        Let mutable pi be 0.
+        while pi < len(ef.ptypes) {
+            let pt = Clone ef.ptypes[pi].
+            let pm = Clone ef.pmodes[pi].
+            if pi > 0 {
+                wps = wps + ", ".
+                abi_ps = abi_ps + ", ".
+                cargs = cargs + ", ".
+            }
+            wps = wps + c_type(p, Clone pt) + " _a" + to_string(pi).
+            if pt == "String" {
+                abi_ps = abi_ps + "const char*".
+                cargs = cargs + "_a" + to_string(pi) + "->p".
+            } else if pt == "Bytes" {
+                if pm == "mut" {
+                    abi_ps = abi_ps + "unsigned char*, size_t".
+                    cargs = cargs + "(_a" + to_string(pi) + " ? (unsigned char*)_a" + to_string(pi) + "->data : NULL), (_a" + to_string(pi) + " ? (size_t)_a" + to_string(pi) + "->len : (size_t)0)".
+                } else {
+                    abi_ps = abi_ps + "const unsigned char*, size_t".
+                    cargs = cargs + "(_a" + to_string(pi) + " ? (const unsigned char*)_a" + to_string(pi) + "->data : NULL), (_a" + to_string(pi) + " ? (size_t)_a" + to_string(pi) + "->len : (size_t)0)".
+                }
+            } else {
+                abi_ps = abi_ps + c_type(p, Clone pt).
+                cargs = cargs + "_a" + to_string(pi).
+            }
+            pi = pi + 1.
+        }
+        if wps == "" { wps = "void". }
+        if abi_ps == "" { abi_ps = "void". }
+        if !ef.has_lib {
+            cg_line(Mutably borrow cg, "extern " + Clone abi_ret + " " + Clone ef.name + "(" + Clone abi_ps + ");").
+        }
+        cg_line(Mutably borrow cg, "static " + Clone wret + " syla_ext_" + Clone ef.name + "(" + Clone wps + ") {").
+        if ef.has_lib {
+            cg_line(Mutably borrow cg, "    typedef " + Clone abi_ret + " (*_syla_ffi_fn)(" + Clone abi_ps + ");").
+            cg_line(Mutably borrow cg, "    _syla_ffi_fn _fp = (_syla_ffi_fn)syla_ffi_sym(syla_str(" + c_quote(Clone ef.library) + "), syla_str(" + c_quote(Clone ef.name) + "));").
+            if ef.pret == "Unit" {
+                cg_line(Mutably borrow cg, "    _fp(" + cargs + ");").
+            } else if ef.pret == "String" {
+                cg_line(Mutably borrow cg, "    return syla_str_from_cstr(_fp(" + cargs + "));").
+            } else {
+                cg_line(Mutably borrow cg, "    return _fp(" + cargs + ");").
+            }
+        } else {
+            if ef.pret == "Unit" {
+                cg_line(Mutably borrow cg, "    " + Clone ef.name + "(" + cargs + ");").
+            } else if ef.pret == "String" {
+                cg_line(Mutably borrow cg, "    return syla_str_from_cstr(" + Clone ef.name + "(" + cargs + "));").
+            } else {
+                cg_line(Mutably borrow cg, "    return " + Clone ef.name + "(" + cargs + ");").
+            }
+        }
+        cg_line(Mutably borrow cg, "}").
+        cg_line(Mutably borrow cg, "").
+        i = i + 1.
+    }
     cg_line(Mutably borrow cg, "").
     i = 0.
     while i < len(p.fns) {
@@ -8452,6 +8977,7 @@ fn compile_main() -> Integer {
     check_prog(Mutably borrow p).
     if len(p.errors) == 0 {
         verify_ownership(Mutably borrow p).
+        verify_capabilities(Mutably borrow p).
     }
     if len(p.errors) > 0 {
         for each e in Clone p.errors do:

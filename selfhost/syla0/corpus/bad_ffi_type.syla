@@ -1,0 +1,6 @@
+Edition 2026.
+
+Require capability Ffi.
+Extern "C" from "./lib/libdemo.dll" fn total(xs: List<Integer>) -> Integer.
+
+Yield total([1, 2]).

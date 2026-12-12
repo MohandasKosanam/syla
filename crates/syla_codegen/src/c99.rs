@@ -132,6 +132,62 @@ pub fn compile_c_shared_library(
     Ok(lib_path)
 }
 
+/// Compiles one or more C99 source files with `include_dir` into an executable.
+pub fn compile_c_executable(
+    sources: &[&Path],
+    include_dir: &Path,
+    obj_dir: &Path,
+    output_path: &Path,
+) -> Result<(), String> {
+    std::fs::create_dir_all(obj_dir)
+        .map_err(|e| format!("Failed creating `{}`: {}", obj_dir.display(), e))?;
+    let cc_bin = find_c_compiler().ok_or_else(|| {
+        "No C compiler found (`cc`, `clang`, `gcc`, `cl`, VS MSVC, or `SYLA_CC`).".to_string()
+    })?;
+    let is_cl = cc_bin
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("cl"));
+    let out = if is_cl {
+        let mut fo = obj_dir.to_string_lossy().to_string();
+        if !fo.ends_with('\\') && !fo.ends_with('/') {
+            fo.push('\\');
+        }
+        let mut cmd = Command::new(&cc_bin);
+        #[cfg(windows)]
+        configure_msvc_command_env(&mut cmd, &cc_bin);
+        cmd.arg("/nologo")
+            .arg("/O2")
+            .arg("/I")
+            .arg(include_dir)
+            .arg(format!("/Fo:{}", fo))
+            .arg(format!("/Fe:{}", output_path.display()));
+        for src in sources {
+            cmd.arg(src);
+        }
+        cmd.output()
+    } else {
+        let mut cmd = Command::new(&cc_bin);
+        cmd.arg("-std=c99")
+            .arg("-O2")
+            .arg("-I")
+            .arg(include_dir);
+        for src in sources {
+            cmd.arg(src);
+        }
+        cmd.arg("-o").arg(output_path).arg("-lm").arg("-ldl").output()
+    }
+    .map_err(|e| format!("Failed to invoke `{}`: {}", cc_bin.display(), e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "C executable compilation failed:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
 /// Locates a C compiler (`SYLA_CC`, `cc`, `clang`, `gcc`, `cl` on `PATH`, or
 /// Visual Studio MSVC `cl.exe` on Windows).
 pub fn find_c_compiler() -> Option<PathBuf> {

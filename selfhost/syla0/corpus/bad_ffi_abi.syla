@@ -1,0 +1,6 @@
+Edition 2026.
+
+Require capability Ffi.
+Extern "stdcall" from "./lib/libdemo.dll" fn legacy(a: Integer) -> Integer.
+
+Yield legacy(1).
