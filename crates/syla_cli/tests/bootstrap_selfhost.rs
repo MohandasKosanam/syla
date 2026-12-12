@@ -378,9 +378,17 @@ fn subset_compiler_emits_verified_ir_and_optimizes_without_ub() {
 
     let (ok_c_opt, c_opt, err_c_opt) = run_subset_compiler(&input);
     assert!(ok_c_opt, "C emission failed: {err_c_opt}");
+    assert!(
+        c_opt.contains("from verified CFG IR"),
+        "expected verified IR-driven C99 header in compiler output"
+    );
     let (ok_c_noopt, c_noopt, err_c_noopt) =
         run_subset_compiler_with_flags(&input, &["--no-opt"]);
     assert!(ok_c_noopt, "--no-opt C emission failed: {err_c_noopt}");
+    assert!(
+        !c_opt.contains("999LL;") && c_noopt.contains("999LL;"),
+        "expected IR optimizer to eliminate dead 999LL constant from C99 output (kept under --no-opt)"
+    );
     assert!(
         c_opt.contains("unsigned long long"),
         "expected wrap-safe unsigned long long arithmetic in C99 output"

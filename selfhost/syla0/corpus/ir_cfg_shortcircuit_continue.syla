@@ -1,0 +1,47 @@
+Edition 2026.
+
+Define record Acc with
+    val: Integer,
+    calls: Integer
+End.
+
+fn bump_guard(&mut a: Acc, add_v: Integer) -> Boolean {
+    a.calls += 1.
+    a.val += add_v.
+    return add_v != 0.
+}
+
+Let mutable acc be Acc { val: 10, calls: 0 }.
+if false && bump_guard(Mutably borrow acc, 100) {
+    Yield "bad1".
+}
+if true || bump_guard(Mutably borrow acc, 200) {
+    Yield to_string(acc.calls) + ":" + to_string(acc.val).
+}
+
+let xs = [2, 4, 6].
+Let mutable idx be 0.
+while idx < len(xs) && xs[idx] != 6 {
+    idx += 1.
+}
+Yield to_string(idx).
+
+Let mutable for_sum be 0.
+for each x in [1, 2, 3, 4, 5] do:
+    if x == 2 || x == 4 {
+        continue.
+    }
+    for_sum += x.
+End.
+Yield to_string(for_sum).
+
+Let mutable ys be [10, 20, 30].
+ys[1] += 5.
+ys[2] -= 3.
+Yield to_string(ys[1]) + "," + to_string(ys[2]).
+
+Let mutable w be 100.
+w += 25.
+w -= 5.
+acc.val -= 2.
+Yield to_string(w) + "," + to_string(acc.val).
