@@ -1,0 +1,14 @@
+fn apply_fn<T, R>(x: T, f: (T) -> R) -> R {
+    return f(x).
+}
+
+fn compose<A, B, C>(f: (B) -> C, g: (A) -> B) -> (A) -> C {
+    return fn(x: A) => f(g(x)).
+}
+
+Yield apply_fn(21, fn(n: Integer) => n * 2).
+let str_len = fn(s: String) => len(s).
+let times10 = fn(n: Integer) => n * 10.
+let c = compose(times10, str_len).
+Yield c("hello").
+Yield compose(fn(n: Integer) => n + 1, str_len)("abcd").

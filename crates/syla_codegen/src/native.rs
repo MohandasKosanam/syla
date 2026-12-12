@@ -2324,6 +2324,7 @@ fn syla_builtin(name: &str, args: Vec<SylaVal>) -> SylaVal {
             other => syla_fail(&format!("`len` not supported for `{}`", other.type_name())),
         },
         "Set::new" | "collections::set_new" => SylaVal::Set(Arc::new(Mutex::new(Vec::new()))),
+        "Map::new" | "collections::map_new" => SylaVal::Map(Arc::new(Mutex::new(BTreeMap::new()))),
         "str" | "to_string" => SylaVal::Str(args[0].display()),
         "to_int" => syla_cast(&args[0], "Int"),
         "to_float" => syla_cast(&args[0], "Float"),

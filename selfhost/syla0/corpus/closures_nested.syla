@@ -1,0 +1,15 @@
+fn mk3(a: Integer) -> (Integer) -> (Integer) -> Integer {
+    return fn(b: Integer) -> (Integer) -> Integer => fn(c: Integer) => a + b + c.
+}
+
+Yield mk3(10)(20)(30).
+let step1 = mk3(1).
+let step2 = step1(2).
+Yield step2(3).
+
+let x = 100.
+let nested_shadow = fn(x: Integer) -> (Integer) -> Integer {
+    return fn(y: Integer) => x + y.
+}.
+Yield nested_shadow(5)(6).
+Yield x.

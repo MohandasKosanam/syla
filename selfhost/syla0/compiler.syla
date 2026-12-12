@@ -57,7 +57,9 @@ Define record FnDef with
     mod: String,
     vis: String,
     bounds: List<String>,
-    kind: String
+    kind: String,
+    captures: List<String>,
+    capture_types: List<String>
 End.
 
 Define record TraitDecl with
@@ -133,7 +135,13 @@ Define record P with
     traits: List<TraitDecl>,
     impls: List<ImplDecl>,
     cur_tparams: List<String>,
-    cur_bounds: List<String>
+    cur_bounds: List<String>,
+    invokes: List<String>,
+    fnrefs: List<String>,
+    infer_ret: String,
+    lam_seq: Integer,
+    lam_eids: List<Integer>,
+    lam_fns: List<String>
 End.
 
 Define record Env with
@@ -228,7 +236,71 @@ fn new_p() -> P {
         impls: no_impls(),
         cur_tparams: no_strs(),
         cur_bounds: no_strs(),
+        invokes: no_strs(),
+        fnrefs: no_strs(),
+        infer_ret: "",
+        lam_seq: 0,
+        lam_eids: no_ints(),
+        lam_fns: no_strs(),
     }.
+}
+
+fn ensure_invoke(&mut p: P, fty: String) -> Integer {
+    Let mutable i be 0.
+    while i < len(p.invokes) {
+        if p.invokes[i] == fty {
+            return i.
+        }
+        i = i + 1.
+    }
+    p.invokes.push(fty).
+    return len(p.invokes) - 1.
+}
+
+fn ensure_fnref(&mut p: P, fname: String) -> Integer {
+    Let mutable i be 0.
+    while i < len(p.fnrefs) {
+        if p.fnrefs[i] == fname {
+            return i.
+        }
+        i = i + 1.
+    }
+    p.fnrefs.push(fname).
+    return len(p.fnrefs) - 1.
+}
+
+fn copy_strs(borrow xs: List<String>) -> List<String> {
+    Let mutable out: List<String> be [].
+    Let mutable i be 0.
+    while i < len(xs) {
+        out.push(Clone xs[i]).
+        i = i + 1.
+    }
+    return out.
+}
+
+fn set_lambda_fn(&mut p: P, eid: Integer, fname: String) {
+    Let mutable i be 0.
+    while i < len(p.lam_eids) {
+        if p.lam_eids[i] == eid {
+            p.lam_fns[i] = Clone fname.
+            return.
+        }
+        i = i + 1.
+    }
+    p.lam_eids.push(eid).
+    p.lam_fns.push(Clone fname).
+}
+
+fn get_lambda_fn(&mut p: P, eid: Integer) -> String {
+    Let mutable i be 0.
+    while i < len(p.lam_eids) {
+        if p.lam_eids[i] == eid {
+            return Clone p.lam_fns[i].
+        }
+        i = i + 1.
+    }
+    return "".
 }
 
 fn new_env() -> Env {
@@ -592,15 +664,20 @@ fn parse_type(&mut p: P) -> String {
             }
         }
         p_expect(p, ")").
-        Let mutable out be "Tuple<".
+        Let mutable tup be "Tuple<".
         Let mutable i be 0.
         while i < len(elems) {
-            if i > 0 { out = out + ",". }
-            out = out + Clone elems[i].
+            if i > 0 { tup = tup + ",". }
+            tup = tup + Clone elems[i].
             i = i + 1.
         }
-        out = out + ">".
-        return out.
+        tup = tup + ">".
+        if p_is(p, "->") {
+            p_adv(p).
+            let ret = parse_type(p).
+            return "Fn<" + Clone tup + "," + Clone ret + ">".
+        }
+        return tup.
     }
     Let mutable base be ptext(p).
     p_adv(p).
@@ -747,6 +824,129 @@ fn parse_record_lit(&mut p: P, rname: String) -> Integer {
 }
 
 fn parse_primary(&mut p: P) -> Integer {
+    if p_is(p, "fn") {
+        p_adv(p).
+        // lambda: fn (params) [-> type] (=> expr | { stmts })
+        p_expect(p, "(").
+        Let mutable pnames: List<String> be [].
+        Let mutable ptypes: List<String> be [].
+        if !p_is(p, ")") {
+            Let mutable go be true.
+            while go {
+                // optional ownership annotations
+                if p_is(p, "mutably") {
+                    p_adv(p).
+                    p_accept(p, "borrow").
+                } else if p_is(p, "borrow") || p_is(p, "own") || p_is(p, "move") {
+                    p_adv(p).
+                } else if p_is(p, "&") {
+                    p_adv(p).
+                    p_accept(p, "mut").
+                }
+                let pn = ptext(p).
+                p_adv(p).
+                Let mutable pt be "".
+                if p_is(p, ":") {
+                    p_adv(p).
+                    pt = parse_type(p).
+                }
+                pnames.push(pn).
+                ptypes.push(pt).
+                if p_is(p, ",") {
+                    p_adv(p).
+                    if p_is(p, ")") { go = false. }
+                } else {
+                    go = false.
+                }
+            }
+        }
+        p_expect(p, ")").
+        Let mutable pret be "".
+        if p_is(p, "->") {
+            p_adv(p).
+            pret = parse_type(p).
+        }
+        // body
+        if p_is(p, "=>") {
+            p_adv(p).
+            let body = parse_expr(p, 0).
+            Let mutable tys be "".
+            Let mutable ti be 0.
+            while ti < len(ptypes) {
+                if ti > 0 { tys = tys + ";". }
+                tys = tys + Clone ptypes[ti].
+                ti = ti + 1.
+            }
+            if pret != "" {
+                if tys != "" { tys = tys + ";;" + Clone pret. }
+                else { tys = ";;" + Clone pret. }
+            }
+            // store return type in sval after ";;"
+            Let mutable enames: List<String> be Clone pnames.
+            return add_expr(p, Expr { tag: "lambda", sval: Clone tys, ty: "", ival: 0, kids: [body], names: enames }).
+        }
+        if p_is(p, "{") {
+            let body_stmts = parse_block(p).
+            Let mutable tys be "".
+            Let mutable ti be 0.
+            while ti < len(ptypes) {
+                if ti > 0 { tys = tys + ";". }
+                tys = tys + Clone ptypes[ti].
+                ti = ti + 1.
+            }
+            if pret != "" {
+                if tys != "" { tys = tys + ";;" + Clone pret. }
+                else { tys = ";;" + Clone pret. }
+            }
+            Let mutable enames: List<String> be Clone pnames.
+            return add_expr(p, Expr { tag: "lambda", sval: Clone tys, ty: "", ival: 1, kids: body_stmts, names: enames }).
+        }
+        diag(p, "E1005", "expected '=>' or '{' in lambda", pline(p), pcol(p)).
+        return add_expr(p, Expr { tag: "error", sval: "", ty: "Error", ival: 0, kids: no_ints(), names: no_strs() }).
+    }
+    if p_is(p, "|") {
+        p_adv(p).
+        Let mutable pnames: List<String> be [].
+        Let mutable ptypes: List<String> be [].
+        while !p_at_end(p) && !p_is(p, "|") {
+            if p_is(p, "mutably") {
+                p_adv(p).
+                p_accept(p, "borrow").
+            } else if p_is(p, "borrow") || p_is(p, "own") || p_is(p, "move") {
+                p_adv(p).
+            } else if p_is(p, "&") {
+                p_adv(p).
+                p_accept(p, "mut").
+            }
+            let pn = ptext(p).
+            p_adv(p).
+            Let mutable pt be "".
+            if p_is(p, ":") {
+                p_adv(p).
+                pt = parse_type(p).
+            }
+            pnames.push(pn).
+            ptypes.push(pt).
+            if p_is(p, ",") { p_adv(p). }
+            else { }
+        }
+        p_expect(p, "|").
+        let body = parse_expr(p, 0).
+        Let mutable tys be "".
+        Let mutable ti be 0.
+        while ti < len(ptypes) {
+            if ti > 0 { tys = tys + ";". }
+            tys = tys + Clone ptypes[ti].
+            ti = ti + 1.
+        }
+        Let mutable enames: List<String> be Clone pnames.
+        return add_expr(p, Expr { tag: "lambda", sval: Clone tys, ty: "", ival: 0, kids: [body], names: enames }).
+    }
+    if p_is(p, "||") {
+        p_adv(p).
+        let body = parse_expr(p, 0).
+        return add_expr(p, Expr { tag: "lambda", sval: "", ty: "", ival: 0, kids: [body], names: no_strs() }).
+    }
     if p_is(p, "(") {
         p_adv(p).
         if p_is(p, ")") {
@@ -977,6 +1177,13 @@ fn parse_postfix(&mut p: P) -> Integer {
             p_expect(p, "]").
             let kids: List<Integer> = [e, idx].
             e = add_expr(p, Expr { tag: "index", sval: "", ty: "", ival: 0, kids: kids, names: no_strs() }).
+        } else if p_is(p, "(") {
+            let args = parse_args(p).
+            Let mutable kids: List<Integer> be [e].
+            for each a in args do:
+                kids.push(a).
+            End.
+            e = add_expr(p, Expr { tag: "apply_expr", sval: "", ty: "", ival: 0, kids: kids, names: no_strs() }).
         } else {
             go = false.
         }
@@ -1573,7 +1780,7 @@ fn parse_fn(&mut p: P) {
     }
     let body = parse_block(p).
     let cname = qualify_name(Clone p.cur_mod, Clone name).
-    p.fns.push(FnDef { name: cname, tparams: Clone tparams, orig_tparams: Clone tparams, targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis, bounds: bounds, kind: "fn" }).
+    p.fns.push(FnDef { name: cname, tparams: Clone tparams, orig_tparams: Clone tparams, targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis, bounds: bounds, kind: "fn", captures: no_strs(), capture_types: no_strs() }).
     p.cur_vis = "public".
 }
 
@@ -1700,7 +1907,7 @@ fn parse_method_sig(&mut p: P, kind: String) -> Integer {
     } else {
         p_term(p).
     }
-    p.fns.push(FnDef { name: mname, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis, bounds: no_strs(), kind: Clone kind }).
+    p.fns.push(FnDef { name: mname, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis, bounds: no_strs(), kind: Clone kind, captures: no_strs(), capture_types: no_strs() }).
     return len(p.fns) - 1.
 }
 
@@ -1897,6 +2104,24 @@ fn subst_type(ty: String, params: List<String>, targs: List<String>) -> String {
             return "Result<" + subst_type(Clone parts[0], Clone params, Clone targs) + "," + subst_type(Clone parts[1], Clone params, Clone targs) + ">".
         }
     }
+    if text::starts_with(ty, "Fn<") && text::ends_with(ty, ">") {
+        let inner = text::substring(ty, 3, len(ty) - 1).
+        Let mutable depth be 0.
+        Let mutable comma be -1.
+        Let mutable j be 0.
+        while j < len(inner) {
+            let c = text::substring(inner, j, j + 1).
+            if c == "<" { depth = depth + 1. }
+            else if c == ">" { depth = depth - 1. }
+            else if c == "," && depth == 0 { comma = j. }
+            j = j + 1.
+        }
+        if comma >= 0 {
+            let ps = text::trim(text::substring(inner, 0, comma)).
+            let rs = text::trim(text::substring(inner, comma + 1, len(inner))).
+            return "Fn<" + subst_type(Clone ps, Clone params, Clone targs) + "," + subst_type(Clone rs, Clone params, Clone targs) + ">".
+        }
+    }
     if text::starts_with(ty, "Tuple<") && text::ends_with(ty, ">") {
         let inner = text::substring(ty, 6, len(ty) - 1).
         let parts = split_top_commas(Clone inner).
@@ -1944,9 +2169,51 @@ fn mangle_type(ty: String) -> String {
     return out.
 }
 
+fn subst_lambda_sval(sval: String, params: List<String>, targs: List<String>) -> String {
+    if sval == "" {
+        return "".
+    }
+    Let mutable tp be Clone sval.
+    Let mutable rp be "".
+    Let mutable has_ret be false.
+    if text::contains(Clone sval, ";;") {
+        let parts = text::split(Clone sval, ";;").
+        tp = Clone parts[0].
+        if len(parts) >= 2 {
+            rp = Clone parts[1].
+        }
+        has_ret = true.
+    }
+    Let mutable out_tp be "".
+    if tp != "" {
+        let ts = text::split(tp, ";").
+        Let mutable j be 0.
+        while j < len(ts) {
+            if j > 0 {
+                out_tp = out_tp + ";".
+            }
+            if ts[j] != "" {
+                out_tp = out_tp + subst_type(Clone ts[j], Clone params, Clone targs).
+            }
+            j = j + 1.
+        }
+    }
+    if has_ret {
+        Let mutable out_rp be "".
+        if rp != "" {
+            out_rp = subst_type(Clone rp, Clone params, Clone targs).
+        }
+        return out_tp + ";;" + out_rp.
+    }
+    return out_tp.
+}
+
 fn clone_expr(mutably borrow p: P, eid: Integer, params: List<String>, targs: List<String>) -> Integer {
     let tag = Clone p.exprs[eid].tag.
-    let sval = Clone p.exprs[eid].sval.
+    Let mutable sval be Clone p.exprs[eid].sval.
+    if tag == "lambda" {
+        sval = subst_lambda_sval(Clone sval, Clone params, Clone targs).
+    }
     let ty = subst_type(Clone p.exprs[eid].ty, Clone params, Clone targs).
     let ival = p.exprs[eid].ival.
     // clone kids
@@ -1957,11 +2224,15 @@ fn clone_expr(mutably borrow p: P, eid: Integer, params: List<String>, targs: Li
         kids.push(clone_expr(p, kid, Clone params, Clone targs)).
         i = i + 1.
     }
-    // clone names (substitute type strings)
+    // clone names (substitute type strings), except lambda param names
     Let mutable names: List<String> be [].
     i = 0.
     while i < len(p.exprs[eid].names) {
-        names.push(subst_type(Clone p.exprs[eid].names[i], Clone params, Clone targs)).
+        if tag == "lambda" {
+            names.push(Clone p.exprs[eid].names[i]).
+        } else {
+            names.push(subst_type(Clone p.exprs[eid].names[i], Clone params, Clone targs)).
+        }
         i = i + 1.
     }
     return add_expr(p, Expr { tag: tag, sval: sval, ty: ty, ival: ival, kids: kids, names: names }).
@@ -2423,6 +2694,24 @@ fn resolve_type_str(&mut p: P, ty: String) -> String {
     if ty == "Error" {
         return Clone ty.
     }
+    if text::starts_with(ty, "Fn<") && text::ends_with(ty, ">") {
+        let inner = text::substring(ty, 3, len(ty) - 1).
+        Let mutable depth be 0.
+        Let mutable comma be -1.
+        Let mutable j be 0.
+        while j < len(inner) {
+            let c = text::substring(inner, j, j + 1).
+            if c == "<" { depth = depth + 1. }
+            else if c == ">" { depth = depth - 1. }
+            else if c == "," && depth == 0 { comma = j. }
+            j = j + 1.
+        }
+        if comma >= 0 {
+            let ps = text::trim(text::substring(inner, 0, comma)).
+            let rs = text::trim(text::substring(inner, comma + 1, len(inner))).
+            return "Fn<" + resolve_type_str(p, Clone ps) + "," + resolve_type_str(p, Clone rs) + ">".
+        }
+    }
     let args = generic_type_args(Clone ty).
     let rb = resolve_base(p, Clone ty).
     if len(args) == 0 {
@@ -2637,6 +2926,25 @@ fn fn_emitted(&mut p: P, i: Integer) -> Boolean {
     if len(p.fns[i].tparams) > 0 && len(p.fns[i].targs) == 0 {
         return false.
     }
+    if p.fns[i].kind == "lambda" {
+        if type_mentions_param(p, Clone p.fns[i].pret) {
+            return false.
+        }
+        Let mutable j be 0.
+        while j < len(p.fns[i].ptypes) {
+            if type_mentions_param(p, Clone p.fns[i].ptypes[j]) {
+                return false.
+            }
+            j = j + 1.
+        }
+        j = 0.
+        while j < len(p.fns[i].capture_types) {
+            if type_mentions_param(p, Clone p.fns[i].capture_types[j]) {
+                return false.
+            }
+            j = j + 1.
+        }
+    }
     return true.
 }
 
@@ -2755,6 +3063,53 @@ fn tuple_elems(ty: String) -> List<String> {
         out.push(text::trim(text::substring(rest, start, len(rest)))).
     }
     return out.
+}
+
+fn is_fn_type(ty: String) -> Boolean {
+    return text::starts_with(ty, "Fn<").
+}
+
+fn fn_ret(ty: String) -> String {
+    if !is_fn_type(Clone ty) {
+        return "".
+    }
+    let rest = text::substring(Clone ty, 3, len(Clone ty) - 1).
+    Let mutable depth be 0.
+    Let mutable comma be -1.
+    Let mutable i be 0.
+    while i < len(rest) {
+        let c = text::substring(rest, i, i + 1).
+        if c == "<" { depth = depth + 1. }
+        else if c == ">" { depth = depth - 1. }
+        else if c == "," && depth == 0 { comma = i. }
+        i = i + 1.
+    }
+    if comma < 0 {
+        return "".
+    }
+    return text::trim(text::substring(rest, comma + 1, len(rest))).
+}
+
+fn fn_params(ty: String) -> List<String> {
+    if !is_fn_type(Clone ty) {
+        return no_strs().
+    }
+    let rest = text::substring(Clone ty, 3, len(Clone ty) - 1).
+    Let mutable depth be 0.
+    Let mutable comma be -1.
+    Let mutable i be 0.
+    while i < len(rest) {
+        let c = text::substring(rest, i, i + 1).
+        if c == "<" { depth = depth + 1. }
+        else if c == ">" { depth = depth - 1. }
+        else if c == "," && depth == 0 { comma = i. }
+        i = i + 1.
+    }
+    if comma < 0 {
+        return no_strs().
+    }
+    let pt = text::trim(text::substring(rest, 0, comma)).
+    return tuple_elems(Clone pt).
 }
 
 fn is_map_type(ty: String) -> Boolean {
@@ -2922,6 +3277,15 @@ fn type_ok(&mut p: P, ty: String) -> Boolean {
             i = i + 1.
         }
         return true.
+    }
+    if is_fn_type(Clone ty) {
+        let ps = fn_params(Clone ty).
+        Let mutable i be 0.
+        while i < len(ps) {
+            if !type_ok(p, Clone ps[i]) { return false. }
+            i = i + 1.
+        }
+        return type_ok(p, fn_ret(Clone ty)).
     }
     if is_map_type(Clone ty) {
         return type_ok(p, map_key(Clone ty)) && type_ok(p, map_value(Clone ty)).
@@ -3346,6 +3710,39 @@ fn type_mentions_param(mutably borrow p: P, ty: String) -> Boolean {
 
 fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String {
     let name0 = esval(p, eid).
+    // Indirect call through a function-typed variable.
+    if !text::contains(Clone name0, "::") {
+        let vty = env_lookup(env, Clone name0).
+        if is_fn_type(Clone vty) {
+            let params = fn_params(Clone vty).
+            let ret = fn_ret(Clone vty).
+            let n = ekid_count(p, eid).
+            if len(params) != n {
+                diag(p, "E2013", "function value expects " + to_string(len(params)) + " argument(s), found " + to_string(n), pline(p), pcol(p)).
+                return "Error".
+            }
+            Let mutable i be 0.
+            Let mutable ok be true.
+            while i < n {
+                let pt = Clone params[i].
+                let at = chk_expr(p, env, ekid(p, eid, i), Clone pt).
+                if at != pt {
+                    diag(p, "E2014", "argument " + to_string(i + 1) + " expects '" + Clone pt + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                    ok = false.
+                }
+                i = i + 1.
+            }
+            if !ok {
+                return "Error".
+            }
+            p.exprs[eid].tag = "apply".
+            p.exprs[eid].names = [Clone vty].
+            if !type_mentions_param(p, Clone vty) {
+                let _inv = ensure_invoke(p, Clone vty).
+            }
+            return Clone ret.
+        }
+    }
     let name = resolve_base(p, Clone name0).
     if name != name0 {
         p.exprs[eid].sval = Clone name.
@@ -3594,7 +3991,7 @@ fn chk_call(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
             }
             let new_pret = subst_type(Clone p.fns[fi0].pret, Clone tparams, Clone targs).
             let new_body = clone_stmt_list(p, Clone p.fns[fi0].body, Clone tparams, Clone targs).
-            p.fns.push(FnDef { name: Clone mname, tparams: no_strs(), orig_tparams: Clone tparams, targs: Clone targs, pnames: Clone p.fns[fi0].pnames, ptypes: new_ptypes, pret: new_pret, body: new_body, mod: Clone p.fns[fi0].mod, vis: Clone p.fns[fi0].vis, bounds: Clone p.fns[fi0].bounds, kind: "fn" }).
+            p.fns.push(FnDef { name: Clone mname, tparams: no_strs(), orig_tparams: Clone tparams, targs: Clone targs, pnames: Clone p.fns[fi0].pnames, ptypes: new_ptypes, pret: new_pret, body: new_body, mod: Clone p.fns[fi0].mod, vis: Clone p.fns[fi0].vis, bounds: Clone p.fns[fi0].bounds, kind: "fn", captures: Clone p.fns[fi0].captures, capture_types: Clone p.fns[fi0].capture_types }).
             inst = len(p.fns) - 1.
         }
         p.exprs[eid].sval = Clone mname.
@@ -3970,8 +4367,164 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
     return "Error".
 }
 
+
+fn contains_str(borrow xs: List<String>, v: String) -> Boolean {
+    Let mutable i be 0.
+    while i < len(xs) {
+        if xs[i] == v {
+            return true.
+        }
+        i = i + 1.
+    }
+    return false.
+}
+
+fn collect_pat_names(&mut p: P, pid: Integer, &mut out: List<String>) {
+    let pt = etag(p, pid).
+    if pt == "pat_var" {
+        out.push(esval(p, pid)).
+        return.
+    }
+    Let mutable pi be 0.
+    while pi < ekid_count(p, pid) {
+        collect_pat_names(p, ekid(p, pid, pi), out).
+        pi = pi + 1.
+    }
+}
+
+fn collect_captures_block(&mut p: P, stmts: List<Integer>, params: List<String>, &mut env: Env, &mut captures: List<String>, &mut capture_types: List<String>) {
+    Let mutable bparams be copy_strs(params).
+    Let mutable si be 0.
+    while si < len(stmts) {
+        let sid = stmts[si].
+        let stag = sttag(p, sid).
+        if stag == "let" {
+            Let mutable li be 0.
+            while li < len(p.stmts[sid].kids) {
+                collect_captures_expr(p, p.stmts[sid].kids[li], Clone bparams, env, captures, capture_types).
+                li = li + 1.
+            }
+            bparams.push(stsval(p, sid)).
+        } else if stag == "let_pat" {
+            collect_captures_expr(p, stkid(p, sid, 1), Clone bparams, env, captures, capture_types).
+            collect_pat_names(p, stkid(p, sid, 0), bparams).
+        } else {
+            collect_captures_stmt(p, sid, Clone bparams, env, captures, capture_types).
+        }
+        si = si + 1.
+    }
+}
+
+fn collect_captures_expr(&mut p: P, eid: Integer, params: List<String>, &mut env: Env, &mut captures: List<String>, &mut capture_types: List<String>) {
+    let tag = etag(p, eid).
+    if tag == "var" || tag == "call" || tag == "apply" {
+        let name = esval(p, eid).
+        if !contains_str(Clone params, Clone name) && env_lookup(env, Clone name) != "" {
+            if !contains_str(Clone captures, Clone name) {
+                captures.push(Clone name).
+                capture_types.push(env_lookup(env, Clone name)).
+            }
+        }
+        if tag == "var" {
+            return.
+        }
+    }
+    if tag == "lambda" {
+        Let mutable nparams be copy_strs(params).
+        Let mutable pi be 0.
+        while pi < len(p.exprs[eid].names) {
+            nparams.push(Clone p.exprs[eid].names[pi]).
+            pi = pi + 1.
+        }
+        if p.exprs[eid].ival == 1 {
+            collect_captures_block(p, Clone p.exprs[eid].kids, copy_strs(nparams), env, captures, capture_types).
+        } else {
+            if ekid_count(p, eid) > 0 {
+                collect_captures_expr(p, ekid(p, eid, 0), copy_strs(nparams), env, captures, capture_types).
+            }
+        }
+        return.
+    }
+    Let mutable i be 0.
+    while i < ekid_count(p, eid) {
+        collect_captures_expr(p, ekid(p, eid, i), Clone params, env, captures, capture_types).
+        i = i + 1.
+    }
+}
+
+fn collect_captures_stmt(&mut p: P, sid: Integer, params: List<String>, &mut env: Env, &mut captures: List<String>, &mut capture_types: List<String>) {
+    let tag = sttag(p, sid).
+    if tag == "let" || tag == "assign" {
+        Let mutable i be 0.
+        while i < len(p.stmts[sid].kids) {
+            collect_captures_expr(p, p.stmts[sid].kids[i], Clone params, env, captures, capture_types).
+            i = i + 1.
+        }
+        return.
+    }
+    if tag == "return" || tag == "yield" || tag == "assert" || tag == "expr" {
+        Let mutable i be 0.
+        while i < len(p.stmts[sid].kids) {
+            collect_captures_expr(p, p.stmts[sid].kids[i], Clone params, env, captures, capture_types).
+            i = i + 1.
+        }
+        return.
+    }
+    if tag == "if" {
+        collect_captures_expr(p, stkid(p, sid, 0), Clone params, env, captures, capture_types).
+        collect_captures_block(p, Clone p.stmts[sid].body, Clone params, env, captures, capture_types).
+        collect_captures_block(p, Clone p.stmts[sid].body2, Clone params, env, captures, capture_types).
+        let elsid = p.stmts[sid].ival.
+        if elsid >= 0 {
+            collect_captures_stmt(p, elsid, Clone params, env, captures, capture_types).
+        }
+        return.
+    }
+    if tag == "while" {
+        collect_captures_expr(p, stkid(p, sid, 0), Clone params, env, captures, capture_types).
+        collect_captures_block(p, Clone p.stmts[sid].body, Clone params, env, captures, capture_types).
+        return.
+    }
+    if tag == "for" {
+        collect_captures_expr(p, stkid(p, sid, 0), copy_strs(params), env, captures, capture_types).
+        Let mutable fparams be copy_strs(params).
+        fparams.push(stsval(p, sid)).
+        collect_captures_block(p, Clone p.stmts[sid].body, copy_strs(fparams), env, captures, capture_types).
+        return.
+    }
+    if tag == "for_pat" {
+        collect_captures_expr(p, stkid(p, sid, 0), copy_strs(params), env, captures, capture_types).
+        Let mutable fparams be copy_strs(params).
+        collect_pat_names(p, p.stmts[sid].ival, fparams).
+        collect_captures_block(p, Clone p.stmts[sid].body, copy_strs(fparams), env, captures, capture_types).
+        return.
+    }
+    if tag == "match" {
+        collect_captures_expr(p, stkid(p, sid, 0), copy_strs(params), env, captures, capture_types).
+        Let mutable i be 0.
+        while i < len(p.stmts[sid].body) {
+            let aid = p.stmts[sid].body[i].
+            Let mutable mparams be copy_strs(params).
+            collect_pat_names(p, stkid(p, aid, 0), mparams).
+            collect_captures_block(p, Clone p.stmts[aid].body, copy_strs(mparams), env, captures, capture_types).
+            i = i + 1.
+        }
+        return.
+    }
+    // default: scan kids
+    Let mutable i be 0.
+    while i < len(p.stmts[sid].kids) {
+        collect_captures_expr(p, p.stmts[sid].kids[i], Clone params, env, captures, capture_types).
+        i = i + 1.
+    }
+    collect_captures_block(p, Clone p.stmts[sid].body, Clone params, env, captures, capture_types).
+    collect_captures_block(p, Clone p.stmts[sid].body2, Clone params, env, captures, capture_types).
+}
+
 fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String {
     let tag = etag(p, eid).
+    if tag == "var" {
+    }
     Let mutable ty be "Error".
     if tag == "num" {
         if esval(p, eid) != "" {
@@ -4036,8 +4589,26 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
                     }
                 }
             } else {
-                diag(p, "E2001", "unknown variable '" + Clone name + "'", pline(p), pcol(p)).
-                ty = "Error".
+                // Named non-generic function used as a first-class value.
+                let cand = resolve_base(p, Clone name).
+                let vfi = fn_index(p, Clone cand).
+                if vfi >= 0 && len(p.fns[vfi].tparams) == 0 && p.fns[vfi].kind == "fn" {
+                    Let mutable fty be "Fn<Tuple<".
+                    Let mutable pi be 0.
+                    while pi < len(p.fns[vfi].ptypes) {
+                        if pi > 0 { fty = fty + ",". }
+                        fty = fty + Clone p.fns[vfi].ptypes[pi].
+                        pi = pi + 1.
+                    }
+                    fty = fty + ">," + Clone p.fns[vfi].pret + ">".
+                    p.exprs[eid].tag = "fnref".
+                    p.exprs[eid].sval = Clone p.fns[vfi].name.
+                    let _wr = ensure_fnref(p, Clone p.fns[vfi].name).
+                    ty = fty.
+                } else {
+                    diag(p, "E2001", "unknown variable '" + Clone name + "'", pline(p), pcol(p)).
+                    ty = "Error".
+                }
             }
         }
     } else if tag == "bin" {
@@ -4060,8 +4631,45 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
                 ty = "Boolean".
             }
         }
-    } else if tag == "call" {
+    } else if tag == "call" || tag == "apply" {
         ty = chk_call(p, env, eid, Clone expected).
+    } else if tag == "apply_expr" {
+        let fty = chk_expr(p, env, ekid(p, eid, 0), "").
+        if fty == "Error" {
+            ty = "Error".
+        } else if !is_fn_type(Clone fty) {
+            diag(p, "E2018", "cannot call non-function value of type '" + Clone fty + "'", pline(p), pcol(p)).
+            ty = "Error".
+        } else {
+            let params = fn_params(Clone fty).
+            let ret = fn_ret(Clone fty).
+            let nargs = ekid_count(p, eid) - 1.
+            if len(params) != nargs {
+                diag(p, "E2013", "function value expects " + to_string(len(params)) + " argument(s), found " + to_string(nargs), pline(p), pcol(p)).
+                ty = "Error".
+            } else {
+                Let mutable ai be 0.
+                Let mutable oka be true.
+                while ai < nargs {
+                    let pt = Clone params[ai].
+                    let at = chk_expr(p, env, ekid(p, eid, ai + 1), Clone pt).
+                    if at != pt {
+                        diag(p, "E2014", "argument " + to_string(ai + 1) + " expects '" + Clone pt + "', found '" + Clone at + "'", pline(p), pcol(p)).
+                        oka = false.
+                    }
+                    ai = ai + 1.
+                }
+                if oka {
+                    p.exprs[eid].names = [Clone fty].
+                    if !type_mentions_param(p, Clone fty) {
+                        let _inv = ensure_invoke(p, Clone fty).
+                    }
+                    ty = Clone ret.
+                } else {
+                    ty = "Error".
+                }
+            }
+        }
     } else if tag == "method" {
         ty = chk_method(p, env, eid).
     } else if tag == "field" {
@@ -4198,6 +4806,137 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
         }
         out = out + ">".
         ty = out.
+    } else if tag == "lambda" {
+        let prev_fn = get_lambda_fn(p, eid).
+        if prev_fn != "" && p.exprs[eid].ty != "" && p.exprs[eid].ty != "Error" {
+            return Clone p.exprs[eid].ty.
+        }
+        let lnames = copy_strs(p.exprs[eid].names).
+        let sval = Clone p.exprs[eid].sval.
+        // parse param types and optional return type from sval encoding
+        Let mutable typepart be Clone sval.
+        Let mutable retpart be "".
+        if text::contains(Clone sval, ";;") {
+            let parts = text::split(Clone sval, ";;").
+            if len(parts) >= 2 {
+                typepart = Clone parts[0].
+                retpart = Clone parts[1].
+            }
+        }
+        Let mutable param_types: List<String> be [].
+        if Clone typepart != "" {
+            param_types = text::split(Clone typepart, ";").
+        }
+        while len(param_types) < len(lnames) {
+            param_types.push("").
+        }
+        // expected function type hints
+        Let mutable exp_params: List<String> be no_strs().
+        Let mutable exp_ret be "".
+        if is_fn_type(Clone expected) {
+            exp_params = fn_params(Clone expected).
+            exp_ret = fn_ret(Clone expected).
+        }
+        Let mutable i be 0.
+        while i < len(lnames) {
+            if param_types[i] == "" && i < len(exp_params) {
+                param_types[i] = Clone exp_params[i].
+            }
+            if param_types[i] != "" {
+                param_types[i] = resolve_type_str(p, Clone param_types[i]).
+            }
+            if param_types[i] == "" {
+                diag(p, "E2061", "cannot infer parameter type for '" + Clone lnames[i] + "' in closure; add a type annotation", pline(p), pcol(p)).
+                param_types[i] = "Error".
+            }
+            i = i + 1.
+        }
+        if retpart == "" {
+            retpart = Clone exp_ret.
+        } else {
+            retpart = resolve_type_str(p, Clone retpart).
+        }
+        // Collect actually referenced outer variables (respecting shadowing and nested lambdas).
+        Let mutable captures: List<String> be [].
+        Let mutable capture_types: List<String> be [].
+        if p.exprs[eid].ival == 1 {
+            collect_captures_block(p, Clone p.exprs[eid].kids, Clone lnames, env, captures, capture_types).
+        } else {
+            if ekid_count(p, eid) > 0 {
+                collect_captures_expr(p, ekid(p, eid, 0), Clone lnames, env, captures, capture_types).
+            }
+        }
+        // reserve unique synthetic function name before checking body (nested lambdas!)
+        let fname = "lambda_" + to_string(p.lam_seq).
+        p.lam_seq = p.lam_seq + 1.
+        set_lambda_fn(p, eid, Clone fname).
+        Let mutable body_stmts: List<Integer> be no_ints().
+        if p.exprs[eid].ival == 1 {
+            body_stmts = Clone p.exprs[eid].kids.
+        } else {
+            if ekid_count(p, eid) > 0 {
+                let ret_expr = ekid(p, eid, 0).
+                let rstmt = add_stmt(p, Stmt { tag: "return", sval: "", sval2: "", ty: "", ival: 0, kids: [ret_expr], body: no_ints(), body2: no_ints() }).
+                body_stmts = [rstmt].
+            }
+        }
+        // check body with env including params and outer vars
+        Let mutable body_env be new_env().
+        Let mutable j be 0.
+        while j < len(lnames) {
+            env_add(body_env, Clone lnames[j], Clone param_types[j]).
+            j = j + 1.
+        }
+        j = 0.
+        while j < len(env.names) {
+            let vn = Clone env.names[j].
+            if !contains_str(Clone lnames, Clone vn) {
+                env_add(body_env, Clone vn, Clone env.types[j]).
+            }
+            j = j + 1.
+        }
+        Let mutable ret_ty be Clone retpart.
+        if ret_ty == "" {
+            if p.exprs[eid].ival == 0 && ekid_count(p, eid) > 0 {
+                let bt = chk_expr(p, body_env, ekid(p, eid, 0), "").
+                ret_ty = Clone bt.
+            } else {
+                let prev_infer = Clone p.infer_ret.
+                p.infer_ret = "__ACTIVE__".
+                chk_block(p, body_env, Clone body_stmts, "__INFER__").
+                if p.infer_ret == "__ACTIVE__" {
+                    ret_ty = "Unit".
+                } else {
+                    ret_ty = Clone p.infer_ret.
+                }
+                p.infer_ret = prev_infer.
+            }
+        } else {
+            if p.exprs[eid].ival == 1 {
+                chk_block(p, body_env, Clone body_stmts, Clone ret_ty).
+            } else {
+                if ekid_count(p, eid) > 0 {
+                    let bt = chk_expr(p, body_env, ekid(p, eid, 0), Clone ret_ty).
+                    if bt != ret_ty {
+                        diag(p, "E2043", "lambda body expects '" + Clone ret_ty + "', found '" + Clone bt + "'", pline(p), pcol(p)).
+                    }
+                }
+            }
+        }
+        // push function
+        p.fns.push(FnDef { name: Clone fname, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: Clone lnames, ptypes: Clone param_types, pret: Clone ret_ty, body: Clone body_stmts, mod: Clone p.cur_mod, vis: "public", bounds: no_strs(), kind: "lambda", captures: Clone captures, capture_types: Clone capture_types }).
+        // type of lambda
+        Let mutable out be "Fn<Tuple<".
+        j = 0.
+        while j < len(param_types) {
+            if j > 0 { out = out + ",". }
+            out = out + Clone param_types[j].
+            j = j + 1.
+        }
+        out = out + ">," + Clone ret_ty + ">".
+        ty = out.
+        p.exprs[eid].ty = Clone ty.
+        return ty.
     }
     p.exprs[eid].ty = Clone ty.
     return ty.
@@ -4340,14 +5079,35 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
         chk_assign(p, env, sid).
     } else if tag == "return" {
         let has = len(p.stmts[sid].kids).
-        if has == 0 {
-            if ret != "Unit" {
-                diag(p, "E2042", "function must return a '" + Clone ret + "' value", pline(p), pcol(p)).
+        if ret == "__INFER__" {
+            if has == 0 {
+                if p.infer_ret == "__ACTIVE__" {
+                    p.infer_ret = "Unit".
+                } else if p.infer_ret != "Unit" {
+                    diag(p, "E2042", "function must return a '" + Clone p.infer_ret + "' value", pline(p), pcol(p)).
+                }
+            } else {
+                Let mutable exp_r be "".
+                if p.infer_ret != "__ACTIVE__" {
+                    exp_r = Clone p.infer_ret.
+                }
+                let vt = chk_expr(p, env, stkid(p, sid, 0), exp_r).
+                if p.infer_ret == "__ACTIVE__" {
+                    p.infer_ret = Clone vt.
+                } else if vt != p.infer_ret {
+                    diag(p, "E2043", "return expects '" + Clone p.infer_ret + "', found '" + Clone vt + "'", pline(p), pcol(p)).
+                }
             }
         } else {
-            let vt = chk_expr(p, env, stkid(p, sid, 0), Clone ret).
-            if vt != ret {
-                diag(p, "E2043", "return expects '" + Clone ret + "', found '" + Clone vt + "'", pline(p), pcol(p)).
+            if has == 0 {
+                if ret != "Unit" {
+                    diag(p, "E2042", "function must return a '" + Clone ret + "' value", pline(p), pcol(p)).
+                }
+            } else {
+                let vt = chk_expr(p, env, stkid(p, sid, 0), Clone ret).
+                if vt != ret {
+                    diag(p, "E2043", "return expects '" + Clone ret + "', found '" + Clone vt + "'", pline(p), pcol(p)).
+                }
             }
         }
     } else if tag == "yield" {
@@ -4679,7 +5439,7 @@ fn check_impls(&mut p: P) {
                             ptypes.push(Clone p.fns[tmi].ptypes[ai]).
                             ai = ai + 1.
                         }
-                        p.fns.push(FnDef { name: Clone tn + "__" + Clone mn, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: Clone p.fns[tmi].pret, body: mbody, mod: Clone p.impls[i].mod, vis: "public", bounds: no_strs(), kind: "impl" }).
+                        p.fns.push(FnDef { name: Clone tn + "__" + Clone mn, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: pnames, ptypes: ptypes, pret: Clone p.fns[tmi].pret, body: mbody, mod: Clone p.impls[i].mod, vis: "public", bounds: no_strs(), kind: "impl", captures: no_strs(), capture_types: no_strs() }).
                         p.impls[i].mnames.push(Clone mn).
                         p.impls[i].mindices.push(len(p.fns) - 1).
                     }
@@ -4777,7 +5537,7 @@ fn check_prog(&mut p: P) {
     }
     i = 0.
     while i < len(p.fns) {
-        if p.fns[i].kind != "trait" {
+        if p.fns[i].kind != "trait" && p.fns[i].kind != "lambda" {
             chk_fn_body(p, i).
         }
         i = i + 1.
@@ -4792,7 +5552,7 @@ fn check_prog(&mut p: P) {
     // body was never checked. Checking one instance can create more, so the
     // loop runs until no unchecked concrete function remains.
     while checked < len(p.fns) {
-        if p.fns[checked].kind != "trait" {
+        if p.fns[checked].kind != "trait" && p.fns[checked].kind != "lambda" {
             chk_fn_body(p, checked).
         }
         checked = checked + 1.
@@ -4822,6 +5582,9 @@ fn c_type(&mut p: P, ty0: String) -> String {
     }
     if ty == "Unit" {
         return "void".
+    }
+    if is_fn_type(Clone ty) {
+        return "SylaClosure*".
     }
     if ty == "List<String>" {
         return "SylaStrList*".
@@ -5041,6 +5804,28 @@ fn emit_bin(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
 fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     let name = esval(p, eid).
     let n = ekid_count(p, eid).
+    if etag(p, eid) == "apply" || etag(p, eid) == "apply_expr" {
+        Let mutable fty be "Fn<Tuple<>,Unit>".
+        if len(p.exprs[eid].names) > 0 {
+            fty = Clone p.exprs[eid].names[0].
+        }
+        let inv_id = ensure_invoke(p, Clone fty).
+        Let mutable callee be "".
+        Let mutable start_arg be 0.
+        if etag(p, eid) == "apply" {
+            callee = cg_find(cg, Clone name).
+        } else {
+            callee = emit_expr(p, cg, ekid(p, eid, 0)).
+            start_arg = 1.
+        }
+        Let mutable callargs be Clone callee.
+        Let mutable i be start_arg.
+        while i < n {
+            callargs = callargs + ", " + emit_expr(p, cg, ekid(p, eid, i)).
+            i = i + 1.
+        }
+        return "syla_invoke_" + to_string(inv_id) + "(" + callargs + ")".
+    }
     Let mutable args be "".
     Let mutable i be 0.
     while i < n {
@@ -5163,7 +5948,7 @@ fn emit_call(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
             return "syla_from_f64(" + args + ")".
         }
         if at == "Character" {
-            return "syla_from_char(" + args + ")".
+            return "syla_from_char((int)(" + args + "))".
         }
         if at == "Bytes" {
             return "syla_from_bytes(" + args + ")".
@@ -5425,6 +6210,25 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
     if tag == "unit" {
         return "0".
     }
+    if tag == "lambda" {
+        let fname = get_lambda_fn(p, eid).
+        let fi = fn_index(p, Clone fname).
+        Let mutable args be "".
+        if fi >= 0 {
+            Let mutable ci be 0.
+            while ci < len(p.fns[fi].captures) {
+                if ci > 0 {
+                    args = args + ", ".
+                }
+                args = args + cg_find(cg, Clone p.fns[fi].captures[ci]).
+                ci = ci + 1.
+            }
+        }
+        return "syla_mk_" + Clone fname + "(" + args + ")".
+    }
+    if tag == "fnref" {
+        return "syla_mk_wrap_" + esval(p, eid) + "()".
+    }
     if tag == "var" {
         let name = esval(p, eid).
         // Nullary variant constructor used as a value.
@@ -5480,7 +6284,7 @@ fn emit_expr(&mut p: P, &mut cg: Cg, eid: Integer) -> String {
         }
         return "(!" + inner + ")".
     }
-    if tag == "call" {
+    if tag == "call" || tag == "apply" || tag == "apply_expr" {
         return emit_call(p, cg, eid).
     }
     if tag == "method" {
@@ -6025,12 +6829,20 @@ fn emit_fn(&mut p: P, &mut cg: Cg, fi: Integer) {
     let params = Clone p.fns[fi].pnames.
     let ptypes = Clone p.fns[fi].ptypes.
     let body = Clone p.fns[fi].body.
+    let captures = Clone p.fns[fi].captures.
+    let capture_types = Clone p.fns[fi].capture_types.
     cg.raws = no_strs().
     cg.cnames = no_strs().
     Let mutable ps be "".
+    Let mutable env_cname be "".
+    if p.fns[fi].kind == "lambda" {
+        let cn = cg_bind(cg, "_env", "p__env_").
+        env_cname = Clone cn.
+        ps = "void* " + cn.
+    }
     Let mutable i be 0.
     while i < len(params) {
-        if i > 0 {
+        if ps != "" {
             ps = ps + ", ".
         }
         let cn = cg_bind(cg, Clone params[i], "p_" + Clone params[i] + "_").
@@ -6039,6 +6851,16 @@ fn emit_fn(&mut p: P, &mut cg: Cg, fi: Integer) {
     }
     cg_line(cg, "static " + c_type(p, Clone ret) + " syla_fn_" + name + "(" + ps + ") {").
     cg.indent = cg.indent + 1.
+    // bind captures from env
+    if p.fns[fi].kind == "lambda" && len(captures) > 0 {
+        cg_line(cg, "SylaEnv_" + Clone name + "* _ce = (SylaEnv_" + Clone name + "*)" + Clone env_cname + ";").
+        Let mutable ci be 0.
+        while ci < len(captures) {
+            let cap_cn = cg_bind(cg, Clone captures[ci], "cap_" + Clone captures[ci] + "_").
+            cg_line(cg, c_type(p, Clone capture_types[ci]) + " " + cap_cn + " = _ce->cap" + to_string(ci) + ";").
+            ci = ci + 1.
+        }
+    }
     emit_block(p, cg, body).
     if ret == "Unit" {
         cg_line(cg, "return;").
@@ -6057,13 +6879,31 @@ fn emit_prog(&mut p: P) -> String {
     cg_line(Mutably borrow cg, "#include <stdlib.h>").
     cg_line(Mutably borrow cg, "").
     emit_records(p, Mutably borrow cg).
+    // Environment structs for closures with captures.
     Let mutable i be 0.
+    while i < len(p.fns) {
+        if fn_emitted(p, i) && p.fns[i].kind == "lambda" && len(p.fns[i].captures) > 0 {
+            cg_line(Mutably borrow cg, "typedef struct SylaEnv_" + Clone p.fns[i].name + " {").
+            Let mutable ci be 0.
+            while ci < len(p.fns[i].captures) {
+                cg_line(Mutably borrow cg, "    " + c_type(p, Clone p.fns[i].capture_types[ci]) + " cap" + to_string(ci) + ";").
+                ci = ci + 1.
+            }
+            cg_line(Mutably borrow cg, "} SylaEnv_" + Clone p.fns[i].name + ";").
+            cg_line(Mutably borrow cg, "").
+        }
+        i = i + 1.
+    }
+    i = 0.
     while i < len(p.fns) {
         if fn_emitted(p, i) {
             Let mutable ps be "".
+            if p.fns[i].kind == "lambda" {
+                ps = "void*".
+            }
             Let mutable j be 0.
             while j < len(p.fns[i].ptypes) {
-                if j > 0 {
+                if ps != "" {
                     ps = ps + ", ".
                 }
                 ps = ps + c_type(p, Clone p.fns[i].ptypes[j]).
@@ -6074,10 +6914,149 @@ fn emit_prog(&mut p: P) -> String {
         i = i + 1.
     }
     cg_line(Mutably borrow cg, "").
+    // Forward declarations for closure allocators.
+    i = 0.
+    while i < len(p.fns) {
+        if fn_emitted(p, i) && p.fns[i].kind == "lambda" {
+            Let mutable hps be "".
+            Let mutable ci be 0.
+            while ci < len(p.fns[i].captures) {
+                if ci > 0 {
+                    hps = hps + ", ".
+                }
+                hps = hps + c_type(p, Clone p.fns[i].capture_types[ci]) + " v" + to_string(ci).
+                ci = ci + 1.
+            }
+            cg_line(Mutably borrow cg, "static SylaClosure* syla_mk_" + Clone p.fns[i].name + "(" + hps + ");").
+        }
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.invokes) {
+        let fty = Clone p.invokes[i].
+        let ips = fn_params(Clone fty).
+        let iret = fn_ret(Clone fty).
+        let cret = c_type(p, Clone iret).
+        Let mutable sigp be "SylaClosure* _c".
+        Let mutable pi be 0.
+        while pi < len(ips) {
+            sigp = sigp + ", " + c_type(p, Clone ips[pi]) + " _a" + to_string(pi).
+            pi = pi + 1.
+        }
+        cg_line(Mutably borrow cg, "static " + cret + " syla_invoke_" + to_string(i) + "(" + sigp + ");").
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.fnrefs) {
+        cg_line(Mutably borrow cg, "static SylaClosure* syla_mk_wrap_" + Clone p.fnrefs[i] + "(void);").
+        i = i + 1.
+    }
+    cg_line(Mutably borrow cg, "").
     i = 0.
     while i < len(p.fns) {
         if fn_emitted(p, i) {
             emit_fn(p, Mutably borrow cg, i).
+            cg_line(Mutably borrow cg, "").
+        }
+        i = i + 1.
+    }
+    // Closure allocator definitions.
+    i = 0.
+    while i < len(p.fns) {
+        if fn_emitted(p, i) && p.fns[i].kind == "lambda" {
+            Let mutable hps be "".
+            Let mutable ci be 0.
+            while ci < len(p.fns[i].captures) {
+                if ci > 0 {
+                    hps = hps + ", ".
+                }
+                hps = hps + c_type(p, Clone p.fns[i].capture_types[ci]) + " v" + to_string(ci).
+                ci = ci + 1.
+            }
+            cg_line(Mutably borrow cg, "static SylaClosure* syla_mk_" + Clone p.fns[i].name + "(" + hps + ") {").
+            cg.indent = cg.indent + 1.
+            if len(p.fns[i].captures) > 0 {
+                cg_line(Mutably borrow cg, "SylaEnv_" + Clone p.fns[i].name + "* _e = (SylaEnv_" + Clone p.fns[i].name + "*)syla_alloc(sizeof(SylaEnv_" + Clone p.fns[i].name + "));").
+                ci = 0.
+                while ci < len(p.fns[i].captures) {
+                    cg_line(Mutably borrow cg, "_e->cap" + to_string(ci) + " = v" + to_string(ci) + ";").
+                    ci = ci + 1.
+                }
+            }
+            cg_line(Mutably borrow cg, "SylaClosure* _c = (SylaClosure*)syla_alloc(sizeof(SylaClosure));").
+            cg_line(Mutably borrow cg, "_c->fn = (void*)syla_fn_" + Clone p.fns[i].name + ";").
+            if len(p.fns[i].captures) > 0 {
+                cg_line(Mutably borrow cg, "_c->env = _e;").
+            } else {
+                cg_line(Mutably borrow cg, "_c->env = NULL;").
+            }
+            cg_line(Mutably borrow cg, "return _c;").
+            cg.indent = cg.indent - 1.
+            cg_line(Mutably borrow cg, "}").
+            cg_line(Mutably borrow cg, "").
+        }
+        i = i + 1.
+    }
+    // Indirect-call dispatch helpers and named function value wrappers.
+    i = 0.
+    while i < len(p.invokes) {
+        let fty = Clone p.invokes[i].
+        let ips = fn_params(Clone fty).
+        let iret = fn_ret(Clone fty).
+        let cret = c_type(p, Clone iret).
+        Let mutable sigp be "SylaClosure* _c".
+        Let mutable fptr be cret + " (*)(void*".
+        Let mutable cargs be "_c->env".
+        Let mutable pi be 0.
+        while pi < len(ips) {
+            let cpt = c_type(p, Clone ips[pi]).
+            sigp = sigp + ", " + Clone cpt + " _a" + to_string(pi).
+            fptr = fptr + ", " + Clone cpt.
+            cargs = cargs + ", _a" + to_string(pi).
+            pi = pi + 1.
+        }
+        fptr = fptr + ")".
+        cg_line(Mutably borrow cg, "static " + cret + " syla_invoke_" + to_string(i) + "(" + sigp + ") {").
+        if iret == "Unit" {
+            cg_line(Mutably borrow cg, "    ((" + fptr + ")(_c->fn))(" + cargs + ");").
+        } else {
+            cg_line(Mutably borrow cg, "    return ((" + fptr + ")(_c->fn))(" + cargs + ");").
+        }
+        cg_line(Mutably borrow cg, "}").
+        cg_line(Mutably borrow cg, "").
+        i = i + 1.
+    }
+    i = 0.
+    while i < len(p.fnrefs) {
+        let fname = Clone p.fnrefs[i].
+        let wfi = fn_index(p, Clone fname).
+        if wfi >= 0 {
+            let wret = Clone p.fns[wfi].pret.
+            let cwret = c_type(p, Clone wret).
+            Let mutable wps be "void* _env".
+            Let mutable wargs be "".
+            Let mutable pi be 0.
+            while pi < len(p.fns[wfi].ptypes) {
+                let cpt = c_type(p, Clone p.fns[wfi].ptypes[pi]).
+                wps = wps + ", " + cpt + " _a" + to_string(pi).
+                if pi > 0 { wargs = wargs + ", ". }
+                wargs = wargs + "_a" + to_string(pi).
+                pi = pi + 1.
+            }
+            cg_line(Mutably borrow cg, "static " + cwret + " syla_wrap_" + Clone fname + "(" + wps + ") {").
+            cg_line(Mutably borrow cg, "    (void)_env;").
+            if wret == "Unit" {
+                cg_line(Mutably borrow cg, "    syla_fn_" + Clone fname + "(" + wargs + ");").
+            } else {
+                cg_line(Mutably borrow cg, "    return syla_fn_" + Clone fname + "(" + wargs + ");").
+            }
+            cg_line(Mutably borrow cg, "}").
+            cg_line(Mutably borrow cg, "static SylaClosure* syla_mk_wrap_" + Clone fname + "(void) {").
+            cg_line(Mutably borrow cg, "    SylaClosure* _c = (SylaClosure*)syla_alloc(sizeof(SylaClosure));").
+            cg_line(Mutably borrow cg, "    _c->fn = (void*)syla_wrap_" + Clone fname + ";").
+            cg_line(Mutably borrow cg, "    _c->env = NULL;").
+            cg_line(Mutably borrow cg, "    return _c;").
+            cg_line(Mutably borrow cg, "}").
             cg_line(Mutably borrow cg, "").
         }
         i = i + 1.

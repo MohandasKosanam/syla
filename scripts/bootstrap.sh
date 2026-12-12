@@ -113,25 +113,34 @@ detect_cc() {
 
 cc_build() {
   # cc_build <output> <source...>
+  # Uses a unique per-invocation object directory under $OUT/obj so concurrent
+  # verification runs cannot lock or overwrite shared rt.obj artifacts.
   local out="$1"; shift
-  mkdir -p "$OBJ" "$(dirname "$out")"
+  local base_tag
+  base_tag="$(basename "$out" | tr -c 'A-Za-z0-9._-' '_')"
+  local run_obj="$OBJ/${base_tag}_$$_$(date +%N 2>/dev/null || echo 0)"
+  mkdir -p "$run_obj" "$(dirname "$out")"
   if [ "$CC_KIND" = "posix" ]; then
-    "$CC_CMD" -O2 -std=c99 -I "$ROOT/selfhost/syla0" -o "$out" "$@" || return 1
-    return 0
+    "$CC_CMD" -O2 -std=c99 -I "$ROOT/selfhost/syla0" -o "$out" "$@"
+    local rc=$?
+    rm -rf "$run_obj"
+    return $rc
   fi
-  local bat="$OUT/_cc.bat"
+  local bat="$run_obj/_cc.bat"
   {
     echo '@echo off'
     [ -n "$VCVARS" ] && echo "call \"$VCVARS\" >nul 2>&1"
     printf 'cl /nologo /W3 /O2 /I "%s" /Fo:"%s\\\\" /Fe:"%s"' \
-      "$(to_win "$ROOT/selfhost/syla0")" "$(to_win "$OBJ")" "$(to_win "$out")"
+      "$(to_win "$ROOT/selfhost/syla0")" "$(to_win "$run_obj")" "$(to_win "$out")"
     local s
     for s in "$@"; do printf ' "%s"' "$(to_win "$s")"; done
     echo ''
     echo 'exit /b %ERRORLEVEL%'
   } > "$bat"
-  cmd //c "$(to_win "$bat")" || return 1
-  return 0
+  cmd //c "$(to_win "$bat")"
+  local rc=$?
+  rm -rf "$run_obj"
+  return $rc
 }
 
 need_stage0() {

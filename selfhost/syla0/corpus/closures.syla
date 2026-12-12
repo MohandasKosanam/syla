@@ -1,0 +1,20 @@
+fn make_adder(k: Integer) -> (Integer) -> Integer {
+    return fn(x: Integer) => x + k.
+}
+
+let offset = 10.
+let add_off: (Integer) -> Integer = |x| x + offset.
+Yield add_off(5).
+
+let get_off = || offset + 2.
+Yield get_off().
+
+let shadow_test = fn(x: Integer) -> Integer {
+    return (fn(offset: Integer) => x + offset)(100).
+}.
+Yield shadow_test(1).
+Yield offset.
+
+Yield make_adder(5)(7).
+let a20 = make_adder(20).
+Yield a20(3).

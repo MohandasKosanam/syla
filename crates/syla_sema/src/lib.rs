@@ -695,8 +695,14 @@ impl SemanticAnalyzer {
 
         // std::collections
         let set_t = Type::Set(Box::new(Type::GenericParam("T".to_string())));
+        let map_kv = Type::Map(
+            Box::new(Type::GenericParam("K".to_string())),
+            Box::new(Type::GenericParam("V".to_string())),
+        );
         add_generic_fn(funcs, "Set::new", vec!["T"], vec![], set_t.clone(), None);
         add_generic_fn(funcs, "collections::set_new", vec!["T"], vec![], set_t.clone(), None);
+        add_generic_fn(funcs, "Map::new", vec!["K", "V"], vec![], map_kv.clone(), None);
+        add_generic_fn(funcs, "collections::map_new", vec!["K", "V"], vec![], map_kv, None);
         add_generic_fn(funcs, "collections::union", vec!["T"], vec![("a", OwnershipMode::Borrow, set_t.clone()), ("b", OwnershipMode::Borrow, set_t.clone())], set_t.clone(), None);
         add_generic_fn(funcs, "collections::intersection", vec!["T"], vec![("a", OwnershipMode::Borrow, set_t.clone()), ("b", OwnershipMode::Borrow, set_t.clone())], set_t, None);
         add_fn(funcs, "collections::sort", vec![("list", OwnershipMode::Borrow, Type::List(Box::new(Type::Any)))], Type::List(Box::new(Type::Any)), None);
@@ -3434,12 +3440,13 @@ impl SemanticAnalyzer {
         self.lambda_counter += 1;
         let prev_ret = self.current_return_type.clone();
         let mut p_types = Vec::new();
+        let active = self.active_type_params.clone();
         self.push_scope();
         for (i, p) in params.iter().enumerate() {
             let pt = p
                 .ty
                 .as_ref()
-                .map(|t| self.resolve_type_expr(t, &[]))
+                .map(|t| self.resolve_type_expr(t, &active))
                 .unwrap_or_else(|| {
                     param_hints
                         .and_then(|hs| hs.get(i))
@@ -3457,7 +3464,7 @@ impl SemanticAnalyzer {
                 },
             );
         }
-        let expected_ret = return_type.map(|t| self.resolve_type_expr(t, &[]));
+        let expected_ret = return_type.map(|t| self.resolve_type_expr(t, &active));
         let inferred_ret_var = if expected_ret.is_none() {
             Some(self.tctx.fresh_var())
         } else {

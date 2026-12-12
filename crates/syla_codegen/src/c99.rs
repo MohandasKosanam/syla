@@ -1688,6 +1688,8 @@ static SylaVal syla_builtin(const char *name, const SylaVal *args, size_t nargs)
     if (strcmp(name, "Set::new") == 0 || strcmp(name, "collections::set_new") == 0) {
         SylaVal s = syla_new_list(4); s.tag = SYLA_T_SET; return s;
     }
+    if (strcmp(name, "Map::new") == 0 || strcmp(name, "collections::map_new") == 0)
+        return syla_new_map();
     if (strcmp(name, "math::abs") == 0) return syla_float(fabs(syla_as_float(args[0])));
     if (strcmp(name, "math::abs_int") == 0) { int64_t x = syla_as_int(args[0]); return syla_int(x < 0 ? (int64_t)(0ULL - (uint64_t)x) : x); }
     if (strcmp(name, "math::sqrt") == 0) return syla_float(sqrt(syla_as_float(args[0])));

@@ -1,0 +1,2 @@
+let f: (Integer) -> Integer = fn(x: Integer) => x + 1.
+Yield f(1, 2).

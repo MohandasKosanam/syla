@@ -1,0 +1,46 @@
+fn inc(x: Integer) -> Integer {
+    return x + 1.
+}
+
+fn dec(x: Integer) -> Integer {
+    return x - 1.
+}
+
+fn add(a: Integer, b: Integer) -> Integer {
+    return a + b.
+}
+
+fn sub(a: Integer, b: Integer) -> Integer {
+    return a - b.
+}
+
+fn apply_twice(f: (Integer) -> Integer, x: Integer) -> Integer {
+    return f(f(x)).
+}
+
+fn choose_op(use_add: Boolean) -> (Integer, Integer) -> Integer {
+    if use_add {
+        return add.
+    }
+    return sub.
+}
+
+let f: (Integer) -> Integer = inc.
+let g = dec.
+Yield f(10).
+Yield g(10).
+Yield apply_twice(inc, 5).
+Yield apply_twice(g, 5).
+Yield choose_op(true)(10, 3).
+Yield choose_op(false)(10, 3).
+
+let sq = fn(x: Integer) {
+    let doubled = x * x.
+    return doubled.
+}.
+Yield sq(6).
+
+let ops: List<(Integer) -> Integer> = [inc, dec, fn(x: Integer) => x * 10].
+Yield ops[0](2).
+Yield ops[1](2).
+Yield ops[2](2).

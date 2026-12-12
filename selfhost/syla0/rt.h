@@ -42,6 +42,11 @@ typedef struct SylaIntList {
     long long *p;
 } SylaIntList;
 
+typedef struct SylaClosure {
+    void *fn;
+    void *env;
+} SylaClosure;
+
 typedef struct SylaPtrList {
     long long len;
     long long cap;

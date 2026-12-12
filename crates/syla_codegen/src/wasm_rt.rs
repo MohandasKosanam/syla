@@ -6411,6 +6411,19 @@ fn build_call_builtin(pool: &NamePool, rt: &RtIndices) -> WasmFunc {
         }
     }
 
+    // Map::new / collections::map_new
+    for n in ["Map::new", "collections::map_new"] {
+        if let Some(&id) = pool.ids.get(n) {
+            b.emit(WInstr::LocalGet(0));
+            b.emit(WInstr::I32Const(id));
+            b.emit(WInstr::I32Eq);
+            b.emit(WInstr::If(BlockType::Void));
+            b.emit(WInstr::Call(rt.new_map));
+            b.emit(WInstr::Return);
+            b.emit(WInstr::End);
+        }
+    }
+
     // collections::union / intersection
     if let Some(&id) = pool.ids.get("collections::union") {
         b.emit(WInstr::LocalGet(0));

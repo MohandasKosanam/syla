@@ -856,6 +856,7 @@ pub fn call_builtin(
             other => Err(format!("`len` not supported for `{}`", other.type_name())),
         },
         "Set::new" | "collections::set_new" => Ok(make_set()),
+        "Map::new" | "collections::map_new" => Ok(Value::Map(Arc::new(Mutex::new(BTreeMap::new())))),
         "str" | "to_string" => Ok(Value::String(args[0].display_str())),
         "to_int" => match deref(0) {
             Value::Int(i) => Ok(Value::Int(i)),
