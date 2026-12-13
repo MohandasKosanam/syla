@@ -1,5 +1,7 @@
 //! Deterministic register-based Virtual Machine executing SYLA IR.
 
+pub mod bytecode;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use syla_ast::{BinaryOp, UnaryOp};

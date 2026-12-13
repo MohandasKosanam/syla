@@ -5,6 +5,7 @@ pub mod native;
 pub mod wasm;
 pub mod wasm_asm;
 mod wasm_rt;
+pub mod x64;
 
 use syla_ir::IrModule;
 

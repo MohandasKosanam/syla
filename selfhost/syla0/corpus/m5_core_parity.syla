@@ -1,0 +1,98 @@
+Edition 2026.
+
+Define record Vec2 with x: Integer, y: Integer End.
+Define choice Expr with Lit(Integer), AddPair(Integer, Integer), Empty End.
+
+fn fib(n: Integer) -> Integer {
+    if n <= 1 {
+        return n.
+    }
+    return fib(n - 1) + fib(n - 2).
+}
+
+fn dot(v: Vec2) -> Integer {
+    return v.x * v.x + v.y * v.y.
+}
+
+fn eval_expr(e: Expr) -> Integer {
+    match e {
+        case Lit(v) => { return v. }
+        case AddPair(a, b) => { return a + b. }
+        case Empty => { return 0. }
+    }.
+    return 0.
+}
+
+fn apply_offset(base: Integer) -> (Integer) -> Integer {
+    return fn(x: Integer) => base + x.
+}
+
+fn pow_i(base: Integer, exp: Integer) -> Integer {
+    Let mutable res be 1.
+    Let mutable k be 0.
+    while k != exp {
+        Set res to res * base.
+        Set k to k + 1.
+    }
+    return res.
+}
+
+// 1. Integers, arithmetic, loops
+Let a be 7 + 3 * 4 - 2.
+Let b be pow_i(2, 5).
+Let mutable sum be 0.
+Let mutable i be 1.
+while i <= 5 {
+    Set sum to sum + i * i.
+    Set i to i + 1.
+}
+Yield a.
+Yield b.
+Yield sum.
+
+// 2. Recursion & branches
+Yield fib(8).
+if a == 17 && !(b <= 30) {
+    Yield true.
+} else {
+    Yield false.
+}
+
+// 3. Floats & chars
+Let f be 3.5 + 1.5 * 2.0.
+Yield f.
+Let ch be 'Z'.
+if ch == 'Z' {
+    Yield 90.
+} else {
+    Yield 0.
+}
+
+// 4. Strings & len / to_string
+Let msg be "syla-" + to_string(2026).
+Yield msg.
+Yield len(msg).
+
+// 5. Records, Choices, Option, Result
+Let pt be Vec2 { x: 3, y: 4 }.
+Yield dot(pt).
+Yield eval_expr(Expr::Lit(42)).
+Yield eval_expr(Expr::AddPair(11, 19)).
+Yield eval_expr(Expr::Empty).
+
+Let maybe be Some(99).
+Yield maybe.is_some().
+Yield maybe.unwrap_or(0).
+
+Let res be Ok(123).
+Yield res.is_ok().
+Yield res.unwrap_or(-1).
+
+// 6. Lists & closures
+Let mutable nums be [10, 20].
+nums.push(30).
+Yield len(nums).
+Yield nums[1] + nums[2].
+
+Let add10 be apply_offset(10).
+Yield add10(32).

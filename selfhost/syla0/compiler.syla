@@ -1,6 +1,6 @@
 Edition 2026.
 
-Require capability FileRead, SystemEnv.
+Require capability FileRead, FileWrite, SystemEnv.
 
 // ============================================================================
 // SYLA/0 bootstrap compiler — written in SYLA, targeting C99.
@@ -286,6 +286,62 @@ Define record Cg with
     indent: Integer,
     tmp: Integer
 End.
+
+Define record WOp with
+    op: String,
+    a: Integer,
+    b: Integer,
+    sval: String
+End.
+
+Define record WFn with
+    name: String,
+    exp: String,
+    params: List<String>,
+    locals: List<String>,
+    ret: String,
+    ops: List<WOp>
+End.
+
+Define record WSig with
+    params: List<String>,
+    ret: String
+End.
+
+Define record WMod with
+    sigs: List<WSig>,
+    fns: List<WFn>,
+    table_fns: List<Integer>,
+    data: List<Integer>,
+    heap_start: Integer,
+    init_pages: Integer,
+    str_keys: List<String>,
+    str_offs: List<Integer>
+End.
+
+Define record BcMod with
+    c_tags: List<Integer>,
+    c_ints: List<Integer>,
+    c_strs: List<String>,
+    out: List<Integer>,
+    max_stack: Integer,
+    cur_stack: Integer
+End.
+
+fn no_wops() -> List<WOp> {
+    Let mutable xs: List<WOp> be [].
+    return xs.
+}
+
+fn no_wfns() -> List<WFn> {
+    Let mutable xs: List<WFn> be [].
+    return xs.
+}
+
+fn no_wsigs() -> List<WSig> {
+    Let mutable xs: List<WSig> be [].
+    return xs.
+}
 
 // ---------------------------------------------------------------- containers
 
@@ -11420,6 +11476,3205 @@ fn emit_ir_prog(&mut p: P, &mut ir: IrMod) -> String {
     return text::join(cg.out, "\n").
 }
 
+// ---------------------------------------------------------------- binary & float helpers (M5)
+
+fn sh_digit_f64(d: Integer) -> Float {
+    if d == 1 { return 1.0. }
+    if d == 2 { return 2.0. }
+    if d == 3 { return 3.0. }
+    if d == 4 { return 4.0. }
+    if d == 5 { return 5.0. }
+    if d == 6 { return 6.0. }
+    if d == 7 { return 7.0. }
+    if d == 8 { return 8.0. }
+    if d == 9 { return 9.0. }
+    return 0.0.
+}
+
+fn sh_f64_str_to_ieee_bytes(s: String) -> List<Integer> {
+    let bs = bytes::to_list(bytes::from_text(s)).
+    Let mutable idx be 0.
+    let n = len(bs).
+    Let mutable neg be false.
+    if n != 0 && bs[0] == 45 {
+        neg = true.
+        idx = 1.
+    } else if n != 0 && bs[0] == 43 {
+        idx = 1.
+    }
+    Let mutable mant_f be 0.0.
+    Let mutable frac_digits be 0.
+    Let mutable seen_dot be false.
+    while idx != n {
+        let ch_b = bs[idx].
+        if ch_b == 46 {
+            seen_dot = true.
+        } else if ch_b == 101 || ch_b == 69 {
+            break.
+        } else if ch_b >= 48 && ch_b <= 57 {
+            mant_f = mant_f * 10.0 + sh_digit_f64(ch_b - 48).
+            if seen_dot {
+                frac_digits = frac_digits + 1.
+            }
+        }
+        idx = idx + 1.
+    }
+    Let mutable exp10 be 0 - frac_digits.
+    if idx != n && (bs[idx] == 101 || bs[idx] == 69) {
+        idx = idx + 1.
+        Let mutable eneg be false.
+        if idx != n && bs[idx] == 45 {
+            eneg = true.
+            idx = idx + 1.
+        } else if idx != n && bs[idx] == 43 {
+            idx = idx + 1.
+        }
+        Let mutable ev be 0.
+        while idx != n {
+            let eb = bs[idx].
+            if eb >= 48 && eb <= 57 {
+                ev = ev * 10 + (eb - 48).
+            }
+            idx = idx + 1.
+        }
+        if eneg {
+            exp10 = exp10 - ev.
+        } else {
+            exp10 = exp10 + ev.
+        }
+    }
+    Let mutable x be mant_f.
+    if exp10 >= 0 {
+        Let mutable p10 be 0.
+        Let mutable mul10 be 1.0.
+        while p10 != exp10 {
+            mul10 = mul10 * 10.0.
+            p10 = p10 + 1.
+        }
+        x = x * mul10.
+    } else {
+        Let mutable n10 be 0 - exp10.
+        Let mutable q10 be 0.
+        Let mutable div10 be 1.0.
+        while q10 != n10 {
+            div10 = div10 * 10.0.
+            q10 = q10 + 1.
+        }
+        x = x / div10.
+    }
+
+    Let mutable out: List<Integer> be [].
+    if x == 0.0 {
+        Let mutable zi be 0.
+        while zi != 7 {
+            out.push(0).
+            zi = zi + 1.
+        }
+        if neg { out.push(128). } else { out.push(0). }
+        return out.
+    }
+
+    Let mutable e be 0.
+    while x >= 2.0 && !(e >= 1024) {
+        x = x / 2.0.
+        e = e + 1.
+    }
+    while !(x >= 1.0) && !(e <= -1075) {
+        x = x * 2.0.
+        e = e - 1.
+    }
+    Let mutable exp_b be e + 1023.
+    if exp_b >= 1 {
+        x = x - 1.0.
+    } else {
+        while !(exp_b >= 1) {
+            x = x / 2.0.
+            exp_b = exp_b + 1.
+        }
+        exp_b = 0.
+    }
+    Let mutable mant_hi be 0.
+    Let mutable mant_lo be 0.
+    Let mutable bit_i be 0.
+    while bit_i != 52 {
+        x = x * 2.0.
+        Let mutable bit be 0.
+        if x >= 1.0 {
+            bit = 1.
+            x = x - 1.0.
+        }
+        if !(bit_i >= 20) {
+            mant_hi = mant_hi * 2 + bit.
+        } else {
+            mant_lo = mant_lo * 2 + bit.
+        }
+        bit_i = bit_i + 1.
+    }
+    if x >= 0.5 {
+        let is_tie_even = (x == 0.5 && (mant_lo % 2) == 0).
+        if !is_tie_even {
+            mant_lo = mant_lo + 1.
+            if mant_lo >= 4294967296 {
+                mant_lo = 0.
+                mant_hi = mant_hi + 1.
+                if mant_hi >= 1048576 {
+                    mant_hi = 0.
+                    exp_b = exp_b + 1.
+                }
+            }
+        }
+    }
+    Let mutable s_bit be 0.
+    if neg { s_bit = 1. }
+    Let mutable lo32 be mant_lo.
+    Let mutable li be 0.
+    while li != 4 {
+        out.push(lo32 % 256).
+        lo32 = lo32 / 256.
+        li = li + 1.
+    }
+    Let mutable hi32 be s_bit * 2147483648 + exp_b * 1048576 + mant_hi.
+    Let mutable hi_i be 0.
+    while hi_i != 4 {
+        out.push(hi32 % 256).
+        hi32 = hi32 / 256.
+        hi_i = hi_i + 1.
+    }
+    return out.
+}
+
+fn sh_char_code(lexeme: String) -> Integer {
+    let bs = bytes::to_list(bytes::from_text(lexeme)).
+    Let mutable start be 0.
+    Let mutable end_p be len(bs).
+    if end_p >= 2 && bs[0] == 39 && bs[end_p - 1] == 39 {
+        start = 1.
+        end_p = end_p - 1.
+    }
+    if start == end_p {
+        return 0.
+    }
+    if bs[start] == 92 && start + 1 <= end_p - 1 {
+        let esc = bs[start + 1].
+        if esc == 110 { return 10. }
+        if esc == 116 { return 9. }
+        if esc == 114 { return 13. }
+        if esc == 92 { return 92. }
+        if esc == 39 { return 39. }
+        if esc == 34 { return 34. }
+        if esc == 48 { return 0. }
+        return esc.
+    }
+    let b0 = bs[start].
+    if !(b0 >= 128) {
+        return b0.
+    }
+    if !(b0 >= 224) && start + 1 <= end_p - 1 {
+        return (b0 - 192) * 64 + (bs[start + 1] - 128).
+    }
+    if !(b0 >= 240) && start + 2 <= end_p - 1 {
+        return ((b0 - 224) * 64 + (bs[start + 1] - 128)) * 64 + (bs[start + 2] - 128).
+    }
+    if start + 3 <= end_p - 1 {
+        return (((b0 - 240) * 64 + (bs[start + 1] - 128)) * 64 + (bs[start + 2] - 128)) * 64 + (bs[start + 3] - 128).
+    }
+    return b0.
+}
+
+fn sh_push_u32(&mut out: List<Integer>, v0: Integer) {
+    Let mutable v be v0.
+    if !(v >= 0) {
+        v = v + 4294967296.
+    }
+    out.push(v % 256).
+    v = v / 256.
+    out.push(v % 256).
+    v = v / 256.
+    out.push(v % 256).
+    v = v / 256.
+    out.push(v % 256).
+}
+
+fn sh_push_i64(&mut out: List<Integer>, v0: Integer) {
+    Let mutable v be v0.
+    Let mutable i be 0.
+    while i != 8 {
+        Let mutable b be v % 256.
+        Let mutable q be v / 256.
+        if !(b >= 0) {
+            b = b + 256.
+            q = q - 1.
+        }
+        out.push(b).
+        v = q.
+        i = i + 1.
+    }
+}
+
+fn sh_push_str_bytes(&mut out: List<Integer>, s: String) {
+    let bs = bytes::to_list(bytes::from_text(s)).
+    Let mutable i be 0.
+    while i != len(bs) {
+        out.push(bs[i]).
+        i = i + 1.
+    }
+}
+
+// ---------------------------------------------------------------- self-hosted .sylabc bytecode emitter
+
+fn bc_new() -> BcMod {
+    return BcMod { c_tags: no_ints(), c_ints: no_ints(), c_strs: no_strs(), out: no_ints(), max_stack: 1, cur_stack: 0 }.
+}
+
+fn bc_intern_unit(&mut bc: BcMod) -> Integer {
+    Let mutable i be 0.
+    while i != len(bc.c_tags) {
+        if bc.c_tags[i] == 0 { return i. }
+        i = i + 1.
+    }
+    let idx = len(bc.c_tags).
+    bc.c_tags.push(0).
+    bc.c_ints.push(0).
+    bc.c_strs.push("").
+    return idx.
+}
+
+fn bc_intern_int(&mut bc: BcMod, v: Integer) -> Integer {
+    Let mutable i be 0.
+    while i != len(bc.c_tags) {
+        if bc.c_tags[i] == 1 && bc.c_ints[i] == v { return i. }
+        i = i + 1.
+    }
+    let idx = len(bc.c_tags).
+    bc.c_tags.push(1).
+    bc.c_ints.push(v).
+    bc.c_strs.push("").
+    return idx.
+}
+
+fn bc_intern_float(&mut bc: BcMod, s: String) -> Integer {
+    Let mutable i be 0.
+    while i != len(bc.c_tags) {
+        if bc.c_tags[i] == 2 && bc.c_strs[i] == s { return i. }
+        i = i + 1.
+    }
+    let idx = len(bc.c_tags).
+    bc.c_tags.push(2).
+    bc.c_ints.push(0).
+    bc.c_strs.push(s).
+    return idx.
+}
+
+fn bc_intern_bool(&mut bc: BcMod, v: Integer) -> Integer {
+    Let mutable b be 0.
+    if v != 0 { b = 1. }
+    Let mutable i be 0.
+    while i != len(bc.c_tags) {
+        if bc.c_tags[i] == 3 && bc.c_ints[i] == b { return i. }
+        i = i + 1.
+    }
+    let idx = len(bc.c_tags).
+    bc.c_tags.push(3).
+    bc.c_ints.push(b).
+    bc.c_strs.push("").
+    return idx.
+}
+
+fn bc_intern_char(&mut bc: BcMod, code: Integer) -> Integer {
+    Let mutable i be 0.
+    while i != len(bc.c_tags) {
+        if bc.c_tags[i] == 4 && bc.c_ints[i] == code { return i. }
+        i = i + 1.
+    }
+    let idx = len(bc.c_tags).
+    bc.c_tags.push(4).
+    bc.c_ints.push(code).
+    bc.c_strs.push("").
+    return idx.
+}
+
+fn bc_intern_str(&mut bc: BcMod, s: String) -> Integer {
+    Let mutable i be 0.
+    while i != len(bc.c_tags) {
+        if bc.c_tags[i] == 5 && bc.c_strs[i] == s { return i. }
+        i = i + 1.
+    }
+    let idx = len(bc.c_tags).
+    bc.c_tags.push(5).
+    bc.c_ints.push(0).
+    bc.c_strs.push(s).
+    return idx.
+}
+
+fn bc_bump_stack(&mut bc: BcMod, pops: Integer, pushes: Integer) {
+    bc.cur_stack = bc.cur_stack - pops + pushes.
+    if !(bc.cur_stack <= bc.max_stack) {
+        bc.max_stack = bc.cur_stack.
+    }
+}
+
+fn bc_ir_fn_index(borrow ir: IrMod, name: String) -> Integer {
+    Let mutable i be 0.
+    while i != len(ir.fns) {
+        if ir.fns[i].name == name { return i. }
+        i = i + 1.
+    }
+    return -1.
+}
+
+fn bc_local_block_idx(borrow ir: IrMod, fi: Integer, global_bid: Integer) -> Integer {
+    Let mutable i be 0.
+    while i != len(ir.fns[fi].blocks) {
+        if ir.fns[fi].blocks[i] == global_bid { return i. }
+        i = i + 1.
+    }
+    return 0.
+}
+
+fn bc_binop_code(sym: String) -> Integer {
+    if sym == "+" { return 0. }
+    if sym == "-" { return 1. }
+    if sym == "*" { return 2. }
+    if sym == "/" { return 3. }
+    if sym == "%" { return 4. }
+    if sym == "**" { return 5. }
+    if sym == "==" { return 6. }
+    if sym == "!=" { return 7. }
+    if sym == "<" { return 8. }
+    if sym == "<=" { return 9. }
+    if sym == ">" { return 10. }
+    if sym == ">=" { return 11. }
+    if sym == "&&" { return 12. }
+    if sym == "||" { return 13. }
+    return -1.
+}
+
+fn bc_choice_name(vname: String, ty0: String) -> String {
+    if vname == "Some" || vname == "None" { return "Option". }
+    if vname == "Ok" || vname == "Err" { return "Result". }
+    return base_type_name(ty0).
+}
+
+fn bc_validate_ir(&mut p: P, borrow ir: IrMod) {
+    Let mutable fi be 0.
+    while fi != len(ir.fns) {
+        Let mutable bi be 0.
+        while bi != len(ir.fns[fi].blocks) {
+            let bid = ir.fns[fi].blocks[bi].
+            Let mutable oi be 0.
+            while oi != len(ir.blocks[bid].ops) {
+                let oid = ir.blocks[bid].ops[oi].
+                let opname = Clone ir.ops[oid].op.
+                if opname == "CallExtern" {
+                    diag(p, "E0910", "bytecode target does not support extern FFI call '" + Clone ir.ops[oid].sval + "'", ir.ops[oid].line, ir.ops[oid].col).
+                } else if opname == "BinOp" && bc_binop_code(Clone ir.ops[oid].sval) == -1 {
+                    diag(p, "E0910", "bytecode target does not support binary operator '" + Clone ir.ops[oid].sval + "'", ir.ops[oid].line, ir.ops[oid].col).
+                } else if opname == "CallNamed" && bc_ir_fn_index(ir, Clone ir.ops[oid].sval) == -1 {
+                    diag(p, "E0910", "bytecode target cannot resolve function '" + Clone ir.ops[oid].sval + "'", ir.ops[oid].line, ir.ops[oid].col).
+                } else if opname == "ConstructRec" {
+                    let ri = rec_index(p, Clone ir.ops[oid].sval).
+                    if ri == -1 {
+                        diag(p, "E0910", "bytecode target cannot resolve record '" + Clone ir.ops[oid].sval + "'", ir.ops[oid].line, ir.ops[oid].col).
+                    }
+                }
+                oi = oi + 1.
+            }
+            bi = bi + 1.
+        }
+        fi = fi + 1.
+    }
+}
+
+fn bc_emit_store_or_pop(&mut bc: BcMod, &mut code: List<Integer>, reg_base: Integer, dst: Integer) {
+    if dst >= 0 {
+        code.push(6). // OP_STORE_LOCAL
+        sh_push_u32(code, reg_base + dst).
+        bc_bump_stack(bc, 1, 0).
+    } else {
+        code.push(3). // OP_POP
+        bc_bump_stack(bc, 1, 0).
+    }
+}
+
+fn bc_emit_load_reg(&mut bc: BcMod, &mut code: List<Integer>, local_idx: Integer) {
+    code.push(5). // OP_LOAD_LOCAL
+    sh_push_u32(code, local_idx).
+    bc_bump_stack(bc, 0, 1).
+}
+
+fn bc_emit_op(&mut p: P, borrow ir: IrMod, &mut bc: BcMod, &mut code: List<Integer>, fi: Integer, oid: Integer, n_caps: Integer, reg_base: Integer, slot_base: Integer) {
+    let op = Clone ir.ops[oid].op.
+    let dst = ir.ops[oid].dst.
+    let ty = Clone ir.ops[oid].ty.
+    let sval = Clone ir.ops[oid].sval.
+    let sval2 = Clone ir.ops[oid].sval2.
+    let ival = ir.ops[oid].ival.
+    let args = copy_ints(ir.ops[oid].args).
+
+    if op == "Param" {
+        bc_emit_load_reg(bc, code, n_caps + ival).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "CapGet" {
+        bc_emit_load_reg(bc, code, ival).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ConstInt" {
+        let ci = bc_intern_int(bc, ival).
+        code.push(2).
+        sh_push_u32(code, ci).
+        bc_bump_stack(bc, 0, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ConstBool" {
+        let cb = bc_intern_bool(bc, ival).
+        code.push(2).
+        sh_push_u32(code, cb).
+        bc_bump_stack(bc, 0, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ConstFloat" {
+        let cf = bc_intern_float(bc, sval).
+        code.push(2).
+        sh_push_u32(code, cf).
+        bc_bump_stack(bc, 0, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ConstChar" {
+        let cc = bc_intern_char(bc, sh_char_code(sval)).
+        code.push(2).
+        sh_push_u32(code, cc).
+        bc_bump_stack(bc, 0, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ConstStr" {
+        let cs = bc_intern_str(bc, sval).
+        code.push(2).
+        sh_push_u32(code, cs).
+        bc_bump_stack(bc, 0, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ConstUnit" {
+        let cu = bc_intern_unit(bc).
+        code.push(2).
+        sh_push_u32(code, cu).
+        bc_bump_stack(bc, 0, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ConstVariant" {
+        let chc = bc_intern_str(bc, bc_choice_name(Clone sval, Clone sval2)).
+        let vrc = bc_intern_str(bc, sval).
+        code.push(36). // OP_MAKE_VARIANT (0x24)
+        sh_push_u32(code, chc).
+        sh_push_u32(code, vrc).
+        sh_push_u32(code, 0).
+        bc_bump_stack(bc, 0, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "CopyReg" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "OwnOp" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        if sval == "Clone" {
+            code.push(9). // OP_DEEP_CLONE
+            bc_bump_stack(bc, 1, 1).
+        } else if sval == "Borrow" {
+            code.push(8). // OP_MAKE_REF
+            code.push(0).
+            bc_bump_stack(bc, 1, 1).
+        } else if sval == "Mutably borrow" {
+            code.push(8). // OP_MAKE_REF
+            code.push(1).
+            bc_bump_stack(bc, 1, 1).
+        }
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "LoadSlot" {
+        bc_emit_load_reg(bc, code, slot_base + ival).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "StoreSlot" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        code.push(6).
+        sh_push_u32(code, slot_base + ival).
+        bc_bump_stack(bc, 1, 0).
+        return.
+    }
+    if op == "UnOp" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        code.push(17). // OP_UNARYOP (0x11)
+        if sval == "-" { code.push(0). } else { code.push(1). }
+        bc_bump_stack(bc, 1, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "BinOp" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        bc_emit_load_reg(bc, code, reg_base + args[1]).
+        code.push(16). // OP_BINOP (0x10)
+        code.push(bc_binop_code(sval)).
+        bc_bump_stack(bc, 2, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "MakeClosure" {
+        let target_fi = bc_ir_fn_index(ir, Clone sval).
+        Let mutable ci be 0.
+        while ci != len(args) {
+            bc_emit_load_reg(bc, code, reg_base + args[ci]).
+            ci = ci + 1.
+        }
+        code.push(37). // OP_MAKE_CLOSURE (0x25)
+        sh_push_u32(code, target_fi).
+        sh_push_u32(code, len(args)).
+        bc_bump_stack(bc, len(args), 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "MakeFnRef" {
+        let target_fi2 = bc_ir_fn_index(ir, Clone sval).
+        code.push(37). // OP_MAKE_CLOSURE
+        sh_push_u32(code, target_fi2).
+        sh_push_u32(code, 0).
+        bc_bump_stack(bc, 0, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "CallIndirect" {
+        Let mutable ai be 0.
+        while ai != len(args) {
+            bc_emit_load_reg(bc, code, reg_base + args[ai]).
+            ai = ai + 1.
+        }
+        let n_call_args = len(args) - 1.
+        code.push(50). // OP_CALL_DYNAMIC (0x32)
+        sh_push_u32(code, n_call_args).
+        bc_bump_stack(bc, len(args), 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "CallVariant" {
+        let chc2 = bc_intern_str(bc, bc_choice_name(Clone sval, Clone ty)).
+        let vrc2 = bc_intern_str(bc, sval).
+        Let mutable vi be 0.
+        while vi != len(args) {
+            bc_emit_load_reg(bc, code, reg_base + args[vi]).
+            vi = vi + 1.
+        }
+        code.push(36). // OP_MAKE_VARIANT (0x24)
+        sh_push_u32(code, chc2).
+        sh_push_u32(code, vrc2).
+        sh_push_u32(code, len(args)).
+        bc_bump_stack(bc, len(args), 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "CallNamed" {
+        let target_fi3 = bc_ir_fn_index(ir, Clone sval).
+        Let mutable ai2 be 0.
+        while ai2 != len(args) {
+            bc_emit_load_reg(bc, code, reg_base + args[ai2]).
+            ai2 = ai2 + 1.
+        }
+        code.push(48). // OP_CALL_FN (0x30)
+        sh_push_u32(code, target_fi3).
+        sh_push_u32(code, len(args)).
+        bc_bump_stack(bc, len(args), 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "CallBuiltin" {
+        let bcname = bc_intern_str(bc, sval).
+        Let mutable ai3 be 0.
+        while ai3 != len(args) {
+            bc_emit_load_reg(bc, code, reg_base + args[ai3]).
+            ai3 = ai3 + 1.
+        }
+        code.push(49). // OP_CALL_BUILTIN (0x31)
+        sh_push_u32(code, bcname).
+        sh_push_u32(code, len(args)).
+        bc_bump_stack(bc, len(args), 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "MethodBuiltin" {
+        let mname_c = bc_intern_str(bc, sval).
+        Let mutable ai4 be 0.
+        while ai4 != len(args) {
+            bc_emit_load_reg(bc, code, reg_base + args[ai4]).
+            ai4 = ai4 + 1.
+        }
+        let m_argc = len(args) - 1.
+        code.push(51). // OP_CALL_METHOD (0x33)
+        sh_push_u32(code, mname_c).
+        sh_push_u32(code, m_argc).
+        bc_bump_stack(bc, len(args), 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ConstructRec" {
+        let ri = rec_index(p, Clone sval).
+        let tname_c = bc_intern_str(bc, sval).
+        Let mutable fi_rec be 0.
+        while fi_rec != len(args) {
+            bc_emit_load_reg(bc, code, reg_base + args[fi_rec]).
+            fi_rec = fi_rec + 1.
+        }
+        code.push(35). // OP_MAKE_RECORD (0x23)
+        sh_push_u32(code, tname_c).
+        sh_push_u32(code, len(args)).
+        Let mutable fi_name be 0.
+        while fi_name != len(args) {
+            let fnm = Clone p.recs[ri].fnames[fi_name].
+            let fc = bc_intern_str(bc, fnm).
+            sh_push_u32(code, fc).
+            fi_name = fi_name + 1.
+        }
+        bc_bump_stack(bc, len(args), 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "FieldGet" {
+        let fc2 = bc_intern_str(bc, sval).
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        code.push(38). // OP_GET_FIELD (0x26)
+        sh_push_u32(code, fc2).
+        bc_bump_stack(bc, 1, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "StoreField" {
+        let fc3 = bc_intern_str(bc, sval).
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        bc_emit_load_reg(bc, code, reg_base + args[1]).
+        code.push(39). // OP_SET_FIELD (0x27)
+        sh_push_u32(code, fc3).
+        bc_bump_stack(bc, 2, 0).
+        return.
+    }
+    if op == "ConstructList" {
+        Let mutable li be 0.
+        while li != len(args) {
+            bc_emit_load_reg(bc, code, reg_base + args[li]).
+            li = li + 1.
+        }
+        code.push(32). // OP_MAKE_LIST (0x20)
+        sh_push_u32(code, len(args)).
+        bc_bump_stack(bc, len(args), 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ConstructTuple" {
+        Let mutable ti be 0.
+        while ti != len(args) {
+            bc_emit_load_reg(bc, code, reg_base + args[ti]).
+            ti = ti + 1.
+        }
+        code.push(34). // OP_MAKE_TUPLE (0x22)
+        sh_push_u32(code, len(args)).
+        bc_bump_stack(bc, len(args), 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "TupleAt" {
+        let tfc = bc_intern_str(bc, to_string(ival)).
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        code.push(38). // OP_GET_FIELD (0x26)
+        sh_push_u32(code, tfc).
+        bc_bump_stack(bc, 1, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "IndexGet" || op == "ListAt" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        bc_emit_load_reg(bc, code, reg_base + args[1]).
+        code.push(40). // OP_GET_INDEX (0x28)
+        bc_bump_stack(bc, 2, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "StoreIndex" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        bc_emit_load_reg(bc, code, reg_base + args[1]).
+        bc_emit_load_reg(bc, code, reg_base + args[2]).
+        code.push(41). // OP_SET_INDEX (0x29)
+        bc_bump_stack(bc, 3, 0).
+        return.
+    }
+    if op == "ListLen" {
+        let lc_name = bc_intern_str(bc, "len").
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        code.push(49). // OP_CALL_BUILTIN
+        sh_push_u32(code, lc_name).
+        sh_push_u32(code, 1).
+        bc_bump_stack(bc, 1, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "MatchTag" {
+        let vc = bc_intern_str(bc, sval).
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        code.push(42). // OP_IS_VARIANT (0x2A)
+        sh_push_u32(code, vc).
+        bc_bump_stack(bc, 1, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "ChoiceField" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        code.push(43). // OP_UNWRAP_VARIANT_FIELD (0x2B)
+        sh_push_u32(code, ival).
+        bc_bump_stack(bc, 1, 1).
+        bc_emit_store_or_pop(bc, code, reg_base, dst).
+        return.
+    }
+    if op == "Yield" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        code.push(64). // OP_YIELD (0x40)
+        bc_bump_stack(bc, 1, 0).
+        return.
+    }
+    if op == "Assert" {
+        bc_emit_load_reg(bc, code, reg_base + args[0]).
+        code.push(65). // OP_ASSERT (0x41)
+        code.push(255).
+        code.push(255).
+        code.push(255).
+        code.push(255).
+        bc_bump_stack(bc, 1, 0).
+        return.
+    }
+}
+
+fn emit_ir_bytecode(&mut p: P, borrow ir: IrMod) -> List<Integer> {
+    Let mutable bc be bc_new().
+    Let mutable fn_name_cs be no_ints().
+    Let mutable fn_blocks_raw: List<List<Integer>> be [].
+    Let mutable fn_blocks_term: List<List<Integer>> be [].
+    Let mutable fn_block_counts be no_ints().
+    Let mutable fn_num_regs be no_ints().
+    Let mutable fn_max_stacks be no_ints().
+    Let mutable fn_param_cs: List<List<Integer>> be [].
+
+    Let mutable cap_cs be no_ints().
+    Let mutable cap_i be 0.
+    while cap_i != len(p.caps) {
+        cap_cs.push(bc_intern_str(Mutably borrow bc, Clone p.caps[cap_i])).
+        cap_i = cap_i + 1.
+    }
+
+    Let mutable fi be 0.
+    while fi != len(ir.fns) {
+        let fnc = bc_intern_str(Mutably borrow bc, Clone ir.fns[fi].name).
+        fn_name_cs.push(fnc).
+        Let mutable pcs be no_ints().
+        Let mutable pi be 0.
+        while pi != len(ir.fns[fi].pnames) {
+            pcs.push(bc_intern_str(Mutably borrow bc, Clone ir.fns[fi].pnames[pi])).
+            pi = pi + 1.
+        }
+        fn_param_cs.push(pcs).
+
+        let n_caps = len(ir.fns[fi].cap_tys).
+        let n_params = len(ir.fns[fi].ptypes).
+        let reg_base = n_caps + n_params.
+        let slot_base = reg_base + ir.fns[fi].next_reg.
+        let total_regs = slot_base + len(ir.fns[fi].slot_tys).
+        fn_num_regs.push(total_regs).
+
+        bc.max_stack = 1.
+        let n_blks = len(ir.fns[fi].blocks).
+        fn_block_counts.push(n_blks).
+        Let mutable bi be 0.
+        while bi != n_blks {
+            let bid = ir.fns[fi].blocks[bi].
+            bc.cur_stack = 0.
+            Let mutable code: List<Integer> be [].
+            Let mutable oi be 0.
+            while oi != len(ir.blocks[bid].ops) {
+                bc_emit_op(p, ir, Mutably borrow bc, Mutably borrow code, fi, ir.blocks[bid].ops[oi], n_caps, reg_base, slot_base).
+                oi = oi + 1.
+            }
+            Let mutable tbytes: List<Integer> be [].
+            let term = Clone ir.blocks[bid].term.
+            if term == "Jump" {
+                let tgt = bc_local_block_idx(ir, fi, ir.blocks[bid].succs[0]).
+                tbytes.push(0).
+                sh_push_u32(Mutably borrow tbytes, tgt).
+            } else if term == "Branch" {
+                bc_emit_load_reg(Mutably borrow bc, Mutably borrow code, reg_base + ir.blocks[bid].term_cond).
+                let tb = bc_local_block_idx(ir, fi, ir.blocks[bid].succs[0]).
+                let eb = bc_local_block_idx(ir, fi, ir.blocks[bid].succs[1]).
+                tbytes.push(1).
+                sh_push_u32(Mutably borrow tbytes, tb).
+                sh_push_u32(Mutably borrow tbytes, eb).
+                bc_bump_stack(Mutably borrow bc, 1, 0).
+            } else if term == "Return" {
+                bc_emit_load_reg(Mutably borrow bc, Mutably borrow code, reg_base + ir.blocks[bid].term_val).
+                tbytes.push(3).
+                bc_bump_stack(Mutably borrow bc, 1, 0).
+            } else if term == "ReturnVoid" {
+                tbytes.push(2).
+            } else {
+                tbytes.push(4). // TERM_TRAP
+            }
+            fn_blocks_raw.push(code).
+            fn_blocks_term.push(tbytes).
+            bi = bi + 1.
+        }
+        fn_max_stacks.push(bc.max_stack).
+        fi = fi + 1.
+    }
+
+    Let mutable out: List<Integer> be [].
+    // Magic: "SYLABC\0\0"
+    sh_push_str_bytes(Mutably borrow out, "SYLABC").
+    out.push(0).
+    out.push(0).
+    sh_push_u32(Mutably borrow out, 1). // version
+    sh_push_u32(Mutably borrow out, 0). // flags
+
+    // Const pool
+    sh_push_u32(Mutably borrow out, len(bc.c_tags)).
+    Let mutable ci be 0.
+    while ci != len(bc.c_tags) {
+        let tag = bc.c_tags[ci].
+        out.push(tag).
+        if tag == 1 {
+            sh_push_i64(Mutably borrow out, bc.c_ints[ci]).
+        } else if tag == 2 {
+            let fbs = sh_f64_str_to_ieee_bytes(Clone bc.c_strs[ci]).
+            Let mutable fbi be 0.
+            while fbi != len(fbs) {
+                out.push(fbs[fbi]).
+                fbi = fbi + 1.
+            }
+        } else if tag == 3 {
+            out.push(bc.c_ints[ci]).
+        } else if tag == 4 {
+            sh_push_u32(Mutably borrow out, bc.c_ints[ci]).
+        } else if tag == 5 {
+            let sbs = bytes::to_list(bytes::from_text(Clone bc.c_strs[ci])).
+            sh_push_u32(Mutably borrow out, len(sbs)).
+            Let mutable sbi be 0.
+            while sbi != len(sbs) {
+                out.push(sbs[sbi]).
+                sbi = sbi + 1.
+            }
+        }
+        ci = ci + 1.
+    }
+
+    let main_idx = bc_ir_fn_index(ir, "syla_user_main").
+    sh_push_u32(Mutably borrow out, main_idx).
+    sh_push_u32(Mutably borrow out, len(cap_cs)).
+    Let mutable kci be 0.
+    while kci != len(cap_cs) {
+        sh_push_u32(Mutably borrow out, cap_cs[kci]).
+        kci = kci + 1.
+    }
+
+    sh_push_u32(Mutably borrow out, len(ir.fns)).
+    Let mutable blk_cursor be 0.
+    Let mutable fi2 be 0.
+    while fi2 != len(ir.fns) {
+        sh_push_u32(Mutably borrow out, fn_name_cs[fi2]).
+        let pcs2 = copy_ints(fn_param_cs[fi2]).
+        sh_push_u32(Mutably borrow out, len(pcs2)).
+        Let mutable pi2 be 0.
+        while pi2 != len(pcs2) {
+            sh_push_u32(Mutably borrow out, pcs2[pi2]).
+            pi2 = pi2 + 1.
+        }
+        sh_push_u32(Mutably borrow out, len(ir.fns[fi2].cap_tys)).
+        sh_push_u32(Mutably borrow out, fn_num_regs[fi2]).
+        sh_push_u32(Mutably borrow out, fn_max_stacks[fi2]).
+        let bc_cnt = fn_block_counts[fi2].
+        sh_push_u32(Mutably borrow out, bc_cnt).
+        Let mutable bki be 0.
+        while bki != bc_cnt {
+            let rcode = copy_ints(fn_blocks_raw[blk_cursor]).
+            let tcode = copy_ints(fn_blocks_term[blk_cursor]).
+            sh_push_u32(Mutably borrow out, len(rcode)).
+            Let mutable rci be 0.
+            while rci != len(rcode) {
+                out.push(rcode[rci]).
+                rci = rci + 1.
+            }
+            Let mutable tci be 0.
+            while tci != len(tcode) {
+                out.push(tcode[tci]).
+                tci = tci + 1.
+            }
+            blk_cursor = blk_cursor + 1.
+            bki = bki + 1.
+        }
+        fi2 = fi2 + 1.
+    }
+    return out.
+}
+
+// ---------------------------------------------------------------- self-hosted WASM / WAT backend
+
+fn w_valtype(ty0: String) -> String {
+    if ty0 == "Integer" { return "i64". }
+    if ty0 == "Float" { return "f64". }
+    return "i32".
+}
+
+fn w_valtype_byte(vt: String) -> Integer {
+    if vt == "i32" { return 127. } // 0x7F
+    if vt == "i64" { return 126. } // 0x7E
+    return 124. // f64 0x7C
+}
+
+fn w_uleb(&mut out: List<Integer>, v0: Integer) {
+    Let mutable v be v0.
+    Let mutable go be true.
+    while go {
+        let byte = v % 128.
+        v = v / 128.
+        if v != 0 {
+            out.push(byte + 128).
+        } else {
+            out.push(byte).
+            go = false.
+        }
+    }
+}
+
+fn w_sleb(&mut out: List<Integer>, v0: Integer) {
+    Let mutable v be v0.
+    Let mutable go be true.
+    while go {
+        Let mutable rem be v % 128.
+        Let mutable q be v / 128.
+        if !(rem >= 0) {
+            rem = rem + 128.
+            q = q - 1.
+        }
+        let sign_set = (rem >= 64).
+        if (q == 0 && !sign_set) || (q == -1 && sign_set) {
+            out.push(rem).
+            go = false.
+        } else {
+            out.push(rem + 128).
+            v = q.
+        }
+    }
+}
+
+fn w_intern_str(&mut wm: WMod, s: String) -> Integer {
+    Let mutable i be 0.
+    while i != len(wm.str_keys) {
+        if wm.str_keys[i] == s {
+            return wm.str_offs[i].
+        }
+        i = i + 1.
+    }
+    while (len(wm.data) % 4) != 0 {
+        wm.data.push(0).
+    }
+    let off = len(wm.data).
+    let sbs = bytes::to_list(bytes::from_text(Clone s)).
+    sh_push_u32(Mutably borrow wm.data, len(sbs)).
+    Let mutable bi be 0.
+    while bi != len(sbs) {
+        wm.data.push(sbs[bi]).
+        bi = bi + 1.
+    }
+    wm.data.push(0).
+    wm.str_keys.push(s).
+    wm.str_offs.push(off).
+    return off.
+}
+
+fn w_intern_sig(&mut wm: WMod, params: List<String>, ret: String) -> Integer {
+    Let mutable i be 0.
+    while i != len(wm.sigs) {
+        if wm.sigs[i].ret == ret && len(wm.sigs[i].params) == len(params) {
+            Let mutable match_p be true.
+            Let mutable j be 0.
+            while j != len(params) {
+                if wm.sigs[i].params[j] != params[j] {
+                    match_p = false.
+                }
+                j = j + 1.
+            }
+            if match_p { return i. }
+        }
+        i = i + 1.
+    }
+    let idx = len(wm.sigs).
+    wm.sigs.push(WSig { params: params, ret: ret }).
+    return idx.
+}
+
+fn w_op(op: String, a: Integer, b: Integer, sval: String) -> WOp {
+    return WOp { op: op, a: a, b: b, sval: sval }.
+}
+
+fn wasm_builtin_supported(name: String) -> Boolean {
+    if name == "len" || name == "to_string" { return true. }
+    return false.
+}
+
+fn wasm_method_supported(mname: String, recv_t: String) -> Boolean {
+    if is_list_type(Clone recv_t) {
+        return mname == "len" || mname == "is_empty" || mname == "push" || mname == "pop" || mname == "contains".
+    }
+    if recv_t == "String" {
+        return mname == "len".
+    }
+    if is_option_type(Clone recv_t) || is_result_type(Clone recv_t) {
+        return mname == "is_some" || mname == "is_none" || mname == "is_ok" || mname == "is_err" || mname == "unwrap_or".
+    }
+    return false.
+}
+
+fn wasm_validate_ir(&mut p: P, borrow ir: IrMod) {
+    Let mutable fi be 0.
+    while fi != len(ir.fns) {
+        Let mutable bi be 0.
+        while bi != len(ir.fns[fi].blocks) {
+            let bid = ir.fns[fi].blocks[bi].
+            Let mutable oi be 0.
+            while oi != len(ir.blocks[bid].ops) {
+                let oid = ir.blocks[bid].ops[oi].
+                let op = Clone ir.ops[oid].op.
+                let sval = Clone ir.ops[oid].sval.
+                let sval2 = Clone ir.ops[oid].sval2.
+                let ln = ir.ops[oid].line.
+                let cl = ir.ops[oid].col.
+                if op == "CallExtern" {
+                    diag(p, "E0910", "selfhost wasm/wat target does not support extern FFI call '" + sval + "'", ln, cl).
+                } else if op == "CallBuiltin" {
+                    if !wasm_builtin_supported(Clone sval) {
+                        diag(p, "E0910", "selfhost wasm/wat target does not support builtin '" + sval + "'", ln, cl).
+                    }
+                } else if op == "MethodBuiltin" {
+                    if !wasm_method_supported(Clone sval, Clone sval2) {
+                        diag(p, "E0910", "selfhost wasm/wat target does not support method '" + sval + "' on '" + sval2 + "'", ln, cl).
+                    }
+                } else if op == "IndexGet" {
+                    if !is_list_type(Clone sval2) && sval2 != "String" {
+                        diag(p, "E0910", "selfhost wasm/wat target does not support indexing on '" + sval2 + "'", ln, cl).
+                    }
+                } else if op == "StoreIndex" {
+                    if !is_list_type(Clone sval2) {
+                        diag(p, "E0910", "selfhost wasm/wat target does not support indexed assignment on '" + sval2 + "'", ln, cl).
+                    }
+                } else if op == "BinOp" && sval == "**" {
+                    diag(p, "E0910", "selfhost wasm/wat target does not support power operator '**'", ln, cl).
+                }
+                oi = oi + 1.
+            }
+            bi = bi + 1.
+        }
+        fi = fi + 1.
+    }
+}
+
+fn w_emit_rt_fns(&mut wm: WMod, off_true: Integer, off_false: Integer, off_dot0: Integer, off_nan: Integer, off_minus: Integer, off_some: Integer, off_none: Integer) {
+    // 4: $rt_alloc(size: i32) -> i32
+    Let mutable p4 be no_strs().
+    p4.push("i32").
+    Let mutable l4 be no_strs().
+    l4.push("i32").
+    l4.push("i32").
+    Let mutable o4 be no_wops().
+    o4.push(w_op("local.get", 0, 0, "")).
+    o4.push(w_op("i32.const", 7, 0, "")).
+    o4.push(w_op("i32.add", 0, 0, "")).
+    o4.push(w_op("i32.const", -8, 0, "")).
+    o4.push(w_op("i32.and", 0, 0, "")).
+    o4.push(w_op("local.set", 0, 0, "")).
+    o4.push(w_op("global.get", 0, 0, "")).
+    o4.push(w_op("local.tee", 1, 0, "")).
+    o4.push(w_op("local.get", 0, 0, "")).
+    o4.push(w_op("i32.add", 0, 0, "")).
+    o4.push(w_op("local.tee", 2, 0, "")).
+    o4.push(w_op("memory.size", 0, 0, "")).
+    o4.push(w_op("i32.const", 65536, 0, "")).
+    o4.push(w_op("i32.mul", 0, 0, "")).
+    o4.push(w_op("i32.gt_u", 0, 0, "")).
+    o4.push(w_op("if", 0, 0, "")).
+    o4.push(w_op("local.get", 2, 0, "")).
+    o4.push(w_op("memory.size", 0, 0, "")).
+    o4.push(w_op("i32.const", 65536, 0, "")).
+    o4.push(w_op("i32.mul", 0, 0, "")).
+    o4.push(w_op("i32.sub", 0, 0, "")).
+    o4.push(w_op("i32.const", 65535, 0, "")).
+    o4.push(w_op("i32.add", 0, 0, "")).
+    o4.push(w_op("i32.const", 65536, 0, "")).
+    o4.push(w_op("i32.div_u", 0, 0, "")).
+    o4.push(w_op("memory.grow", 0, 0, "")).
+    o4.push(w_op("i32.const", -1, 0, "")).
+    o4.push(w_op("i32.eq", 0, 0, "")).
+    o4.push(w_op("if", 0, 0, "")).
+    o4.push(w_op("unreachable", 0, 0, "")).
+    o4.push(w_op("end", 0, 0, "")).
+    o4.push(w_op("end", 0, 0, "")).
+    o4.push(w_op("local.get", 2, 0, "")).
+    o4.push(w_op("global.set", 0, 0, "")).
+    o4.push(w_op("local.get", 1, 0, "")).
+    wm.fns.push(WFn { name: "rt_alloc", exp: "", params: p4, locals: l4, ret: "i32", ops: o4 }).
+
+    // 5: $rt_str_eq(a: i32, b: i32) -> i32
+    Let mutable p5 be no_strs().
+    p5.push("i32").
+    p5.push("i32").
+    Let mutable l5 be no_strs().
+    l5.push("i32").
+    l5.push("i32").
+    Let mutable o5 be no_wops().
+    o5.push(w_op("local.get", 0, 0, "")).
+    o5.push(w_op("local.get", 1, 0, "")).
+    o5.push(w_op("i32.eq", 0, 0, "")).
+    o5.push(w_op("if", 0, 0, "")).
+    o5.push(w_op("i32.const", 1, 0, "")).
+    o5.push(w_op("return", 0, 0, "")).
+    o5.push(w_op("end", 0, 0, "")).
+    o5.push(w_op("local.get", 0, 0, "")).
+    o5.push(w_op("i32.load", 0, 0, "")).
+    o5.push(w_op("local.tee", 2, 0, "")).
+    o5.push(w_op("local.get", 1, 0, "")).
+    o5.push(w_op("i32.load", 0, 0, "")).
+    o5.push(w_op("i32.ne", 0, 0, "")).
+    o5.push(w_op("if", 0, 0, "")).
+    o5.push(w_op("i32.const", 0, 0, "")).
+    o5.push(w_op("return", 0, 0, "")).
+    o5.push(w_op("end", 0, 0, "")).
+    o5.push(w_op("i32.const", 0, 0, "")).
+    o5.push(w_op("local.set", 3, 0, "")).
+    o5.push(w_op("block", 0, 0, "")).
+    o5.push(w_op("loop", 0, 0, "")).
+    o5.push(w_op("local.get", 3, 0, "")).
+    o5.push(w_op("local.get", 2, 0, "")).
+    o5.push(w_op("i32.ge_u", 0, 0, "")).
+    o5.push(w_op("br_if", 1, 0, "")).
+    o5.push(w_op("local.get", 0, 0, "")).
+    o5.push(w_op("local.get", 3, 0, "")).
+    o5.push(w_op("i32.add", 0, 0, "")).
+    o5.push(w_op("i32.load8_u", 4, 0, "")).
+    o5.push(w_op("local.get", 1, 0, "")).
+    o5.push(w_op("local.get", 3, 0, "")).
+    o5.push(w_op("i32.add", 0, 0, "")).
+    o5.push(w_op("i32.load8_u", 4, 0, "")).
+    o5.push(w_op("i32.ne", 0, 0, "")).
+    o5.push(w_op("if", 0, 0, "")).
+    o5.push(w_op("i32.const", 0, 0, "")).
+    o5.push(w_op("return", 0, 0, "")).
+    o5.push(w_op("end", 0, 0, "")).
+    o5.push(w_op("local.get", 3, 0, "")).
+    o5.push(w_op("i32.const", 1, 0, "")).
+    o5.push(w_op("i32.add", 0, 0, "")).
+    o5.push(w_op("local.set", 3, 0, "")).
+    o5.push(w_op("br", 0, 0, "")).
+    o5.push(w_op("end", 0, 0, "")).
+    o5.push(w_op("end", 0, 0, "")).
+    o5.push(w_op("i32.const", 1, 0, "")).
+    wm.fns.push(WFn { name: "rt_str_eq", exp: "", params: p5, locals: l5, ret: "i32", ops: o5 }).
+
+    // 6: $rt_str_cat(a: i32, b: i32) -> i32
+    Let mutable p6 be no_strs().
+    p6.push("i32").
+    p6.push("i32").
+    Let mutable l6 be no_strs().
+    l6.push("i32"). // la
+    l6.push("i32"). // lb
+    l6.push("i32"). // dst
+    l6.push("i32"). // i
+    Let mutable o6 be no_wops().
+    o6.push(w_op("local.get", 0, 0, "")).
+    o6.push(w_op("i32.load", 0, 0, "")).
+    o6.push(w_op("local.set", 2, 0, "")).
+    o6.push(w_op("local.get", 1, 0, "")).
+    o6.push(w_op("i32.load", 0, 0, "")).
+    o6.push(w_op("local.set", 3, 0, "")).
+    o6.push(w_op("local.get", 2, 0, "")).
+    o6.push(w_op("local.get", 3, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("i32.const", 5, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("call", 4, 0, "")).
+    o6.push(w_op("local.tee", 4, 0, "")).
+    o6.push(w_op("local.get", 2, 0, "")).
+    o6.push(w_op("local.get", 3, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("i32.store", 0, 0, "")).
+    o6.push(w_op("i32.const", 0, 0, "")).
+    o6.push(w_op("local.set", 5, 0, "")).
+    o6.push(w_op("block", 0, 0, "")).
+    o6.push(w_op("loop", 0, 0, "")).
+    o6.push(w_op("local.get", 5, 0, "")).
+    o6.push(w_op("local.get", 2, 0, "")).
+    o6.push(w_op("i32.ge_u", 0, 0, "")).
+    o6.push(w_op("br_if", 1, 0, "")).
+    o6.push(w_op("local.get", 4, 0, "")).
+    o6.push(w_op("local.get", 5, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("local.get", 0, 0, "")).
+    o6.push(w_op("local.get", 5, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("i32.load8_u", 4, 0, "")).
+    o6.push(w_op("i32.store8", 4, 0, "")).
+    o6.push(w_op("local.get", 5, 0, "")).
+    o6.push(w_op("i32.const", 1, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("local.set", 5, 0, "")).
+    o6.push(w_op("br", 0, 0, "")).
+    o6.push(w_op("end", 0, 0, "")).
+    o6.push(w_op("end", 0, 0, "")).
+    o6.push(w_op("i32.const", 0, 0, "")).
+    o6.push(w_op("local.set", 5, 0, "")).
+    o6.push(w_op("block", 0, 0, "")).
+    o6.push(w_op("loop", 0, 0, "")).
+    o6.push(w_op("local.get", 5, 0, "")).
+    o6.push(w_op("local.get", 3, 0, "")).
+    o6.push(w_op("i32.ge_u", 0, 0, "")).
+    o6.push(w_op("br_if", 1, 0, "")).
+    o6.push(w_op("local.get", 4, 0, "")).
+    o6.push(w_op("local.get", 2, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("local.get", 5, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("local.get", 1, 0, "")).
+    o6.push(w_op("local.get", 5, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("i32.load8_u", 4, 0, "")).
+    o6.push(w_op("i32.store8", 4, 0, "")).
+    o6.push(w_op("local.get", 5, 0, "")).
+    o6.push(w_op("i32.const", 1, 0, "")).
+    o6.push(w_op("i32.add", 0, 0, "")).
+    o6.push(w_op("local.set", 5, 0, "")).
+    o6.push(w_op("br", 0, 0, "")).
+    o6.push(w_op("end", 0, 0, "")).
+    o6.push(w_op("end", 0, 0, "")).
+    o6.push(w_op("local.get", 4, 0, "")).
+    wm.fns.push(WFn { name: "rt_str_cat", exp: "", params: p6, locals: l6, ret: "i32", ops: o6 }).
+
+    // 7: $rt_str_len_chars(s: i32) -> i64 (counts UTF-8 scalar leading bytes)
+    Let mutable p7 be no_strs().
+    p7.push("i32").
+    Let mutable l7 be no_strs().
+    l7.push("i32"). // nbytes
+    l7.push("i32"). // i
+    l7.push("i64"). // count
+    Let mutable o7 be no_wops().
+    o7.push(w_op("local.get", 0, 0, "")).
+    o7.push(w_op("i32.load", 0, 0, "")).
+    o7.push(w_op("local.set", 1, 0, "")).
+    o7.push(w_op("i32.const", 0, 0, "")).
+    o7.push(w_op("local.set", 2, 0, "")).
+    o7.push(w_op("i64.const", 0, 0, "")).
+    o7.push(w_op("local.set", 3, 0, "")).
+    o7.push(w_op("block", 0, 0, "")).
+    o7.push(w_op("loop", 0, 0, "")).
+    o7.push(w_op("local.get", 2, 0, "")).
+    o7.push(w_op("local.get", 1, 0, "")).
+    o7.push(w_op("i32.ge_u", 0, 0, "")).
+    o7.push(w_op("br_if", 1, 0, "")).
+    o7.push(w_op("local.get", 0, 0, "")).
+    o7.push(w_op("local.get", 2, 0, "")).
+    o7.push(w_op("i32.add", 0, 0, "")).
+    o7.push(w_op("i32.load8_u", 4, 0, "")).
+    o7.push(w_op("i32.const", 192, 0, "")).
+    o7.push(w_op("i32.and", 0, 0, "")).
+    o7.push(w_op("i32.const", 128, 0, "")).
+    o7.push(w_op("i32.ne", 0, 0, "")).
+    o7.push(w_op("if", 0, 0, "")).
+    o7.push(w_op("local.get", 3, 0, "")).
+    o7.push(w_op("i64.const", 1, 0, "")).
+    o7.push(w_op("i64.add", 0, 0, "")).
+    o7.push(w_op("local.set", 3, 0, "")).
+    o7.push(w_op("end", 0, 0, "")).
+    o7.push(w_op("local.get", 2, 0, "")).
+    o7.push(w_op("i32.const", 1, 0, "")).
+    o7.push(w_op("i32.add", 0, 0, "")).
+    o7.push(w_op("local.set", 2, 0, "")).
+    o7.push(w_op("br", 0, 0, "")).
+    o7.push(w_op("end", 0, 0, "")).
+    o7.push(w_op("end", 0, 0, "")).
+    o7.push(w_op("local.get", 3, 0, "")).
+    wm.fns.push(WFn { name: "rt_str_len_chars", exp: "", params: p7, locals: l7, ret: "i64", ops: o7 }).
+
+    // 8: $rt_int_to_str(n: i64) -> i32
+    Let mutable p8 be no_strs().
+    p8.push("i64").
+    Let mutable l8 be no_strs().
+    l8.push("i32"). // neg
+    l8.push("i64"). // u
+    l8.push("i32"). // buf (32 bytes scratch)
+    l8.push("i32"). // pos (write backwards from 32)
+    l8.push("i32"). // slen
+    l8.push("i32"). // dst
+    l8.push("i32"). // i
+    Let mutable o8 be no_wops().
+    o8.push(w_op("i32.const", 32, 0, "")).
+    o8.push(w_op("call", 4, 0, "")).
+    o8.push(w_op("local.set", 3, 0, "")).
+    o8.push(w_op("i32.const", 32, 0, "")).
+    o8.push(w_op("local.set", 4, 0, "")).
+    o8.push(w_op("local.get", 0, 0, "")).
+    o8.push(w_op("i64.const", 0, 0, "")).
+    o8.push(w_op("i64.lt_s", 0, 0, "")).
+    o8.push(w_op("if", 0, 0, "")).
+    o8.push(w_op("i32.const", 1, 0, "")).
+    o8.push(w_op("local.set", 1, 0, "")).
+    o8.push(w_op("i64.const", 0, 0, "")).
+    o8.push(w_op("local.get", 0, 0, "")).
+    o8.push(w_op("i64.sub", 0, 0, "")).
+    o8.push(w_op("local.set", 2, 0, "")).
+    o8.push(w_op("else", 0, 0, "")).
+    o8.push(w_op("local.get", 0, 0, "")).
+    o8.push(w_op("local.set", 2, 0, "")).
+    o8.push(w_op("end", 0, 0, "")).
+    o8.push(w_op("block", 0, 0, "")).
+    o8.push(w_op("loop", 0, 0, "")).
+    o8.push(w_op("local.get", 4, 0, "")).
+    o8.push(w_op("i32.const", 1, 0, "")).
+    o8.push(w_op("i32.sub", 0, 0, "")).
+    o8.push(w_op("local.tee", 4, 0, "")).
+    o8.push(w_op("local.get", 3, 0, "")).
+    o8.push(w_op("i32.add", 0, 0, "")).
+    o8.push(w_op("local.get", 2, 0, "")).
+    o8.push(w_op("i64.const", 10, 0, "")).
+    o8.push(w_op("i64.rem_u", 0, 0, "")).
+    o8.push(w_op("i32.wrap_i64", 0, 0, "")).
+    o8.push(w_op("i32.const", 48, 0, "")).
+    o8.push(w_op("i32.add", 0, 0, "")).
+    o8.push(w_op("i32.store8", 0, 0, "")).
+    o8.push(w_op("local.get", 2, 0, "")).
+    o8.push(w_op("i64.const", 10, 0, "")).
+    o8.push(w_op("i64.div_u", 0, 0, "")).
+    o8.push(w_op("local.tee", 2, 0, "")).
+    o8.push(w_op("i64.const", 0, 0, "")).
+    o8.push(w_op("i64.ne", 0, 0, "")).
+    o8.push(w_op("br_if", 0, 0, "")).
+    o8.push(w_op("end", 0, 0, "")).
+    o8.push(w_op("end", 0, 0, "")).
+    o8.push(w_op("local.get", 1, 0, "")).
+    o8.push(w_op("if", 0, 0, "")).
+    o8.push(w_op("local.get", 4, 0, "")).
+    o8.push(w_op("i32.const", 1, 0, "")).
+    o8.push(w_op("i32.sub", 0, 0, "")).
+    o8.push(w_op("local.tee", 4, 0, "")).
+    o8.push(w_op("local.get", 3, 0, "")).
+    o8.push(w_op("i32.add", 0, 0, "")).
+    o8.push(w_op("i32.const", 45, 0, "")).
+    o8.push(w_op("i32.store8", 0, 0, "")).
+    o8.push(w_op("end", 0, 0, "")).
+    o8.push(w_op("i32.const", 32, 0, "")).
+    o8.push(w_op("local.get", 4, 0, "")).
+    o8.push(w_op("i32.sub", 0, 0, "")).
+    o8.push(w_op("local.tee", 5, 0, "")).
+    o8.push(w_op("i32.const", 5, 0, "")).
+    o8.push(w_op("i32.add", 0, 0, "")).
+    o8.push(w_op("call", 4, 0, "")).
+    o8.push(w_op("local.tee", 6, 0, "")).
+    o8.push(w_op("local.get", 5, 0, "")).
+    o8.push(w_op("i32.store", 0, 0, "")).
+    o8.push(w_op("i32.const", 0, 0, "")).
+    o8.push(w_op("local.set", 7, 0, "")).
+    o8.push(w_op("block", 0, 0, "")).
+    o8.push(w_op("loop", 0, 0, "")).
+    o8.push(w_op("local.get", 7, 0, "")).
+    o8.push(w_op("local.get", 5, 0, "")).
+    o8.push(w_op("i32.ge_u", 0, 0, "")).
+    o8.push(w_op("br_if", 1, 0, "")).
+    o8.push(w_op("local.get", 6, 0, "")).
+    o8.push(w_op("local.get", 7, 0, "")).
+    o8.push(w_op("i32.add", 0, 0, "")).
+    o8.push(w_op("local.get", 3, 0, "")).
+    o8.push(w_op("local.get", 4, 0, "")).
+    o8.push(w_op("i32.add", 0, 0, "")).
+    o8.push(w_op("local.get", 7, 0, "")).
+    o8.push(w_op("i32.add", 0, 0, "")).
+    o8.push(w_op("i32.load8_u", 0, 0, "")).
+    o8.push(w_op("i32.store8", 4, 0, "")).
+    o8.push(w_op("local.get", 7, 0, "")).
+    o8.push(w_op("i32.const", 1, 0, "")).
+    o8.push(w_op("i32.add", 0, 0, "")).
+    o8.push(w_op("local.set", 7, 0, "")).
+    o8.push(w_op("br", 0, 0, "")).
+    o8.push(w_op("end", 0, 0, "")).
+    o8.push(w_op("end", 0, 0, "")).
+    o8.push(w_op("local.get", 6, 0, "")).
+    wm.fns.push(WFn { name: "rt_int_to_str", exp: "", params: p8, locals: l8, ret: "i32", ops: o8 }).
+
+    // 9: $rt_bool_to_str(b: i32) -> i32
+    Let mutable p9 be no_strs().
+    p9.push("i32").
+    Let mutable o9 be no_wops().
+    o9.push(w_op("local.get", 0, 0, "")).
+    o9.push(w_op("if", 0, 0, "")).
+    o9.push(w_op("i32.const", off_true, 0, "")).
+    o9.push(w_op("return", 0, 0, "")).
+    o9.push(w_op("end", 0, 0, "")).
+    o9.push(w_op("i32.const", off_false, 0, "")).
+    wm.fns.push(WFn { name: "rt_bool_to_str", exp: "", params: p9, locals: no_strs(), ret: "i32", ops: o9 }).
+
+    // 10: $rt_char_to_str(c: i32) -> i32
+    Let mutable p10 be no_strs().
+    p10.push("i32").
+    Let mutable l10 be no_strs().
+    l10.push("i32").
+    Let mutable o10 be no_wops().
+    o10.push(w_op("i32.const", 12, 0, "")).
+    o10.push(w_op("call", 4, 0, "")).
+    o10.push(w_op("local.set", 1, 0, "")).
+    o10.push(w_op("local.get", 0, 0, "")).
+    o10.push(w_op("i32.const", 128, 0, "")).
+    o10.push(w_op("i32.lt_u", 0, 0, "")).
+    o10.push(w_op("if", 0, 0, "")).
+    o10.push(w_op("local.get", 1, 0, "")).
+    o10.push(w_op("i32.const", 1, 0, "")).
+    o10.push(w_op("i32.store", 0, 0, "")).
+    o10.push(w_op("local.get", 1, 0, "")).
+    o10.push(w_op("local.get", 0, 0, "")).
+    o10.push(w_op("i32.store8", 4, 0, "")).
+    o10.push(w_op("else", 0, 0, "")).
+    o10.push(w_op("local.get", 1, 0, "")).
+    o10.push(w_op("i32.const", 2, 0, "")).
+    o10.push(w_op("i32.store", 0, 0, "")).
+    o10.push(w_op("local.get", 1, 0, "")).
+    o10.push(w_op("i32.const", 192, 0, "")).
+    o10.push(w_op("local.get", 0, 0, "")).
+    o10.push(w_op("i32.const", 6, 0, "")).
+    o10.push(w_op("i32.shr_u", 0, 0, "")).
+    o10.push(w_op("i32.or", 0, 0, "")).
+    o10.push(w_op("i32.store8", 4, 0, "")).
+    o10.push(w_op("local.get", 1, 0, "")).
+    o10.push(w_op("i32.const", 128, 0, "")).
+    o10.push(w_op("local.get", 0, 0, "")).
+    o10.push(w_op("i32.const", 63, 0, "")).
+    o10.push(w_op("i32.and", 0, 0, "")).
+    o10.push(w_op("i32.or", 0, 0, "")).
+    o10.push(w_op("i32.store8", 5, 0, "")).
+    o10.push(w_op("end", 0, 0, "")).
+    o10.push(w_op("local.get", 1, 0, "")).
+    wm.fns.push(WFn { name: "rt_char_to_str", exp: "", params: p10, locals: l10, ret: "i32", ops: o10 }).
+
+    // 11: $rt_f64_to_str(x: f64) -> i32
+    Let mutable p11 be no_strs().
+    p11.push("f64").
+    Let mutable l11 be no_strs().
+    l11.push("i32"). // 1: neg
+    l11.push("i64"). // 2: ip
+    l11.push("f64"). // 3: frac
+    l11.push("i32"). // 4: base_str
+    l11.push("i32"). // 5: fbuf (string header + up to 16 digits)
+    l11.push("i32"). // 6: flen
+    l11.push("i32"). // 7: dig
+    l11.push("i32"). // 8: trim_len
+    Let mutable o11 be no_wops().
+    o11.push(w_op("local.get", 0, 0, "")).
+    o11.push(w_op("local.get", 0, 0, "")).
+    o11.push(w_op("f64.ne", 0, 0, "")).
+    o11.push(w_op("if", 0, 0, "")).
+    o11.push(w_op("i32.const", off_nan, 0, "")).
+    o11.push(w_op("return", 0, 0, "")).
+    o11.push(w_op("end", 0, 0, "")).
+    o11.push(w_op("local.get", 0, 0, "")).
+    o11.push(w_op("f64.const", 0, 0, "0.0")).
+    o11.push(w_op("f64.lt", 0, 0, "")).
+    o11.push(w_op("if", 0, 0, "")).
+    o11.push(w_op("i32.const", 1, 0, "")).
+    o11.push(w_op("local.set", 1, 0, "")).
+    o11.push(w_op("local.get", 0, 0, "")).
+    o11.push(w_op("f64.neg", 0, 0, "")).
+    o11.push(w_op("local.set", 0, 0, "")).
+    o11.push(w_op("end", 0, 0, "")).
+    o11.push(w_op("local.get", 0, 0, "")).
+    o11.push(w_op("i64.trunc_f64_s", 0, 0, "")).
+    o11.push(w_op("local.tee", 2, 0, "")).
+    o11.push(w_op("call", 8, 0, "")).
+    o11.push(w_op("local.set", 4, 0, "")).
+    o11.push(w_op("local.get", 1, 0, "")).
+    o11.push(w_op("if", 0, 0, "")).
+    o11.push(w_op("i32.const", off_minus, 0, "")).
+    o11.push(w_op("local.get", 4, 0, "")).
+    o11.push(w_op("call", 6, 0, "")).
+    o11.push(w_op("local.set", 4, 0, "")).
+    o11.push(w_op("end", 0, 0, "")).
+    o11.push(w_op("local.get", 0, 0, "")).
+    o11.push(w_op("local.get", 2, 0, "")).
+    o11.push(w_op("f64.convert_i64_s", 0, 0, "")).
+    o11.push(w_op("f64.sub", 0, 0, "")).
+    o11.push(w_op("local.tee", 3, 0, "")).
+    o11.push(w_op("f64.const", 0, 0, "0.0")).
+    o11.push(w_op("f64.eq", 0, 0, "")).
+    o11.push(w_op("if", 0, 0, "")).
+    o11.push(w_op("local.get", 4, 0, "")).
+    o11.push(w_op("i32.const", off_dot0, 0, "")).
+    o11.push(w_op("call", 6, 0, "")).
+    o11.push(w_op("return", 0, 0, "")).
+    o11.push(w_op("end", 0, 0, "")).
+    o11.push(w_op("i32.const", 24, 0, "")).
+    o11.push(w_op("call", 4, 0, "")).
+    o11.push(w_op("local.set", 5, 0, "")).
+    o11.push(w_op("local.get", 5, 0, "")).
+    o11.push(w_op("i32.const", 46, 0, "")).
+    o11.push(w_op("i32.store8", 4, 0, "")).
+    o11.push(w_op("i32.const", 1, 0, "")).
+    o11.push(w_op("local.set", 6, 0, "")).
+    o11.push(w_op("block", 0, 0, "")).
+    o11.push(w_op("loop", 0, 0, "")).
+    o11.push(w_op("local.get", 6, 0, "")).
+    o11.push(w_op("i32.const", 12, 0, "")).
+    o11.push(w_op("i32.ge_u", 0, 0, "")).
+    o11.push(w_op("br_if", 1, 0, "")).
+    o11.push(w_op("local.get", 3, 0, "")).
+    o11.push(w_op("f64.const", 0, 0, "10.0")).
+    o11.push(w_op("f64.mul", 0, 0, "")).
+    o11.push(w_op("local.tee", 3, 0, "")).
+    o11.push(w_op("i32.trunc_f64_s", 0, 0, "")).
+    o11.push(w_op("local.tee", 7, 0, "")).
+    o11.push(w_op("f64.convert_i32_s", 0, 0, "")).
+    o11.push(w_op("local.get", 3, 0, "")).
+    o11.push(w_op("f64.sub", 0, 0, "")).
+    o11.push(w_op("f64.neg", 0, 0, "")).
+    o11.push(w_op("local.set", 3, 0, "")).
+    o11.push(w_op("local.get", 5, 0, "")).
+    o11.push(w_op("local.get", 6, 0, "")).
+    o11.push(w_op("i32.add", 0, 0, "")).
+    o11.push(w_op("local.get", 7, 0, "")).
+    o11.push(w_op("i32.const", 48, 0, "")).
+    o11.push(w_op("i32.add", 0, 0, "")).
+    o11.push(w_op("i32.store8", 4, 0, "")).
+    o11.push(w_op("local.get", 6, 0, "")).
+    o11.push(w_op("i32.const", 1, 0, "")).
+    o11.push(w_op("i32.add", 0, 0, "")).
+    o11.push(w_op("local.set", 6, 0, "")).
+    o11.push(w_op("local.get", 3, 0, "")).
+    o11.push(w_op("f64.const", 0, 0, "0.0")).
+    o11.push(w_op("f64.eq", 0, 0, "")).
+    o11.push(w_op("br_if", 1, 0, "")).
+    o11.push(w_op("br", 0, 0, "")).
+    o11.push(w_op("end", 0, 0, "")).
+    o11.push(w_op("end", 0, 0, "")).
+    o11.push(w_op("local.get", 6, 0, "")).
+    o11.push(w_op("local.set", 8, 0, "")).
+    o11.push(w_op("block", 0, 0, "")).
+    o11.push(w_op("loop", 0, 0, "")).
+    o11.push(w_op("local.get", 8, 0, "")).
+    o11.push(w_op("i32.const", 2, 0, "")).
+    o11.push(w_op("i32.le_u", 0, 0, "")).
+    o11.push(w_op("br_if", 1, 0, "")).
+    o11.push(w_op("local.get", 5, 0, "")).
+    o11.push(w_op("local.get", 8, 0, "")).
+    o11.push(w_op("i32.add", 0, 0, "")).
+    o11.push(w_op("i32.load8_u", 3, 0, "")).
+    o11.push(w_op("i32.const", 48, 0, "")).
+    o11.push(w_op("i32.ne", 0, 0, "")).
+    o11.push(w_op("br_if", 1, 0, "")).
+    o11.push(w_op("local.get", 8, 0, "")).
+    o11.push(w_op("i32.const", 1, 0, "")).
+    o11.push(w_op("i32.sub", 0, 0, "")).
+    o11.push(w_op("local.set", 8, 0, "")).
+    o11.push(w_op("br", 0, 0, "")).
+    o11.push(w_op("end", 0, 0, "")).
+    o11.push(w_op("end", 0, 0, "")).
+    o11.push(w_op("local.get", 5, 0, "")).
+    o11.push(w_op("local.get", 8, 0, "")).
+    o11.push(w_op("i32.store", 0, 0, "")).
+    o11.push(w_op("local.get", 4, 0, "")).
+    o11.push(w_op("local.get", 5, 0, "")).
+    o11.push(w_op("call", 6, 0, "")).
+    wm.fns.push(WFn { name: "rt_f64_to_str", exp: "", params: p11, locals: l11, ret: "i32", ops: o11 }).
+
+    // 12: $rt_div_i64(a: i64, b: i64) -> i64
+    Let mutable p12 be no_strs().
+    p12.push("i64").
+    p12.push("i64").
+    Let mutable o12 be no_wops().
+    o12.push(w_op("local.get", 1, 0, "")).
+    o12.push(w_op("i64.eqz", 0, 0, "")).
+    o12.push(w_op("if", 0, 0, "")).
+    o12.push(w_op("unreachable", 0, 0, "")).
+    o12.push(w_op("end", 0, 0, "")).
+    o12.push(w_op("local.get", 0, 0, "")).
+    o12.push(w_op("local.get", 1, 0, "")).
+    o12.push(w_op("i64.div_s", 0, 0, "")).
+    wm.fns.push(WFn { name: "rt_div_i64", exp: "", params: p12, locals: no_strs(), ret: "i64", ops: o12 }).
+
+    // 13: $rt_mod_i64(a: i64, b: i64) -> i64
+    Let mutable p13 be no_strs().
+    p13.push("i64").
+    p13.push("i64").
+    Let mutable o13 be no_wops().
+    o13.push(w_op("local.get", 1, 0, "")).
+    o13.push(w_op("i64.eqz", 0, 0, "")).
+    o13.push(w_op("if", 0, 0, "")).
+    o13.push(w_op("unreachable", 0, 0, "")).
+    o13.push(w_op("end", 0, 0, "")).
+    o13.push(w_op("local.get", 0, 0, "")).
+    o13.push(w_op("local.get", 1, 0, "")).
+    o13.push(w_op("i64.rem_s", 0, 0, "")).
+    wm.fns.push(WFn { name: "rt_mod_i64", exp: "", params: p13, locals: no_strs(), ret: "i64", ops: o13 }).
+
+    // 14: $rt_list_new(cap: i32) -> i32 ([len:i32(0), cap:i32(4), data:i32(8)])
+    Let mutable p14 be no_strs().
+    p14.push("i32").
+    Let mutable l14 be no_strs().
+    l14.push("i32"). // hdr
+    l14.push("i32"). // real_cap
+    Let mutable o14 be no_wops().
+    o14.push(w_op("local.get", 0, 0, "")).
+    o14.push(w_op("i32.const", 4, 0, "")).
+    o14.push(w_op("i32.lt_s", 0, 0, "")).
+    o14.push(w_op("if", 0, 0, "")).
+    o14.push(w_op("i32.const", 4, 0, "")).
+    o14.push(w_op("local.set", 2, 0, "")).
+    o14.push(w_op("else", 0, 0, "")).
+    o14.push(w_op("local.get", 0, 0, "")).
+    o14.push(w_op("local.set", 2, 0, "")).
+    o14.push(w_op("end", 0, 0, "")).
+    o14.push(w_op("i32.const", 16, 0, "")).
+    o14.push(w_op("call", 4, 0, "")).
+    o14.push(w_op("local.tee", 1, 0, "")).
+    o14.push(w_op("i32.const", 0, 0, "")).
+    o14.push(w_op("i32.store", 0, 0, "")).
+    o14.push(w_op("local.get", 1, 0, "")).
+    o14.push(w_op("local.get", 2, 0, "")).
+    o14.push(w_op("i32.store", 4, 0, "")).
+    o14.push(w_op("local.get", 1, 0, "")).
+    o14.push(w_op("local.get", 2, 0, "")).
+    o14.push(w_op("i32.const", 8, 0, "")).
+    o14.push(w_op("i32.mul", 0, 0, "")).
+    o14.push(w_op("call", 4, 0, "")).
+    o14.push(w_op("i32.store", 8, 0, "")).
+    o14.push(w_op("local.get", 1, 0, "")).
+    wm.fns.push(WFn { name: "rt_list_new", exp: "", params: p14, locals: l14, ret: "i32", ops: o14 }).
+
+    // 15: $rt_list_push(lst: i32, val: i64) -> void
+    Let mutable p15 be no_strs().
+    p15.push("i32").
+    p15.push("i64").
+    Let mutable l15 be no_strs().
+    l15.push("i32"). // len
+    l15.push("i32"). // cap
+    l15.push("i32"). // data
+    l15.push("i32"). // ndata
+    l15.push("i32"). // i
+    Let mutable o15 be no_wops().
+    o15.push(w_op("local.get", 0, 0, "")).
+    o15.push(w_op("i32.load", 0, 0, "")).
+    o15.push(w_op("local.set", 2, 0, "")).
+    o15.push(w_op("local.get", 0, 0, "")).
+    o15.push(w_op("i32.load", 4, 0, "")).
+    o15.push(w_op("local.set", 3, 0, "")).
+    o15.push(w_op("local.get", 0, 0, "")).
+    o15.push(w_op("i32.load", 8, 0, "")).
+    o15.push(w_op("local.set", 4, 0, "")).
+    o15.push(w_op("local.get", 2, 0, "")).
+    o15.push(w_op("local.get", 3, 0, "")).
+    o15.push(w_op("i32.ge_u", 0, 0, "")).
+    o15.push(w_op("if", 0, 0, "")).
+    o15.push(w_op("local.get", 3, 0, "")).
+    o15.push(w_op("i32.const", 2, 0, "")).
+    o15.push(w_op("i32.mul", 0, 0, "")).
+    o15.push(w_op("local.tee", 3, 0, "")).
+    o15.push(w_op("i32.const", 8, 0, "")).
+    o15.push(w_op("i32.mul", 0, 0, "")).
+    o15.push(w_op("call", 4, 0, "")).
+    o15.push(w_op("local.set", 5, 0, "")).
+    o15.push(w_op("i32.const", 0, 0, "")).
+    o15.push(w_op("local.set", 6, 0, "")).
+    o15.push(w_op("block", 0, 0, "")).
+    o15.push(w_op("loop", 0, 0, "")).
+    o15.push(w_op("local.get", 6, 0, "")).
+    o15.push(w_op("local.get", 2, 0, "")).
+    o15.push(w_op("i32.ge_u", 0, 0, "")).
+    o15.push(w_op("br_if", 1, 0, "")).
+    o15.push(w_op("local.get", 5, 0, "")).
+    o15.push(w_op("local.get", 6, 0, "")).
+    o15.push(w_op("i32.const", 8, 0, "")).
+    o15.push(w_op("i32.mul", 0, 0, "")).
+    o15.push(w_op("i32.add", 0, 0, "")).
+    o15.push(w_op("local.get", 4, 0, "")).
+    o15.push(w_op("local.get", 6, 0, "")).
+    o15.push(w_op("i32.const", 8, 0, "")).
+    o15.push(w_op("i32.mul", 0, 0, "")).
+    o15.push(w_op("i32.add", 0, 0, "")).
+    o15.push(w_op("i64.load", 0, 0, "")).
+    o15.push(w_op("i64.store", 0, 0, "")).
+    o15.push(w_op("local.get", 6, 0, "")).
+    o15.push(w_op("i32.const", 1, 0, "")).
+    o15.push(w_op("i32.add", 0, 0, "")).
+    o15.push(w_op("local.set", 6, 0, "")).
+    o15.push(w_op("br", 0, 0, "")).
+    o15.push(w_op("end", 0, 0, "")).
+    o15.push(w_op("end", 0, 0, "")).
+    o15.push(w_op("local.get", 5, 0, "")).
+    o15.push(w_op("local.set", 4, 0, "")).
+    o15.push(w_op("local.get", 0, 0, "")).
+    o15.push(w_op("local.get", 3, 0, "")).
+    o15.push(w_op("i32.store", 4, 0, "")).
+    o15.push(w_op("local.get", 0, 0, "")).
+    o15.push(w_op("local.get", 4, 0, "")).
+    o15.push(w_op("i32.store", 8, 0, "")).
+    o15.push(w_op("end", 0, 0, "")).
+    o15.push(w_op("local.get", 4, 0, "")).
+    o15.push(w_op("local.get", 2, 0, "")).
+    o15.push(w_op("i32.const", 8, 0, "")).
+    o15.push(w_op("i32.mul", 0, 0, "")).
+    o15.push(w_op("i32.add", 0, 0, "")).
+    o15.push(w_op("local.get", 1, 0, "")).
+    o15.push(w_op("i64.store", 0, 0, "")).
+    o15.push(w_op("local.get", 0, 0, "")).
+    o15.push(w_op("local.get", 2, 0, "")).
+    o15.push(w_op("i32.const", 1, 0, "")).
+    o15.push(w_op("i32.add", 0, 0, "")).
+    o15.push(w_op("i32.store", 0, 0, "")).
+    wm.fns.push(WFn { name: "rt_list_push", exp: "", params: p15, locals: l15, ret: "", ops: o15 }).
+
+    // 16: $rt_list_get(lst: i32, idx: i64) -> i64
+    Let mutable p16 be no_strs().
+    p16.push("i32").
+    p16.push("i64").
+    Let mutable o16 be no_wops().
+    o16.push(w_op("local.get", 1, 0, "")).
+    o16.push(w_op("i64.const", 0, 0, "")).
+    o16.push(w_op("i64.lt_s", 0, 0, "")).
+    o16.push(w_op("local.get", 1, 0, "")).
+    o16.push(w_op("local.get", 0, 0, "")).
+    o16.push(w_op("i32.load", 0, 0, "")).
+    o16.push(w_op("i64.extend_i32_u", 0, 0, "")).
+    o16.push(w_op("i64.ge_s", 0, 0, "")).
+    o16.push(w_op("i32.or", 0, 0, "")).
+    o16.push(w_op("if", 0, 0, "")).
+    o16.push(w_op("unreachable", 0, 0, "")).
+    o16.push(w_op("end", 0, 0, "")).
+    o16.push(w_op("local.get", 0, 0, "")).
+    o16.push(w_op("i32.load", 8, 0, "")).
+    o16.push(w_op("local.get", 1, 0, "")).
+    o16.push(w_op("i32.wrap_i64", 0, 0, "")).
+    o16.push(w_op("i32.const", 8, 0, "")).
+    o16.push(w_op("i32.mul", 0, 0, "")).
+    o16.push(w_op("i32.add", 0, 0, "")).
+    o16.push(w_op("i64.load", 0, 0, "")).
+    wm.fns.push(WFn { name: "rt_list_get", exp: "", params: p16, locals: no_strs(), ret: "i64", ops: o16 }).
+
+    // 17: $rt_list_set(lst: i32, idx: i64, val: i64) -> void
+    Let mutable p17 be no_strs().
+    p17.push("i32").
+    p17.push("i64").
+    p17.push("i64").
+    Let mutable o17 be no_wops().
+    o17.push(w_op("local.get", 1, 0, "")).
+    o17.push(w_op("i64.const", 0, 0, "")).
+    o17.push(w_op("i64.lt_s", 0, 0, "")).
+    o17.push(w_op("local.get", 1, 0, "")).
+    o17.push(w_op("local.get", 0, 0, "")).
+    o17.push(w_op("i32.load", 0, 0, "")).
+    o17.push(w_op("i64.extend_i32_u", 0, 0, "")).
+    o17.push(w_op("i64.ge_s", 0, 0, "")).
+    o17.push(w_op("i32.or", 0, 0, "")).
+    o17.push(w_op("if", 0, 0, "")).
+    o17.push(w_op("unreachable", 0, 0, "")).
+    o17.push(w_op("end", 0, 0, "")).
+    o17.push(w_op("local.get", 0, 0, "")).
+    o17.push(w_op("i32.load", 8, 0, "")).
+    o17.push(w_op("local.get", 1, 0, "")).
+    o17.push(w_op("i32.wrap_i64", 0, 0, "")).
+    o17.push(w_op("i32.const", 8, 0, "")).
+    o17.push(w_op("i32.mul", 0, 0, "")).
+    o17.push(w_op("i32.add", 0, 0, "")).
+    o17.push(w_op("local.get", 2, 0, "")).
+    o17.push(w_op("i64.store", 0, 0, "")).
+    wm.fns.push(WFn { name: "rt_list_set", exp: "", params: p17, locals: no_strs(), ret: "", ops: o17 }).
+
+    // 18: $rt_list_pop(lst: i32) -> i32 (Choice Option)
+    Let mutable p18 be no_strs().
+    p18.push("i32").
+    Let mutable l18 be no_strs().
+    l18.push("i32"). // len
+    l18.push("i32"). // ch
+    Let mutable o18 be no_wops().
+    o18.push(w_op("local.get", 0, 0, "")).
+    o18.push(w_op("i32.load", 0, 0, "")).
+    o18.push(w_op("local.tee", 1, 0, "")).
+    o18.push(w_op("i32.eqz", 0, 0, "")).
+    o18.push(w_op("if", 0, 0, "")).
+    o18.push(w_op("i32.const", off_none, 0, "")).
+    o18.push(w_op("i32.const", 0, 0, "")).
+    o18.push(w_op("call", 20, 0, "")).
+    o18.push(w_op("return", 0, 0, "")).
+    o18.push(w_op("end", 0, 0, "")).
+    o18.push(w_op("local.get", 1, 0, "")).
+    o18.push(w_op("i32.const", 1, 0, "")).
+    o18.push(w_op("i32.sub", 0, 0, "")).
+    o18.push(w_op("local.set", 1, 0, "")).
+    o18.push(w_op("local.get", 0, 0, "")).
+    o18.push(w_op("local.get", 1, 0, "")).
+    o18.push(w_op("i32.store", 0, 0, "")).
+    o18.push(w_op("i32.const", off_some, 0, "")).
+    o18.push(w_op("i32.const", 1, 0, "")).
+    o18.push(w_op("call", 20, 0, "")).
+    o18.push(w_op("local.tee", 2, 0, "")).
+    o18.push(w_op("local.get", 0, 0, "")).
+    o18.push(w_op("i32.load", 8, 0, "")).
+    o18.push(w_op("local.get", 1, 0, "")).
+    o18.push(w_op("i32.const", 8, 0, "")).
+    o18.push(w_op("i32.mul", 0, 0, "")).
+    o18.push(w_op("i32.add", 0, 0, "")).
+    o18.push(w_op("i64.load", 0, 0, "")).
+    o18.push(w_op("i64.store", 8, 0, "")).
+    o18.push(w_op("local.get", 2, 0, "")).
+    wm.fns.push(WFn { name: "rt_list_pop", exp: "", params: p18, locals: l18, ret: "i32", ops: o18 }).
+
+    // 19: $rt_list_contains(lst: i32, val: i64, is_str: i32) -> i32
+    Let mutable p19 be no_strs().
+    p19.push("i32").
+    p19.push("i64").
+    p19.push("i32").
+    Let mutable l19 be no_strs().
+    l19.push("i32"). // len
+    l19.push("i32"). // data
+    l19.push("i32"). // i
+    l19.push("i64"). // item
+    Let mutable o19 be no_wops().
+    o19.push(w_op("local.get", 0, 0, "")).
+    o19.push(w_op("i32.load", 0, 0, "")).
+    o19.push(w_op("local.set", 3, 0, "")).
+    o19.push(w_op("local.get", 0, 0, "")).
+    o19.push(w_op("i32.load", 8, 0, "")).
+    o19.push(w_op("local.set", 4, 0, "")).
+    o19.push(w_op("i32.const", 0, 0, "")).
+    o19.push(w_op("local.set", 5, 0, "")).
+    o19.push(w_op("block", 0, 0, "")).
+    o19.push(w_op("loop", 0, 0, "")).
+    o19.push(w_op("local.get", 5, 0, "")).
+    o19.push(w_op("local.get", 3, 0, "")).
+    o19.push(w_op("i32.ge_u", 0, 0, "")).
+    o19.push(w_op("br_if", 1, 0, "")).
+    o19.push(w_op("local.get", 4, 0, "")).
+    o19.push(w_op("local.get", 5, 0, "")).
+    o19.push(w_op("i32.const", 8, 0, "")).
+    o19.push(w_op("i32.mul", 0, 0, "")).
+    o19.push(w_op("i32.add", 0, 0, "")).
+    o19.push(w_op("i64.load", 0, 0, "")).
+    o19.push(w_op("local.set", 6, 0, "")).
+    o19.push(w_op("local.get", 2, 0, "")).
+    o19.push(w_op("if", 0, 0, "")).
+    o19.push(w_op("local.get", 6, 0, "")).
+    o19.push(w_op("i32.wrap_i64", 0, 0, "")).
+    o19.push(w_op("local.get", 1, 0, "")).
+    o19.push(w_op("i32.wrap_i64", 0, 0, "")).
+    o19.push(w_op("call", 5, 0, "")).
+    o19.push(w_op("if", 0, 0, "")).
+    o19.push(w_op("i32.const", 1, 0, "")).
+    o19.push(w_op("return", 0, 0, "")).
+    o19.push(w_op("end", 0, 0, "")).
+    o19.push(w_op("else", 0, 0, "")).
+    o19.push(w_op("local.get", 6, 0, "")).
+    o19.push(w_op("local.get", 1, 0, "")).
+    o19.push(w_op("i64.eq", 0, 0, "")).
+    o19.push(w_op("if", 0, 0, "")).
+    o19.push(w_op("i32.const", 1, 0, "")).
+    o19.push(w_op("return", 0, 0, "")).
+    o19.push(w_op("end", 0, 0, "")).
+    o19.push(w_op("end", 0, 0, "")).
+    o19.push(w_op("local.get", 5, 0, "")).
+    o19.push(w_op("i32.const", 1, 0, "")).
+    o19.push(w_op("i32.add", 0, 0, "")).
+    o19.push(w_op("local.set", 5, 0, "")).
+    o19.push(w_op("br", 0, 0, "")).
+    o19.push(w_op("end", 0, 0, "")).
+    o19.push(w_op("end", 0, 0, "")).
+    o19.push(w_op("i32.const", 0, 0, "")).
+    wm.fns.push(WFn { name: "rt_list_contains", exp: "", params: p19, locals: l19, ret: "i32", ops: o19 }).
+
+    // 20: $rt_choice_new(tag_str: i32, payload_count: i32) -> i32
+    Let mutable p20 be no_strs().
+    p20.push("i32").
+    p20.push("i32").
+    Let mutable l20 be no_strs().
+    l20.push("i32").
+    Let mutable o20 be no_wops().
+    o20.push(w_op("i32.const", 8, 0, "")).
+    o20.push(w_op("local.get", 1, 0, "")).
+    o20.push(w_op("i32.const", 8, 0, "")).
+    o20.push(w_op("i32.mul", 0, 0, "")).
+    o20.push(w_op("i32.add", 0, 0, "")).
+    o20.push(w_op("call", 4, 0, "")).
+    o20.push(w_op("local.tee", 2, 0, "")).
+    o20.push(w_op("local.get", 0, 0, "")).
+    o20.push(w_op("i32.store", 0, 0, "")).
+    o20.push(w_op("local.get", 2, 0, "")).
+    o20.push(w_op("local.get", 1, 0, "")).
+    o20.push(w_op("i32.store", 4, 0, "")).
+    o20.push(w_op("local.get", 2, 0, "")).
+    wm.fns.push(WFn { name: "rt_choice_new", exp: "", params: p20, locals: l20, ret: "i32", ops: o20 }).
+
+    // 21: $rt_closure_new(tidx: i32, env: i32) -> i32
+    Let mutable p21 be no_strs().
+    p21.push("i32").
+    p21.push("i32").
+    Let mutable l21 be no_strs().
+    l21.push("i32").
+    Let mutable o21 be no_wops().
+    o21.push(w_op("i32.const", 8, 0, "")).
+    o21.push(w_op("call", 4, 0, "")).
+    o21.push(w_op("local.tee", 2, 0, "")).
+    o21.push(w_op("local.get", 0, 0, "")).
+    o21.push(w_op("i32.store", 0, 0, "")).
+    o21.push(w_op("local.get", 2, 0, "")).
+    o21.push(w_op("local.get", 1, 0, "")).
+    o21.push(w_op("i32.store", 4, 0, "")).
+    o21.push(w_op("local.get", 2, 0, "")).
+    wm.fns.push(WFn { name: "rt_closure_new", exp: "", params: p21, locals: l21, ret: "i32", ops: o21 }).
+}
+
+fn w_emit_load_as_i64(&mut ops: List<WOp>, local_idx: Integer, ty0: String) {
+    let wt = w_valtype(Clone ty0).
+    ops.push(w_op("local.get", local_idx, 0, "")).
+    if wt == "i32" {
+        ops.push(w_op("i64.extend_i32_u", 0, 0, "")).
+    } else if wt == "f64" {
+        ops.push(w_op("i64.reinterpret_f64", 0, 0, "")).
+    }
+}
+
+fn w_emit_i64_to_ty(&mut ops: List<WOp>, ty0: String) {
+    let wt = w_valtype(Clone ty0).
+    if wt == "i32" {
+        ops.push(w_op("i32.wrap_i64", 0, 0, "")).
+    } else if wt == "f64" {
+        ops.push(w_op("f64.reinterpret_i64", 0, 0, "")).
+    }
+}
+
+fn w_emit_store_slot_raw(&mut ops: List<WOp>, ty0: String, offset: Integer) {
+    let wt = w_valtype(Clone ty0).
+    if wt == "i64" {
+        ops.push(w_op("i64.store", offset, 0, "")).
+    } else if wt == "f64" {
+        ops.push(w_op("f64.store", offset, 0, "")).
+    } else {
+        ops.push(w_op("i32.store", offset, 0, "")).
+    }
+}
+
+fn w_emit_load_slot_raw(&mut ops: List<WOp>, ty0: String, offset: Integer) {
+    let wt = w_valtype(Clone ty0).
+    if wt == "i64" {
+        ops.push(w_op("i64.load", offset, 0, "")).
+    } else if wt == "f64" {
+        ops.push(w_op("f64.load", offset, 0, "")).
+    } else {
+        ops.push(w_op("i32.load", offset, 0, "")).
+    }
+}
+
+fn w_table_pos_for_fn(borrow tbl_names: List<String>, fname: String) -> Integer {
+    Let mutable i be 0.
+    while i != len(tbl_names) {
+        if tbl_names[i] == fname { return i. }
+        i = i + 1.
+    }
+    return 0.
+}
+
+fn build_wasm_mod(&mut p: P, borrow ir: IrMod) -> WMod {
+    Let mutable wm be WMod {
+        sigs: no_wsigs(),
+        fns: no_wfns(),
+        table_fns: no_ints(),
+        data: no_ints(),
+        heap_start: 4096,
+        init_pages: 4,
+        str_keys: no_strs(),
+        str_offs: no_ints(),
+    }.
+    // Reserve bytes 0..16 in linear memory so 0 is never a valid allocation.
+    Let mutable zi be 0.
+    while zi != 16 {
+        wm.data.push(0).
+        zi = zi + 1.
+    }
+    let off_true = w_intern_str(Mutably borrow wm, "true").
+    let off_false = w_intern_str(Mutably borrow wm, "false").
+    let off_dot0 = w_intern_str(Mutably borrow wm, ".0").
+    let off_nan = w_intern_str(Mutably borrow wm, "NaN").
+    let off_minus = w_intern_str(Mutably borrow wm, "-").
+    let off_some = w_intern_str(Mutably borrow wm, "Some").
+    let off_none = w_intern_str(Mutably borrow wm, "None").
+    let off_ok = w_intern_str(Mutably borrow wm, "Ok").
+    let off_err = w_intern_str(Mutably borrow wm, "Err").
+    let off_nothing = w_intern_str(Mutably borrow wm, "nothing").
+
+    // Register 4 host import signatures (indices 0..3)
+    Let mutable s_i64 be no_strs().
+    s_i64.push("i64").
+    let u_s0 = w_intern_sig(Mutably borrow wm, s_i64, "").
+    Let mutable s_f64 be no_strs().
+    s_f64.push("f64").
+    let u_s1 = w_intern_sig(Mutably borrow wm, s_f64, "").
+    Let mutable s_i32 be no_strs().
+    s_i32.push("i32").
+    let u_s2 = w_intern_sig(Mutably borrow wm, s_i32, "").
+    Let mutable s_str be no_strs().
+    s_str.push("i32").
+    s_str.push("i32").
+    let u_s3 = w_intern_sig(Mutably borrow wm, s_str, "").
+
+    // Pre-emit runtime helpers (indices 4..21)
+    w_emit_rt_fns(Mutably borrow wm, off_true, off_false, off_dot0, off_nan, off_minus, off_some, off_none).
+
+    let user_fn_base = 4 + len(wm.fns). // = 22
+    // Build table mapping: lambdas first, then fnref wrappers
+    Let mutable tbl_names be no_strs().
+    Let mutable fi_t be 0.
+    while fi_t != len(ir.fns) {
+        if ir.fns[fi_t].is_lambda {
+            tbl_names.push(Clone ir.fns[fi_t].name).
+            wm.table_fns.push(user_fn_base + fi_t).
+        }
+        fi_t = fi_t + 1.
+    }
+    let wrap_base = user_fn_base + len(ir.fns).
+    Let mutable fri be 0.
+    while fri != len(p.fnrefs) {
+        let frname = Clone p.fnrefs[fri].
+        tbl_names.push("wrap_" + Clone frname).
+        wm.table_fns.push(wrap_base + fri).
+        fri = fri + 1.
+    }
+
+    // Compile each IR function
+    Let mutable fi be 0.
+    while fi != len(ir.fns) {
+        let fname = Clone ir.fns[fi].name.
+        let is_lam = ir.fns[fi].is_lambda.
+        let ret_ty = Clone ir.fns[fi].ret_ty.
+        Let mutable w_ret be "".
+        if ret_ty != "Unit" && ret_ty != "" {
+            w_ret = w_valtype(Clone ret_ty).
+        }
+
+        Let mutable f_params be no_strs().
+        if is_lam {
+            f_params.push("i32"). // param 0 = env_ptr
+        }
+        Let mutable pi be 0.
+        while pi != len(ir.fns[fi].ptypes) {
+            f_params.push(w_valtype(Clone ir.fns[fi].ptypes[pi])).
+            pi = pi + 1.
+        }
+        let n_wparams = len(f_params).
+
+        Let mutable f_locals be no_strs().
+        let reg_base = n_wparams.
+        Let mutable ri be 0.
+        while ri != ir.fns[fi].next_reg {
+            f_locals.push(w_valtype(Clone ir.fns[fi].reg_tys[ri])).
+            ri = ri + 1.
+        }
+        let slot_base = reg_base + ir.fns[fi].next_reg.
+        Let mutable sli be 0.
+        while sli != len(ir.fns[fi].slot_tys) {
+            f_locals.push(w_valtype(Clone ir.fns[fi].slot_tys[sli])).
+            sli = sli + 1.
+        }
+        let l_pc = n_wparams + len(f_locals).
+        f_locals.push("i32").
+        let l_tmp_p = n_wparams + len(f_locals).
+        f_locals.push("i32").
+        let l_tmp_i = n_wparams + len(f_locals).
+        f_locals.push("i32").
+        let l_tmp_i64 = n_wparams + len(f_locals).
+        f_locals.push("i64").
+
+        Let mutable ops be no_wops().
+        ops.push(w_op("i32.const", 0, 0, "")).
+        ops.push(w_op("local.set", l_pc, 0, "")).
+        ops.push(w_op("block", 0, 0, "")).
+        ops.push(w_op("loop", 0, 0, "")).
+
+        Let mutable bi be 0.
+        while bi != len(ir.fns[fi].blocks) {
+            let bid = ir.fns[fi].blocks[bi].
+            ops.push(w_op("local.get", l_pc, 0, "")).
+            ops.push(w_op("i32.const", bi, 0, "")).
+            ops.push(w_op("i32.eq", 0, 0, "")).
+            ops.push(w_op("if", 0, 0, "")).
+
+            Let mutable oi be 0.
+            while oi != len(ir.blocks[bid].ops) {
+                let oid = ir.blocks[bid].ops[oi].
+                let op = Clone ir.ops[oid].op.
+                let dst = ir.ops[oid].dst.
+                let oty = Clone ir.ops[oid].ty.
+                let sval = Clone ir.ops[oid].sval.
+                let sval2 = Clone ir.ops[oid].sval2.
+                let ival = ir.ops[oid].ival.
+                let args = copy_ints(ir.ops[oid].args).
+                let atys = copy_strs(ir.ops[oid].arg_tys).
+
+                if op == "Param" {
+                    Let mutable p_loc be ival.
+                    if is_lam { p_loc = 1 + ival. }
+                    ops.push(w_op("local.get", p_loc, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "CapGet" {
+                    ops.push(w_op("local.get", 0, 0, "")).
+                    w_emit_load_slot_raw(Mutably borrow ops, Clone oty, ival * 8).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ConstInt" {
+                    ops.push(w_op("i64.const", ival, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ConstBool" {
+                    Let mutable bval be 0.
+                    if ival != 0 { bval = 1. }
+                    ops.push(w_op("i32.const", bval, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ConstFloat" {
+                    ops.push(w_op("f64.const", 0, 0, sval)).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ConstChar" {
+                    ops.push(w_op("i32.const", sh_char_code(sval), 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ConstStr" {
+                    let soff = w_intern_str(Mutably borrow wm, sval).
+                    ops.push(w_op("i32.const", soff, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ConstUnit" {
+                    ops.push(w_op("i32.const", 0, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ConstVariant" {
+                    let voff = w_intern_str(Mutably borrow wm, sval).
+                    ops.push(w_op("i32.const", voff, 0, "")).
+                    ops.push(w_op("i32.const", 0, 0, "")).
+                    ops.push(w_op("call", 20, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "CopyReg" || op == "OwnOp" {
+                    if oty == "Unit" {
+                        ops.push(w_op("i32.const", 0, 0, "")).
+                    } else {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    }
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "LoadSlot" {
+                    ops.push(w_op("local.get", slot_base + ival, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "StoreSlot" {
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    ops.push(w_op("local.set", slot_base + ival, 0, "")).
+                } else if op == "UnOp" {
+                    if sval == "-" && oty == "Integer" {
+                        ops.push(w_op("i64.const", 0, 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("i64.sub", 0, 0, "")).
+                    } else if sval == "-" && oty == "Float" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("f64.neg", 0, 0, "")).
+                    } else {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("i32.eqz", 0, 0, "")).
+                    }
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "BinOp" {
+                    let lt = Clone atys[0].
+                    if lt == "String" {
+                        if sval == "+" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                            ops.push(w_op("call", 6, 0, "")).
+                        } else if sval == "==" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                            ops.push(w_op("call", 5, 0, "")).
+                        } else {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                            ops.push(w_op("call", 5, 0, "")).
+                            ops.push(w_op("i32.eqz", 0, 0, "")).
+                        }
+                    } else if lt == "Float" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                        if sval == "+" { ops.push(w_op("f64.add", 0, 0, "")). }
+                        else if sval == "-" { ops.push(w_op("f64.sub", 0, 0, "")). }
+                        else if sval == "*" { ops.push(w_op("f64.mul", 0, 0, "")). }
+                        else if sval == "/" { ops.push(w_op("f64.div", 0, 0, "")). }
+                        else if sval == "==" { ops.push(w_op("f64.eq", 0, 0, "")). }
+                        else if sval == "!=" { ops.push(w_op("f64.ne", 0, 0, "")). }
+                        else if sval == "<" { ops.push(w_op("f64.lt", 0, 0, "")). }
+                        else if sval == "<=" { ops.push(w_op("f64.le", 0, 0, "")). }
+                        else if sval == ">" { ops.push(w_op("f64.gt", 0, 0, "")). }
+                        else { ops.push(w_op("f64.ge", 0, 0, "")). }
+                    } else if lt == "Boolean" || lt == "Character" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                        if sval == "==" { ops.push(w_op("i32.eq", 0, 0, "")). }
+                        else if sval == "!=" { ops.push(w_op("i32.ne", 0, 0, "")). }
+                        else if sval == "&&" { ops.push(w_op("i32.and", 0, 0, "")). }
+                        else if sval == "||" { ops.push(w_op("i32.or", 0, 0, "")). }
+                        else if sval == "<" { ops.push(w_op("i32.lt_s", 0, 0, "")). }
+                        else if sval == "<=" { ops.push(w_op("i32.le_s", 0, 0, "")). }
+                        else if sval == ">" { ops.push(w_op("i32.gt_s", 0, 0, "")). }
+                        else { ops.push(w_op("i32.ge_s", 0, 0, "")). }
+                    } else {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                        if sval == "+" { ops.push(w_op("i64.add", 0, 0, "")). }
+                        else if sval == "-" { ops.push(w_op("i64.sub", 0, 0, "")). }
+                        else if sval == "*" { ops.push(w_op("i64.mul", 0, 0, "")). }
+                        else if sval == "/" { ops.push(w_op("call", 12, 0, "")). }
+                        else if sval == "%" { ops.push(w_op("call", 13, 0, "")). }
+                        else if sval == "==" { ops.push(w_op("i64.eq", 0, 0, "")). }
+                        else if sval == "!=" { ops.push(w_op("i64.ne", 0, 0, "")). }
+                        else if sval == "<" { ops.push(w_op("i64.lt_s", 0, 0, "")). }
+                        else if sval == "<=" { ops.push(w_op("i64.le_s", 0, 0, "")). }
+                        else if sval == ">" { ops.push(w_op("i64.gt_s", 0, 0, "")). }
+                        else { ops.push(w_op("i64.ge_s", 0, 0, "")). }
+                    }
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "MakeClosure" {
+                    let tidx = w_table_pos_for_fn(tbl_names, Clone sval).
+                    if len(args) == 0 {
+                        ops.push(w_op("i32.const", tidx, 0, "")).
+                        ops.push(w_op("i32.const", 0, 0, "")).
+                    } else {
+                        ops.push(w_op("i32.const", len(args) * 8, 0, "")).
+                        ops.push(w_op("call", 4, 0, "")).
+                        ops.push(w_op("local.set", l_tmp_p, 0, "")).
+                        Let mutable cap_i be 0.
+                        while cap_i != len(args) {
+                            ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                            ops.push(w_op("local.get", reg_base + args[cap_i], 0, "")).
+                            w_emit_store_slot_raw(Mutably borrow ops, Clone atys[cap_i], cap_i * 8).
+                            cap_i = cap_i + 1.
+                        }
+                        ops.push(w_op("i32.const", tidx, 0, "")).
+                        ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                    }
+                    ops.push(w_op("call", 21, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "MakeFnRef" {
+                    let tidx2 = w_table_pos_for_fn(tbl_names, "wrap_" + Clone sval).
+                    ops.push(w_op("i32.const", tidx2, 0, "")).
+                    ops.push(w_op("i32.const", 0, 0, "")).
+                    ops.push(w_op("call", 21, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "CallIndirect" {
+                    Let mutable ci_ps be no_strs().
+                    ci_ps.push("i32").
+                    Let mutable ci_ret be "".
+                    if oty != "Unit" && oty != "" {
+                        ci_ret = w_valtype(Clone oty).
+                    }
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    ops.push(w_op("local.tee", l_tmp_p, 0, "")).
+                    ops.push(w_op("i32.load", 4, 0, "")). // env_ptr
+                    Let mutable ai_c be 1.
+                    while ai_c != len(args) {
+                        ci_ps.push(w_valtype(Clone atys[ai_c])).
+                        ops.push(w_op("local.get", reg_base + args[ai_c], 0, "")).
+                        ai_c = ai_c + 1.
+                    }
+                    let ci_sig = w_intern_sig(Mutably borrow wm, ci_ps, ci_ret).
+                    ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                    ops.push(w_op("i32.load", 0, 0, "")). // table_idx
+                    ops.push(w_op("call_indirect", ci_sig, 0, "")).
+                    if oty != "Unit" && oty != "" {
+                        ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                    }
+                } else if op == "CallVariant" {
+                    let voff2 = w_intern_str(Mutably borrow wm, sval).
+                    ops.push(w_op("i32.const", voff2, 0, "")).
+                    ops.push(w_op("i32.const", len(args), 0, "")).
+                    ops.push(w_op("call", 20, 0, "")).
+                    ops.push(w_op("local.set", l_tmp_p, 0, "")).
+                    Let mutable pvi be 0.
+                    while pvi != len(args) {
+                        ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[pvi], 0, "")).
+                        w_emit_store_slot_raw(Mutably borrow ops, Clone atys[pvi], 8 + pvi * 8).
+                        pvi = pvi + 1.
+                    }
+                    ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "CallNamed" {
+                    let tfi = bc_ir_fn_index(ir, Clone sval).
+                    Let mutable ai_n be 0.
+                    while ai_n != len(args) {
+                        ops.push(w_op("local.get", reg_base + args[ai_n], 0, "")).
+                        ai_n = ai_n + 1.
+                    }
+                    ops.push(w_op("call", user_fn_base + tfi, 0, "")).
+                    if oty != "Unit" && oty != "" {
+                        ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                    }
+                } else if op == "CallBuiltin" {
+                    let at0 = Clone atys[0].
+                    if sval == "len" {
+                        if at0 == "String" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("call", 7, 0, "")).
+                        } else {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("i32.load", 0, 0, "")).
+                            ops.push(w_op("i64.extend_i32_s", 0, 0, "")).
+                        }
+                    } else if sval == "to_string" {
+                        if at0 == "String" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        } else if at0 == "Integer" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("call", 8, 0, "")).
+                        } else if at0 == "Boolean" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("call", 9, 0, "")).
+                        } else if at0 == "Character" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("call", 10, 0, "")).
+                        } else {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("call", 11, 0, "")).
+                        }
+                    }
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "MethodBuiltin" {
+                    if is_list_type(Clone sval2) {
+                        if sval == "len" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("i32.load", 0, 0, "")).
+                            ops.push(w_op("i64.extend_i32_s", 0, 0, "")).
+                            ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                        } else if sval == "is_empty" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("i32.load", 0, 0, "")).
+                            ops.push(w_op("i32.eqz", 0, 0, "")).
+                            ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                        } else if sval == "push" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            w_emit_load_as_i64(Mutably borrow ops, reg_base + args[1], Clone atys[1]).
+                            ops.push(w_op("call", 15, 0, "")).
+                        } else if sval == "pop" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            ops.push(w_op("call", 18, 0, "")).
+                            ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                        } else if sval == "contains" {
+                            ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                            w_emit_load_as_i64(Mutably borrow ops, reg_base + args[1], Clone atys[1]).
+                            if Clone atys[1] == "String" {
+                                ops.push(w_op("i32.const", 1, 0, "")).
+                            } else {
+                                ops.push(w_op("i32.const", 0, 0, "")).
+                            }
+                            ops.push(w_op("call", 19, 0, "")).
+                            ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                        }
+                    } else if sval2 == "String" && sval == "len" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("call", 7, 0, "")).
+                        ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                    } else if sval == "is_some" || sval == "is_none" || sval == "is_ok" || sval == "is_err" {
+                        Let mutable tag_off be off_some.
+                        if sval == "is_none" { tag_off = off_none. }
+                        else if sval == "is_ok" { tag_off = off_ok. }
+                        else if sval == "is_err" { tag_off = off_err. }
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("i32.load", 0, 0, "")).
+                        ops.push(w_op("i32.const", tag_off, 0, "")).
+                        ops.push(w_op("call", 5, 0, "")).
+                        ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                    } else if sval == "unwrap_or" {
+                        Let mutable ok_tag_off be off_some.
+                        if is_result_type(Clone sval2) { ok_tag_off = off_ok. }
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("i32.load", 0, 0, "")).
+                        ops.push(w_op("i32.const", ok_tag_off, 0, "")).
+                        ops.push(w_op("call", 5, 0, "")).
+                        ops.push(w_op("if", 0, 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        w_emit_load_slot_raw(Mutably borrow ops, Clone oty, 8).
+                        ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                        ops.push(w_op("else", 0, 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                        ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                        ops.push(w_op("end", 0, 0, "")).
+                    }
+                } else if op == "ConstructRec" {
+                    Let mutable alloc_sz be len(args) * 8.
+                    if alloc_sz == 0 { alloc_sz = 8. }
+                    ops.push(w_op("i32.const", alloc_sz, 0, "")).
+                    ops.push(w_op("call", 4, 0, "")).
+                    ops.push(w_op("local.set", l_tmp_p, 0, "")).
+                    Let mutable fri_r be 0.
+                    while fri_r != len(args) {
+                        ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[fri_r], 0, "")).
+                        w_emit_store_slot_raw(Mutably borrow ops, Clone atys[fri_r], fri_r * 8).
+                        fri_r = fri_r + 1.
+                    }
+                    ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "FieldGet" {
+                    let ri_f = rec_index(p, Clone sval2).
+                    let fidx = rec_field(p, ri_f, Clone sval).
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    w_emit_load_slot_raw(Mutably borrow ops, Clone oty, fidx * 8).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "StoreField" {
+                    let ri_sf = rec_index(p, Clone sval2).
+                    let fidx2 = rec_field(p, ri_sf, Clone sval).
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                    w_emit_store_slot_raw(Mutably borrow ops, Clone atys[1], fidx2 * 8).
+                } else if op == "ConstructTuple" {
+                    Let mutable t_sz be len(args) * 8.
+                    if t_sz == 0 { t_sz = 8. }
+                    ops.push(w_op("i32.const", t_sz, 0, "")).
+                    ops.push(w_op("call", 4, 0, "")).
+                    ops.push(w_op("local.set", l_tmp_p, 0, "")).
+                    Let mutable ti_c be 0.
+                    while ti_c != len(args) {
+                        ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[ti_c], 0, "")).
+                        w_emit_store_slot_raw(Mutably borrow ops, Clone atys[ti_c], ti_c * 8).
+                        ti_c = ti_c + 1.
+                    }
+                    ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "TupleAt" {
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    w_emit_load_slot_raw(Mutably borrow ops, Clone oty, ival * 8).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ConstructList" {
+                    ops.push(w_op("i32.const", len(args), 0, "")).
+                    ops.push(w_op("call", 14, 0, "")).
+                    ops.push(w_op("local.set", l_tmp_p, 0, "")).
+                    Let mutable li_c be 0.
+                    while li_c != len(args) {
+                        ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                        w_emit_load_as_i64(Mutably borrow ops, reg_base + args[li_c], Clone atys[li_c]).
+                        ops.push(w_op("call", 15, 0, "")).
+                        li_c = li_c + 1.
+                    }
+                    ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ListLen" {
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    ops.push(w_op("i32.load", 0, 0, "")).
+                    ops.push(w_op("i64.extend_i32_s", 0, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ListAt" || op == "IndexGet" {
+                    if sval2 == "String" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                        ops.push(w_op("i32.wrap_i64", 0, 0, "")).
+                        ops.push(w_op("i32.add", 0, 0, "")).
+                        ops.push(w_op("i32.load8_u", 4, 0, "")).
+                        ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                    } else {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                        ops.push(w_op("call", 16, 0, "")).
+                        w_emit_i64_to_ty(Mutably borrow ops, Clone oty).
+                        ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                    }
+                } else if op == "StoreIndex" {
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    ops.push(w_op("local.get", reg_base + args[1], 0, "")).
+                    w_emit_load_as_i64(Mutably borrow ops, reg_base + args[2], Clone atys[2]).
+                    ops.push(w_op("call", 17, 0, "")).
+                } else if op == "MatchTag" {
+                    let voff_m = w_intern_str(Mutably borrow wm, sval).
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    ops.push(w_op("i32.load", 0, 0, "")).
+                    ops.push(w_op("i32.const", voff_m, 0, "")).
+                    ops.push(w_op("call", 5, 0, "")).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "ChoiceField" {
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    w_emit_load_slot_raw(Mutably borrow ops, Clone oty, 8 + ival * 8).
+                    ops.push(w_op("local.set", reg_base + dst, 0, "")).
+                } else if op == "Yield" {
+                    let yt = Clone atys[0].
+                    if yt == "Integer" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("call", 0, 0, "")).
+                    } else if yt == "Float" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("call", 1, 0, "")).
+                    } else if yt == "Boolean" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("call", 2, 0, "")).
+                    } else if yt == "Character" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("call", 10, 0, "")).
+                        ops.push(w_op("local.tee", l_tmp_p, 0, "")).
+                        ops.push(w_op("i32.const", 4, 0, "")).
+                        ops.push(w_op("i32.add", 0, 0, "")).
+                        ops.push(w_op("local.get", l_tmp_p, 0, "")).
+                        ops.push(w_op("i32.load", 0, 0, "")).
+                        ops.push(w_op("call", 3, 0, "")).
+                    } else if yt == "String" {
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("i32.const", 4, 0, "")).
+                        ops.push(w_op("i32.add", 0, 0, "")).
+                        ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                        ops.push(w_op("i32.load", 0, 0, "")).
+                        ops.push(w_op("call", 3, 0, "")).
+                    } else {
+                        ops.push(w_op("i32.const", off_nothing + 4, 0, "")).
+                        ops.push(w_op("i32.const", 7, 0, "")).
+                        ops.push(w_op("call", 3, 0, "")).
+                    }
+                } else if op == "Assert" {
+                    ops.push(w_op("local.get", reg_base + args[0], 0, "")).
+                    ops.push(w_op("i32.eqz", 0, 0, "")).
+                    ops.push(w_op("if", 0, 0, "")).
+                    ops.push(w_op("unreachable", 0, 0, "")).
+                    ops.push(w_op("end", 0, 0, "")).
+                }
+                oi = oi + 1.
+            }
+
+            let term = Clone ir.blocks[bid].term.
+            if term == "Jump" {
+                let tgt = bc_local_block_idx(ir, fi, ir.blocks[bid].succs[0]).
+                ops.push(w_op("i32.const", tgt, 0, "")).
+                ops.push(w_op("local.set", l_pc, 0, "")).
+                ops.push(w_op("br", 1, 0, "")).
+            } else if term == "Branch" {
+                let tb = bc_local_block_idx(ir, fi, ir.blocks[bid].succs[0]).
+                let eb = bc_local_block_idx(ir, fi, ir.blocks[bid].succs[1]).
+                ops.push(w_op("local.get", reg_base + ir.blocks[bid].term_cond, 0, "")).
+                ops.push(w_op("if", 0, 0, "")).
+                ops.push(w_op("i32.const", tb, 0, "")).
+                ops.push(w_op("local.set", l_pc, 0, "")).
+                ops.push(w_op("else", 0, 0, "")).
+                ops.push(w_op("i32.const", eb, 0, "")).
+                ops.push(w_op("local.set", l_pc, 0, "")).
+                ops.push(w_op("end", 0, 0, "")).
+                ops.push(w_op("br", 1, 0, "")).
+            } else if term == "Return" {
+                ops.push(w_op("local.get", reg_base + ir.blocks[bid].term_val, 0, "")).
+                ops.push(w_op("return", 0, 0, "")).
+            } else if term == "ReturnVoid" {
+                ops.push(w_op("return", 0, 0, "")).
+            } else {
+                ops.push(w_op("unreachable", 0, 0, "")).
+            }
+            ops.push(w_op("end", 0, 0, "")).
+            bi = bi + 1.
+        }
+        ops.push(w_op("br", 1, 0, "")).
+        ops.push(w_op("end", 0, 0, "")).
+        ops.push(w_op("end", 0, 0, "")).
+        if w_ret != "" {
+            ops.push(w_op("unreachable", 0, 0, "")).
+        }
+        wm.fns.push(WFn { name: fname, exp: "", params: f_params, locals: f_locals, ret: w_ret, ops: ops }).
+        fi = fi + 1.
+    }
+
+    // Emit fnref wrapper functions
+    fri = 0.
+    while fri != len(p.fnrefs) {
+        let frname2 = Clone p.fnrefs[fri].
+        let ir_fi = bc_ir_fn_index(ir, Clone frname2).
+        Let mutable wps be no_strs().
+        wps.push("i32"). // unused env_ptr
+        Let mutable wops be no_wops().
+        Let mutable wpi be 0.
+        while wpi != len(ir.fns[ir_fi].ptypes) {
+            wps.push(w_valtype(Clone ir.fns[ir_fi].ptypes[wpi])).
+            wops.push(w_op("local.get", 1 + wpi, 0, "")).
+            wpi = wpi + 1.
+        }
+        Let mutable wret be "".
+        if ir.fns[ir_fi].ret_ty != "Unit" && ir.fns[ir_fi].ret_ty != "" {
+            wret = w_valtype(Clone ir.fns[ir_fi].ret_ty).
+        }
+        wops.push(w_op("call", user_fn_base + ir_fi, 0, "")).
+        wm.fns.push(WFn { name: "wrap_" + Clone frname2, exp: "", params: wps, locals: no_strs(), ret: wret, ops: wops }).
+        fri = fri + 1.
+    }
+
+    // Emit exported `_start` calling `syla_user_main`
+    let main_fi = bc_ir_fn_index(ir, "syla_user_main").
+    Let mutable s_ops be no_wops().
+    s_ops.push(w_op("call", user_fn_base + main_fi, 0, "")).
+    wm.fns.push(WFn { name: "_start", exp: "_start", params: no_strs(), locals: no_strs(), ret: "", ops: s_ops }).
+
+    // Pre-register all function signatures in deterministic order
+    Let mutable rfi be 0.
+    while rfi != len(wm.fns) {
+        let u_sig = w_intern_sig(Mutably borrow wm, copy_strs(wm.fns[rfi].params), Clone wm.fns[rfi].ret).
+        rfi = rfi + 1.
+    }
+
+    while (len(wm.data) % 16) != 0 {
+        wm.data.push(0).
+    }
+    Let mutable hs be len(wm.data).
+    if !(hs >= 4096) { hs = 4096. }
+    wm.heap_start = hs.
+    Let mutable pages be (hs + 65535) / 65536.
+    if !(pages >= 4) { pages = 4. }
+    wm.init_pages = pages.
+    return wm.
+}
+
+fn wasm_fn_name(borrow wm: WMod, idx: Integer) -> String {
+    if idx == 0 { return "syla_yield_i64". }
+    if idx == 1 { return "syla_yield_f64". }
+    if idx == 2 { return "syla_yield_bool". }
+    if idx == 3 { return "syla_yield_str". }
+    return Clone wm.fns[idx - 4].name.
+}
+
+fn wasm_render_wat(borrow wm: WMod) -> String {
+    Let mutable lines be no_strs().
+    lines.push("(module").
+    Let mutable si be 0.
+    while si != len(wm.sigs) {
+        Let mutable ps be "".
+        Let mutable pi be 0.
+        while pi != len(wm.sigs[si].params) {
+            ps = ps + " (param " + Clone wm.sigs[si].params[pi] + ")".
+            pi = pi + 1.
+        }
+        Let mutable rs be "".
+        if wm.sigs[si].ret != "" {
+            rs = " (result " + Clone wm.sigs[si].ret + ")".
+        }
+        lines.push("  (type $t" + to_string(si) + " (func" + ps + rs + "))").
+        si = si + 1.
+    }
+    lines.push("  (import \"env\" \"syla_yield_i64\" (func $syla_yield_i64 (param i64)))").
+    lines.push("  (import \"env\" \"syla_yield_f64\" (func $syla_yield_f64 (param f64)))").
+    lines.push("  (import \"env\" \"syla_yield_bool\" (func $syla_yield_bool (param i32)))").
+    lines.push("  (import \"env\" \"syla_yield_str\" (func $syla_yield_str (param i32) (param i32)))").
+    if len(wm.table_fns) != 0 {
+        lines.push("  (table " + to_string(len(wm.table_fns)) + " funcref)").
+    }
+    lines.push("  (memory (export \"memory\") " + to_string(wm.init_pages) + ")").
+    lines.push("  (global $__heap_ptr (mut i32) (i32.const " + to_string(wm.heap_start) + "))").
+    if len(wm.table_fns) != 0 {
+        Let mutable elms be "".
+        Let mutable ti be 0.
+        while ti != len(wm.table_fns) {
+            elms = elms + " $" + wasm_fn_name(wm, wm.table_fns[ti]).
+            ti = ti + 1.
+        }
+        lines.push("  (elem (i32.const 0)" + elms + ")").
+    }
+    let hex_digits = "0123456789abcdef".
+    Let mutable data_esc be "".
+    Let mutable di be 0.
+    while di != len(wm.data) {
+        let bv = wm.data[di].
+        let hi_n = bv / 16.
+        let lo_n = bv % 16.
+        data_esc = data_esc + "\\" + text::substring(hex_digits, hi_n, hi_n + 1) + text::substring(hex_digits, lo_n, lo_n + 1).
+        di = di + 1.
+    }
+    lines.push("  (data (i32.const 0) \"" + data_esc + "\")").
+
+    Let mutable fi be 0.
+    while fi != len(wm.fns) {
+        Let mutable hdr be "  (func $" + Clone wm.fns[fi].name.
+        if wm.fns[fi].exp != "" {
+            hdr = hdr + " (export \"" + Clone wm.fns[fi].exp + "\")".
+        }
+        Let mutable pi2 be 0.
+        while pi2 != len(wm.fns[fi].params) {
+            hdr = hdr + " (param $l" + to_string(pi2) + " " + Clone wm.fns[fi].params[pi2] + ")".
+            pi2 = pi2 + 1.
+        }
+        if wm.fns[fi].ret != "" {
+            hdr = hdr + " (result " + Clone wm.fns[fi].ret + ")".
+        }
+        lines.push(hdr).
+        let pcnt = len(wm.fns[fi].params).
+        Let mutable li be 0.
+        while li != len(wm.fns[fi].locals) {
+            lines.push("    (local $l" + to_string(pcnt + li) + " " + Clone wm.fns[fi].locals[li] + ")").
+            li = li + 1.
+        }
+        Let mutable oi be 0.
+        while oi != len(wm.fns[fi].ops) {
+            let wop = Clone wm.fns[fi].ops[oi].
+            let opk = Clone wop.op.
+            if opk == "i32.const" || opk == "i64.const" || opk == "br" || opk == "br_if" {
+                lines.push("    " + opk + " " + to_string(wop.a)).
+            } else if opk == "f64.const" {
+                lines.push("    f64.const " + Clone wop.sval).
+            } else if opk == "local.get" || opk == "local.set" || opk == "local.tee" {
+                lines.push("    " + opk + " $l" + to_string(wop.a)).
+            } else if opk == "global.get" || opk == "global.set" {
+                lines.push("    " + opk + " $__heap_ptr").
+            } else if opk == "call" {
+                lines.push("    call $" + wasm_fn_name(wm, wop.a)).
+            } else if opk == "call_indirect" {
+                lines.push("    call_indirect (type $t" + to_string(wop.a) + ")").
+            } else if opk == "i32.load" || opk == "i64.load" || opk == "f64.load" || opk == "i32.load8_u" || opk == "i32.store" || opk == "i64.store" || opk == "f64.store" || opk == "i32.store8" {
+                lines.push("    " + opk + " offset=" + to_string(wop.a)).
+            } else {
+                lines.push("    " + opk).
+            }
+            oi = oi + 1.
+        }
+        lines.push("  )").
+        fi = fi + 1.
+    }
+    lines.push(")").
+    return text::join(lines, "\n") + "\n".
+}
+
+fn w_write_sec(&mut wasm: List<Integer>, sec_id: Integer, borrow payload: List<Integer>) {
+    wasm.push(sec_id).
+    w_uleb(wasm, len(payload)).
+    Let mutable i be 0.
+    while i != len(payload) {
+        wasm.push(payload[i]).
+        i = i + 1.
+    }
+}
+
+fn w_write_str(&mut out: List<Integer>, s: String) {
+    let bs = bytes::to_list(bytes::from_text(s)).
+    w_uleb(out, len(bs)).
+    Let mutable i be 0.
+    while i != len(bs) {
+        out.push(bs[i]).
+        i = i + 1.
+    }
+}
+
+fn w_sig_idx(borrow wm: WMod, borrow params: List<String>, ret: String) -> Integer {
+    Let mutable i be 0.
+    while i != len(wm.sigs) {
+        if wm.sigs[i].ret == ret && len(wm.sigs[i].params) == len(params) {
+            Let mutable ok be true.
+            Let mutable j be 0.
+            while j != len(params) {
+                if wm.sigs[i].params[j] != params[j] { ok = false. }
+                j = j + 1.
+            }
+            if ok { return i. }
+        }
+        i = i + 1.
+    }
+    return 0.
+}
+
+fn w_encode_op(&mut code: List<Integer>, borrow wop: WOp) {
+    let op = Clone wop.op.
+    if op == "unreachable" { code.push(0). return. }
+    if op == "nop" { code.push(1). return. }
+    if op == "block" {
+        code.push(2).
+        code.push(64).
+        return.
+    }
+    if op == "loop" {
+        code.push(3).
+        code.push(64).
+        return.
+    }
+    if op == "if" {
+        code.push(4).
+        code.push(64).
+        return.
+    }
+    if op == "else" { code.push(5). return. }
+    if op == "end" { code.push(11). return. }
+    if op == "br" {
+        code.push(12).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "br_if" {
+        code.push(13).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "return" { code.push(15). return. }
+    if op == "call" {
+        code.push(16).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "call_indirect" {
+        code.push(17).
+        w_uleb(code, wop.a).
+        code.push(0).
+        return.
+    }
+    if op == "drop" { code.push(26). return. }
+    if op == "local.get" {
+        code.push(32).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "local.set" {
+        code.push(33).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "local.tee" {
+        code.push(34).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "global.get" {
+        code.push(35).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "global.set" {
+        code.push(36).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "i32.load" {
+        code.push(40).
+        code.push(0).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "i64.load" {
+        code.push(41).
+        code.push(0).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "f64.load" {
+        code.push(43).
+        code.push(0).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "i32.load8_u" {
+        code.push(45).
+        code.push(0).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "i32.store" {
+        code.push(54).
+        code.push(0).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "i64.store" {
+        code.push(55).
+        code.push(0).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "f64.store" {
+        code.push(57).
+        code.push(0).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "i32.store8" {
+        code.push(58).
+        code.push(0).
+        w_uleb(code, wop.a).
+        return.
+    }
+    if op == "memory.size" {
+        code.push(63).
+        code.push(0).
+        return.
+    }
+    if op == "memory.grow" {
+        code.push(64).
+        code.push(0).
+        return.
+    }
+    if op == "i32.const" {
+        code.push(65).
+        w_sleb(code, wop.a).
+        return.
+    }
+    if op == "i64.const" {
+        code.push(66).
+        w_sleb(code, wop.a).
+        return.
+    }
+    if op == "f64.const" {
+        code.push(68).
+        let fbs = sh_f64_str_to_ieee_bytes(Clone wop.sval).
+        Let mutable fi be 0.
+        while fi != 8 {
+            code.push(fbs[fi]).
+            fi = fi + 1.
+        }
+        return.
+    }
+    if op == "i32.eqz" { code.push(69). return. }
+    if op == "i32.eq" { code.push(70). return. }
+    if op == "i32.ne" { code.push(71). return. }
+    if op == "i32.lt_s" { code.push(72). return. }
+    if op == "i32.lt_u" { code.push(73). return. }
+    if op == "i32.gt_s" { code.push(74). return. }
+    if op == "i32.gt_u" { code.push(75). return. }
+    if op == "i32.le_s" { code.push(76). return. }
+    if op == "i32.le_u" { code.push(77). return. }
+    if op == "i32.ge_s" { code.push(78). return. }
+    if op == "i32.ge_u" { code.push(79). return. }
+    if op == "i64.eqz" { code.push(80). return. }
+    if op == "i64.eq" { code.push(81). return. }
+    if op == "i64.ne" { code.push(82). return. }
+    if op == "i64.lt_s" { code.push(83). return. }
+    if op == "i64.gt_s" { code.push(85). return. }
+    if op == "i64.le_s" { code.push(87). return. }
+    if op == "i64.ge_s" { code.push(89). return. }
+    if op == "f64.eq" { code.push(97). return. }
+    if op == "f64.ne" { code.push(98). return. }
+    if op == "f64.lt" { code.push(99). return. }
+    if op == "f64.gt" { code.push(100). return. }
+    if op == "f64.le" { code.push(101). return. }
+    if op == "f64.ge" { code.push(102). return. }
+    if op == "i32.add" { code.push(106). return. }
+    if op == "i32.sub" { code.push(107). return. }
+    if op == "i32.mul" { code.push(108). return. }
+    if op == "i32.div_u" { code.push(110). return. }
+    if op == "i32.and" { code.push(113). return. }
+    if op == "i32.or" { code.push(114). return. }
+    if op == "i32.shr_u" { code.push(118). return. }
+    if op == "i64.add" { code.push(124). return. }
+    if op == "i64.sub" { code.push(125). return. }
+    if op == "i64.mul" { code.push(126). return. }
+    if op == "i64.div_s" { code.push(127). return. }
+    if op == "i64.div_u" { code.push(128). return. }
+    if op == "i64.rem_s" { code.push(129). return. }
+    if op == "i64.rem_u" { code.push(130). return. }
+    if op == "f64.neg" { code.push(154). return. }
+    if op == "f64.add" { code.push(160). return. }
+    if op == "f64.sub" { code.push(161). return. }
+    if op == "f64.mul" { code.push(162). return. }
+    if op == "f64.div" { code.push(163). return. }
+    if op == "i32.wrap_i64" { code.push(167). return. }
+    if op == "i32.trunc_f64_s" { code.push(170). return. }
+    if op == "i64.extend_i32_s" { code.push(172). return. }
+    if op == "i64.extend_i32_u" { code.push(173). return. }
+    if op == "i64.trunc_f64_s" { code.push(176). return. }
+    if op == "f64.convert_i32_s" { code.push(183). return. }
+    if op == "f64.convert_i64_s" { code.push(185). return. }
+    if op == "i64.reinterpret_f64" { code.push(189). return. }
+    if op == "f64.reinterpret_i64" { code.push(191). return. }
+}
+
+fn wasm_encode_bin(borrow wm: WMod) -> List<Integer> {
+    Let mutable wasm: List<Integer> be [].
+    // Magic + Version 1
+    wasm.push(0).
+    wasm.push(97).
+    wasm.push(115).
+    wasm.push(109).
+    wasm.push(1).
+    wasm.push(0).
+    wasm.push(0).
+    wasm.push(0).
+
+    // 1. Type section
+    Let mutable sec1: List<Integer> be [].
+    w_uleb(Mutably borrow sec1, len(wm.sigs)).
+    Let mutable si be 0.
+    while si != len(wm.sigs) {
+        sec1.push(96). // 0x60
+        w_uleb(Mutably borrow sec1, len(wm.sigs[si].params)).
+        Let mutable pi be 0.
+        while pi != len(wm.sigs[si].params) {
+            sec1.push(w_valtype_byte(Clone wm.sigs[si].params[pi])).
+            pi = pi + 1.
+        }
+        if wm.sigs[si].ret != "" {
+            sec1.push(1).
+            sec1.push(w_valtype_byte(Clone wm.sigs[si].ret)).
+        } else {
+            sec1.push(0).
+        }
+        si = si + 1.
+    }
+    w_write_sec(Mutably borrow wasm, 1, sec1).
+
+    // 2. Import section (4 imports)
+    Let mutable sec2: List<Integer> be [].
+    w_uleb(Mutably borrow sec2, 4).
+    Let mutable imp_names be no_strs().
+    imp_names.push("syla_yield_i64").
+    imp_names.push("syla_yield_f64").
+    imp_names.push("syla_yield_bool").
+    imp_names.push("syla_yield_str").
+    Let mutable ii be 0.
+    while ii != 4 {
+        w_write_str(Mutably borrow sec2, "env").
+        w_write_str(Mutably borrow sec2, Clone imp_names[ii]).
+        sec2.push(0).
+        w_uleb(Mutably borrow sec2, ii).
+        ii = ii + 1.
+    }
+    w_write_sec(Mutably borrow wasm, 2, sec2).
+
+    // 3. Function section
+    Let mutable sec3: List<Integer> be [].
+    w_uleb(Mutably borrow sec3, len(wm.fns)).
+    Let mutable fi be 0.
+    while fi != len(wm.fns) {
+        let tid = w_sig_idx(wm, wm.fns[fi].params, Clone wm.fns[fi].ret).
+        w_uleb(Mutably borrow sec3, tid).
+        fi = fi + 1.
+    }
+    w_write_sec(Mutably borrow wasm, 3, sec3).
+
+    // 4. Table section
+    if len(wm.table_fns) != 0 {
+        Let mutable sec4: List<Integer> be [].
+        w_uleb(Mutably borrow sec4, 1).
+        sec4.push(112). // funcref 0x70
+        sec4.push(0).
+        w_uleb(Mutably borrow sec4, len(wm.table_fns)).
+        w_write_sec(Mutably borrow wasm, 4, sec4).
+    }
+
+    // 5. Memory section
+    Let mutable sec5: List<Integer> be [].
+    w_uleb(Mutably borrow sec5, 1).
+    sec5.push(0).
+    w_uleb(Mutably borrow sec5, wm.init_pages).
+    w_write_sec(Mutably borrow wasm, 5, sec5).
+
+    // 6. Global section ($__heap_ptr)
+    Let mutable sec6: List<Integer> be [].
+    w_uleb(Mutably borrow sec6, 1).
+    sec6.push(127). // i32
+    sec6.push(1).   // mut
+    sec6.push(65).  // i32.const
+    w_sleb(Mutably borrow sec6, wm.heap_start).
+    sec6.push(11).  // end
+    w_write_sec(Mutably borrow wasm, 6, sec6).
+
+    // 7. Export section (memory + _start)
+    Let mutable exp_cnt be 1.
+    Let mutable efi be 0.
+    while efi != len(wm.fns) {
+        if wm.fns[efi].exp != "" { exp_cnt = exp_cnt + 1. }
+        efi = efi + 1.
+    }
+    Let mutable sec7: List<Integer> be [].
+    w_uleb(Mutably borrow sec7, exp_cnt).
+    w_write_str(Mutably borrow sec7, "memory").
+    sec7.push(2).
+    w_uleb(Mutably borrow sec7, 0).
+    efi = 0.
+    while efi != len(wm.fns) {
+        if wm.fns[efi].exp != "" {
+            w_write_str(Mutably borrow sec7, Clone wm.fns[efi].exp).
+            sec7.push(0).
+            w_uleb(Mutably borrow sec7, 4 + efi).
+        }
+        efi = efi + 1.
+    }
+    w_write_sec(Mutably borrow wasm, 7, sec7).
+
+    // 9. Element section
+    if len(wm.table_fns) != 0 {
+        Let mutable sec9: List<Integer> be [].
+        w_uleb(Mutably borrow sec9, 1).
+        w_uleb(Mutably borrow sec9, 0).
+        sec9.push(65). // i32.const 0
+        w_sleb(Mutably borrow sec9, 0).
+        sec9.push(11).
+        w_uleb(Mutably borrow sec9, len(wm.table_fns)).
+        Let mutable ti be 0.
+        while ti != len(wm.table_fns) {
+            w_uleb(Mutably borrow sec9, wm.table_fns[ti]).
+            ti = ti + 1.
+        }
+        w_write_sec(Mutably borrow wasm, 9, sec9).
+    }
+
+    // 10. Code section
+    Let mutable sec10: List<Integer> be [].
+    w_uleb(Mutably borrow sec10, len(wm.fns)).
+    fi = 0.
+    while fi != len(wm.fns) {
+        Let mutable body: List<Integer> be [].
+        Let mutable run_cnts be no_ints().
+        Let mutable run_tys be no_strs().
+        Let mutable li be 0.
+        while li != len(wm.fns[fi].locals) {
+            let lvt = Clone wm.fns[fi].locals[li].
+            if len(run_tys) != 0 && run_tys[len(run_tys) - 1] == lvt {
+                let last_i = len(run_cnts) - 1.
+                run_cnts[last_i] = run_cnts[last_i] + 1.
+            } else {
+                run_cnts.push(1).
+                run_tys.push(lvt).
+            }
+            li = li + 1.
+        }
+        w_uleb(Mutably borrow body, len(run_cnts)).
+        Let mutable ri be 0.
+        while ri != len(run_cnts) {
+            w_uleb(Mutably borrow body, run_cnts[ri]).
+            body.push(w_valtype_byte(Clone run_tys[ri])).
+            ri = ri + 1.
+        }
+        Let mutable oi be 0.
+        while oi != len(wm.fns[fi].ops) {
+            w_encode_op(Mutably borrow body, wm.fns[fi].ops[oi]).
+            oi = oi + 1.
+        }
+        body.push(11). // end func
+        w_uleb(Mutably borrow sec10, len(body)).
+        Let mutable bi be 0.
+        while bi != len(body) {
+            sec10.push(body[bi]).
+            bi = bi + 1.
+        }
+        fi = fi + 1.
+    }
+    w_write_sec(Mutably borrow wasm, 10, sec10).
+
+    // 11. Data section
+    if len(wm.data) != 0 {
+        Let mutable sec11: List<Integer> be [].
+        w_uleb(Mutably borrow sec11, 1).
+        sec11.push(0).
+        sec11.push(65). // i32.const 0
+        w_sleb(Mutably borrow sec11, 0).
+        sec11.push(11).
+        w_uleb(Mutably borrow sec11, len(wm.data)).
+        Let mutable di be 0.
+        while di != len(wm.data) {
+            sec11.push(wm.data[di]).
+            di = di + 1.
+        }
+        w_write_sec(Mutably borrow wasm, 11, sec11).
+    }
+
+    return wasm.
+}
+
 // ---------------------------------------------------------------- driver
 
 fn sh_parent_dir(path: String) -> String {
@@ -11669,6 +14924,8 @@ fn sh_expand_tokens(file_path: String, base_dir: String, &mut ctx: ModCtx, strip
 fn compile_main() -> Integer {
     let args = sys::args().
     Let mutable path be "".
+    Let mutable out_path be "".
+    Let mutable target be "c".
     Let mutable no_opt be false.
     Let mutable emit_ir be false.
     Let mutable run_tests_flag be 0.
@@ -11681,13 +14938,39 @@ fn compile_main() -> Integer {
             emit_ir = true.
         } else if a == "--test" {
             run_tests_flag = 1.
+        } else if a == "-o" || a == "--output" {
+            if ai + 1 >= len(args) {
+                Yield "error[E0001]: missing output path after '" + a + "'".
+                return 1.
+            }
+            ai = ai + 1.
+            out_path = Clone args[ai].
+        } else if text::starts_with(Clone a, "--output=") {
+            out_path = text::substring(Clone a, 9, len(a)).
+        } else if a == "--target" {
+            if ai + 1 >= len(args) {
+                Yield "error[E0001]: missing target after '--target'".
+                return 1.
+            }
+            ai = ai + 1.
+            target = Clone args[ai].
+        } else if text::starts_with(Clone a, "--target=") {
+            target = text::substring(Clone a, 9, len(a)).
         } else if path == "" {
             path = a.
         }
         ai = ai + 1.
     }
+    if target != "c" && target != "wat" && target != "wasm" && target != "bytecode" {
+        Yield "error[E0001]: unknown target '" + target + "' (expected c, wat, wasm, bytecode)".
+        return 1.
+    }
+    if (target == "wasm" || target == "bytecode") && !emit_ir && out_path == "" {
+        Yield "error[E0001]: binary target '" + target + "' requires '-o <output_path>'".
+        return 1.
+    }
     if path == "" {
-        Yield "error[E0001]: usage: syla0c [--no-opt] [--emit-ir] <input.syla>".
+        Yield "error[E0001]: usage: syla0c [--no-opt] [--emit-ir] [--target c|wat|wasm|bytecode] [-o <out>] <input.syla>".
         return 1.
     }
     if !fs::exists(path) {
@@ -11743,11 +15026,88 @@ fn compile_main() -> Integer {
             verify_ir(Mutably borrow p, Mutably borrow ir).
         }
         if len(p.errors) == 0 && emit_ir {
-            Yield format_ir(Mutably borrow ir).
+            let ir_txt = format_ir(Mutably borrow ir).
+            if out_path != "" {
+                match fs::write_file(Clone out_path, ir_txt) {
+                    case Ok(_) => { return 0. }
+                    case Err(ew) => {
+                        Yield "error[E0004]: " + ew.
+                        return 1.
+                    }
+                }.
+            }
+            Yield ir_txt.
             return 0.
         }
-        if len(p.errors) == 0 {
+        if len(p.errors) == 0 && target == "wat" {
+            wasm_validate_ir(Mutably borrow p, ir).
+            if len(p.errors) == 0 {
+                Let mutable wm be build_wasm_mod(Mutably borrow p, ir).
+                let wat_txt = wasm_render_wat(wm).
+                if out_path != "" {
+                    match fs::write_file(Clone out_path, wat_txt) {
+                        case Ok(_) => { return 0. }
+                        case Err(ew2) => {
+                            Yield "error[E0004]: " + ew2.
+                            return 1.
+                        }
+                    }.
+                }
+                Yield wat_txt.
+                return 0.
+            }
+        } else if len(p.errors) == 0 && target == "wasm" {
+            wasm_validate_ir(Mutably borrow p, ir).
+            if len(p.errors) == 0 {
+                Let mutable wm2 be build_wasm_mod(Mutably borrow p, ir).
+                let wbytes_list = wasm_encode_bin(wm2).
+                match bytes::from_list(wbytes_list) {
+                    case Ok(wb) => {
+                        match fs::write_bytes(Clone out_path, wb) {
+                            case Ok(_) => { return 0. }
+                            case Err(ew3) => {
+                                Yield "error[E0004]: " + ew3.
+                                return 1.
+                            }
+                        }.
+                    }
+                    case Err(eb1) => {
+                        Yield "error[E0004]: " + eb1.
+                        return 1.
+                    }
+                }.
+            }
+        } else if len(p.errors) == 0 && target == "bytecode" {
+            bc_validate_ir(Mutably borrow p, ir).
+            if len(p.errors) == 0 {
+                let bbytes_list = emit_ir_bytecode(Mutably borrow p, ir).
+                match bytes::from_list(bbytes_list) {
+                    case Ok(bb_bin) => {
+                        match fs::write_bytes(Clone out_path, bb_bin) {
+                            case Ok(_) => { return 0. }
+                            case Err(ew4) => {
+                                Yield "error[E0004]: " + ew4.
+                                return 1.
+                            }
+                        }.
+                    }
+                    case Err(eb2) => {
+                        Yield "error[E0004]: " + eb2.
+                        return 1.
+                    }
+                }.
+            }
+        } else if len(p.errors) == 0 {
             let out = emit_ir_prog(Mutably borrow p, Mutably borrow ir).
+            if out_path != "" {
+                match fs::write_file(Clone out_path, out) {
+                    case Ok(_) => { return 0. }
+                    case Err(ew5) => {
+                        Yield "error[E0004]: " + ew5.
+                        return 1.
+                    }
+                }.
+            }
             Yield out.
             return 0.
         }

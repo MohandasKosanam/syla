@@ -17,11 +17,11 @@ use pipeline::{
     FormatStyle, compile_file, compile_file_with_manifest, compile_source, format_program,
 };
 use syla_ai_bridge::{OfflineRuleTranslator, suggest_and_verify};
-use syla_codegen::{c99, emit_c_header, native, wasm};
+use syla_codegen::{c99, emit_c_header, native, wasm, x64};
 use syla_opt::OptLevel;
 use syla_stdlib::RuntimePolicy;
 use syla_types::Capability;
-use syla_vm::{execute, run_tests};
+use syla_vm::{bytecode, execute, run_tests};
 
 const VERSION: &str = "1.0.0 (Edition 2026)";
 
@@ -88,9 +88,10 @@ fn run_cli(args: Vec<String>) -> i32 {
             0
         }
         other => {
-            // Allow `syla file.syla` shorthand directly (with legacy `.syl` fallback)
+            // Allow `syla file.syla` / `syla file.sylabc` shorthand directly
             let p = Path::new(other);
-            if syla_diagnostics::is_supported_source_path(p) && p.exists() {
+            let is_bc = p.extension().is_some_and(|e| e == "sylabc");
+            if (syla_diagnostics::is_supported_source_path(p) || is_bc) && p.exists() {
                 cmd_run(&args[1..])
             } else {
                 eprintln!("Unknown command `{}`. Run `syla --help` for usage.", other);
@@ -117,14 +118,14 @@ fn print_help() {
     println!("COMMANDS:");
     println!("  init <name>");
     println!("      Scaffold a new SYLA project (syla.toml, src/main.syla, tests/basic_test.syla, .gitignore)");
-    println!("  run [<file.syla>] [--no-opt] [--deny-capability <Cap>] [-- <args...>]");
-    println!("      Compile and execute a SYLA program (auto-discovers syla.toml upward)");
+    println!("  run [<file.syla|file.sylabc>] [--no-opt] [--deny-capability <Cap>] [-- <args...>]");
+    println!("      Compile and execute a SYLA program or validated .sylabc bytecode");
     println!("  check [<file.syla>] [--diagnostic-format human|json]");
     println!("      Lex, parse, typecheck, and verify ownership/capabilities without running");
-    println!("  build [<file.syla>] [-o <out>] [--target native|native-c|c|wasm|wat|rust|c-header] [--no-opt]");
+    println!("  build [<file.syla>] [-o <out>] [--target native|native-c|c|x64|wasm|wat|bytecode|rust|c-header] [--no-opt]");
     println!("      wasm/wat concurrency requires `--execution-profile single-threaded` (explicit deterministic profile)");
-    println!("      Compile SYLA IR (`native` emits Rust via rustc; `native-c` emits ISO C99 via cc/clang/gcc/cl; `wasm` emits direct binary)");
-    println!("  emit <tokens|ast|ir|ir-opt|wat|c|rust|c-header> <file.syla>");
+    println!("      Compile SYLA IR (`native` via rustc; `native-c` via cc; `x64` direct PE32+/ELF64; `wasm`/`bytecode` binary)");
+    println!("  emit <tokens|ast|ir|ir-opt|wat|c|rust|c-header|bytecode> <file.syla>");
     println!("      Inspect intermediate compiler representations");
     println!("  fmt <file.syla> [--write] [--style preserve|english|conventional]");
     println!("      Format or normalize SYLA source code");
@@ -261,6 +262,23 @@ fn cmd_run(args: &[String]) -> i32 {
 
     if let Some(m) = &manifest {
         m.apply_to_runtime_policy(&mut policy);
+    }
+
+    if target_path.extension().is_some_and(|e| e == "sylabc") {
+        let bytes = match std::fs::read(&target_path) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("Failed to read `{}`: {}", target_path.display(), e);
+                return 1;
+            }
+        };
+        return match bytecode::execute_bytecode(&bytes, policy, true) {
+            Ok(_) => 0,
+            Err(e) => {
+                eprintln!("{}", e);
+                1
+            }
+        };
     }
 
     let unit = match compile_file_with_manifest(&target_path, opt, manifest.as_ref()) {
@@ -473,7 +491,7 @@ fn cmd_build(args: &[String]) -> i32 {
 
     let (target_path, manifest) = match resolve_entry_and_manifest(
         file.as_deref(),
-        "Usage: syla build <file.syla> -o <output> [--target native|native-c|c|wasm|wat|rust|c-header]",
+        "Usage: syla build <file.syla> -o <output> [--target native|native-c|c|x64|x64-pe|x64-elf|x64-obj|wasm|wat|bytecode|rust|c-header]",
     ) {
         Ok(res) => res,
         Err(e) => {
@@ -494,9 +512,13 @@ fn cmd_build(args: &[String]) -> i32 {
     let default_out = match target.as_str() {
         "wasm" => target_path.with_extension("wasm"),
         "wat" => target_path.with_extension("wat"),
+        "bytecode" => target_path.with_extension("sylabc"),
         "c" | "c99" => target_path.with_extension("c"),
         "rust" => target_path.with_extension("rs"),
         "c-header" => target_path.with_extension("h"),
+        "x64-pe" => target_path.with_extension("exe"),
+        "x64-elf" => target_path.with_extension("elf"),
+        "x64-obj" => target_path.with_extension("obj"),
         _ => {
             if cfg!(windows) {
                 target_path.with_extension("exe")
@@ -608,8 +630,84 @@ fn cmd_build(args: &[String]) -> i32 {
                 return 1;
             }
         }
+        "x64" => {
+            if cfg!(windows) {
+                if let Err(e) = x64::compile_x64_pe(&ir, &final_out) {
+                    eprintln!("{}", e);
+                    return 1;
+                }
+            } else {
+                let bytes = match x64::emit_elf64_x86_64(&ir) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        return 1;
+                    }
+                };
+                if let Err(e) = std::fs::write(&final_out, bytes) {
+                    eprintln!("Write failed: {}", e);
+                    return 1;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(
+                        &final_out,
+                        std::fs::Permissions::from_mode(0o755),
+                    );
+                }
+            }
+        }
+        "x64-pe" => {
+            if let Err(e) = x64::compile_x64_pe(&ir, &final_out) {
+                eprintln!("{}", e);
+                return 1;
+            }
+        }
+        "x64-elf" => {
+            let bytes = match x64::emit_elf64_x86_64(&ir) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return 1;
+                }
+            };
+            if let Err(e) = std::fs::write(&final_out, bytes) {
+                eprintln!("Write failed: {}", e);
+                return 1;
+            }
+        }
+        "x64-obj" => {
+            let bytes = match x64::emit_coff_x64_object(&ir) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return 1;
+                }
+            };
+            if let Err(e) = std::fs::write(&final_out, bytes) {
+                eprintln!("Write failed: {}", e);
+                return 1;
+            }
+        }
+        "bytecode" => {
+            let bytes = match bytecode::compile_to_bytecode(&ir) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return 1;
+                }
+            };
+            if let Err(e) = std::fs::write(&final_out, bytes) {
+                eprintln!("Write failed: {}", e);
+                return 1;
+            }
+        }
         other => {
-            eprintln!("Unknown build target `{}` (expected native, native-c, c, wasm, wat, rust, c-header)", other);
+            eprintln!(
+                "Unknown build target `{}` (expected native, native-c, c, x64, x64-pe, x64-elf, x64-obj, wasm, wat, bytecode, rust, c-header)",
+                other
+            );
             return 1;
         }
     }
@@ -660,7 +758,7 @@ fn cmd_cache(args: &[String]) -> i32 {
 
 fn cmd_emit(args: &[String]) -> i32 {
     if args.len() < 2 {
-        eprintln!("Usage: syla emit <tokens|ast|ir|ir-opt|wat|rust|c-header> <file.syla>");
+        eprintln!("Usage: syla emit <tokens|ast|ir|ir-opt|wat|c|rust|c-header|bytecode> <file.syla>");
         return 1;
     }
     let stage = args[0].as_str();
@@ -695,6 +793,13 @@ fn cmd_emit(args: &[String]) -> i32 {
         "c" | "c99" => print!("{}", c99::emit_c99(&ir)),
         "rust" => print!("{}", native::emit_rust(&ir)),
         "c-header" => print!("{}", emit_c_header(&ir, "SYLA_EXPORTS_H")),
+        "bytecode" => match bytecode::compile_to_bytecode(&ir).and_then(|b| bytecode::disassemble_bytecode(&b)) {
+            Ok(dis) => print!("{}", dis),
+            Err(e) => {
+                eprintln!("{}", e);
+                return 1;
+            }
+        },
         other => {
             eprintln!("Unknown emit stage `{}`", other);
             return 1;
