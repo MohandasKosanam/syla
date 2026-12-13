@@ -375,6 +375,7 @@ impl<'a> Parser<'a> {
                     || s.eq_ignore_ascii_case("choice")
                     || s == "To"
                     || s == "mutable"
+                    || s == "async"
                     || s.eq_ignore_ascii_case("constant")
             }
             _ => false,
@@ -460,6 +461,10 @@ impl<'a> Parser<'a> {
             TokenKind::KwRepeat => self.parse_repeat_stmt(start),
             TokenKind::KwFor => self.parse_for_stmt(start),
             TokenKind::KwDefine => self.parse_define_stmt(start),
+            TokenKind::Ident(ref s) if s == "async" && matches!(self.peek_next(), TokenKind::KwFn) => {
+                self.advance(); // async
+                self.parse_fn_decl_with_async(start, true)
+            }
             TokenKind::KwFn => self.parse_fn_decl(start),
             TokenKind::KwStruct => self.parse_struct_decl(start),
             TokenKind::KwEnum => self.parse_enum_decl(start),
@@ -1620,6 +1625,11 @@ impl<'a> Parser<'a> {
             });
         }
 
+        let is_async_fn = matches!(self.peek(), TokenKind::Ident(s) if s.eq_ignore_ascii_case("async"))
+            && matches!(self.peek_next(), TokenKind::Ident(s2) if s2.eq_ignore_ascii_case("function"));
+        if is_async_fn {
+            self.advance(); // async
+        }
         if self.eat_ident_ci("function") {
             let name = self.expect_ident("function name")?;
             let (type_params, mut generic_bounds) = self.parse_type_params_with_bounds();
@@ -1646,6 +1656,7 @@ impl<'a> Parser<'a> {
             return Some(Stmt {
                 kind: StmtKind::FnDecl(FnDecl {
                     name,
+                    is_async: is_async_fn,
                     type_params,
                     generic_bounds,
                     params,
@@ -1704,6 +1715,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::FnDecl(FnDecl {
                 name,
+                is_async: false,
                 type_params,
                 generic_bounds,
                 params,
@@ -1717,6 +1729,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_fn_decl(&mut self, start: Span) -> Option<Stmt> {
+        self.parse_fn_decl_with_async(start, false)
+    }
+
+    fn parse_fn_decl_with_async(&mut self, start: Span, is_async: bool) -> Option<Stmt> {
         self.advance(); // fn
         let name = self.expect_ident("function name")?;
         let (type_params, mut generic_bounds) = self.parse_type_params_with_bounds();
@@ -1737,6 +1753,7 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::FnDecl(FnDecl {
                 name,
+                is_async,
                 type_params,
                 generic_bounds,
                 params,
@@ -3270,6 +3287,29 @@ impl<'a> Parser<'a> {
                         span: start.merge(end),
                     });
                 }
+                if name == "async" && matches!(self.peek(), TokenKind::LBrace) {
+                    let block_start = self.peek_span();
+                    let block = self.parse_async_block(block_start)?;
+                    let span = start.merge(block.span);
+                    let lambda = Expr {
+                        kind: ExprKind::Lambda {
+                            params: Vec::new(),
+                            return_type: None,
+                            body: Box::new(block),
+                        },
+                        span,
+                    };
+                    return Some(Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Path(vec!["__syla_async_block".to_string()]),
+                                span: start,
+                            }),
+                            args: vec![lambda],
+                        },
+                        span,
+                    });
+                }
                 let is_record_lit = matches!(self.peek(), TokenKind::LBrace)
                     && (!self.stop_at_lbrace
                         || (name.chars().next().is_some_and(|c| c.is_uppercase())
@@ -3631,17 +3671,14 @@ impl<'a> Parser<'a> {
                 span,
             });
         }
-        self.expect_token(TokenKind::LBrace, "`{` or `=>`")?;
-        let stmts = self.with_cleared_stop_flags(|p| p.parse_brace_block_stmts())?;
-        let span = start.merge(self.prev_span());
+        let lbr = self.expect_token(TokenKind::LBrace, "`{` or `=>`")?;
+        let block = self.with_cleared_stop_flags(|p| p.finish_brace_block_expr(lbr.span))?;
+        let span = start.merge(block.span);
         Some(Expr {
             kind: ExprKind::Lambda {
                 params,
                 return_type,
-                body: Box::new(Expr {
-                    kind: ExprKind::Block { stmts, tail: None },
-                    span,
-                }),
+                body: Box::new(block),
             },
             span,
         })
@@ -3761,32 +3798,50 @@ impl<'a> Parser<'a> {
                 }
             p.pos = saved;
             p.diagnostics.truncate(saved_diags);
-            let mut stmts = p.parse_brace_block_stmts()?;
-            let mut idx = p.pos.saturating_sub(1); // at RBrace
-            while idx > 0 {
-                idx -= 1;
-                if !matches!(p.tokens[idx].kind, TokenKind::Newline) {
-                    break;
-                }
+            p.finish_brace_block_expr(start)
+        })
+    }
+
+    fn parse_async_block(&mut self, start: Span) -> Option<Expr> {
+        self.advance(); // {
+        if let Some(rbr) = self.eat_token(&TokenKind::RBrace) {
+            return Some(Expr {
+                kind: ExprKind::Block {
+                    stmts: Vec::new(),
+                    tail: None,
+                },
+                span: start.merge(rbr.span),
+            });
+        }
+        self.with_cleared_stop_flags(|p| p.finish_brace_block_expr(start))
+    }
+
+    fn finish_brace_block_expr(&mut self, start: Span) -> Option<Expr> {
+        let mut stmts = self.parse_brace_block_stmts()?;
+        let mut idx = self.pos.saturating_sub(1); // at RBrace
+        while idx > 0 {
+            idx -= 1;
+            if !matches!(self.tokens[idx].kind, TokenKind::Newline) {
+                break;
             }
-            let ended_with_terminator = p
-                .tokens
-                .get(idx)
-                .is_some_and(|t| matches!(t.kind, TokenKind::Dot | TokenKind::Semicolon));
-            let tail = if !ended_with_terminator
-                && matches!(stmts.last().map(|s| &s.kind), Some(StmtKind::Expr(_)))
-            {
-                match stmts.pop() {
-                    Some(Stmt { kind: StmtKind::Expr(e), .. }) => Some(Box::new(e)),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            Some(Expr {
-                kind: ExprKind::Block { stmts, tail },
-                span: start.merge(p.prev_span()),
-            })
+        }
+        let ended_with_terminator = self
+            .tokens
+            .get(idx)
+            .is_some_and(|t| matches!(t.kind, TokenKind::Dot | TokenKind::Semicolon));
+        let tail = if !ended_with_terminator
+            && matches!(stmts.last().map(|s| &s.kind), Some(StmtKind::Expr(_)))
+        {
+            match stmts.pop() {
+                Some(Stmt { kind: StmtKind::Expr(e), .. }) => Some(Box::new(e)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Some(Expr {
+            kind: ExprKind::Block { stmts, tail },
+            span: start.merge(self.prev_span()),
         })
     }
 
@@ -4145,6 +4200,47 @@ End.
                 src,
                 parsed.diagnostics
             );
+        }
+    }
+
+    #[test]
+    fn parses_async_fns_and_blocks_without_breaking_paths() {
+        let src = r#"
+pub async fn step(x: Integer) -> Integer {
+    let f = async {
+        await async::yield_now().
+        x + 1
+    }.
+    await f
+}
+Define async function english_step(x: Integer) returning Integer:
+    Return x + 2.
+End.
+"#;
+        let mut sm = SourceMap::new();
+        let fid = sm.add_file("async_parse.syla", src);
+        let (toks, lex_diags) = tokenize(fid, src);
+        assert!(lex_diags.is_empty(), "lex diags: {:?}", lex_diags);
+        let parsed = parse(&toks);
+        assert!(parsed.diagnostics.is_empty(), "parse diags: {:?}", parsed.diagnostics);
+        assert_eq!(parsed.program.statements.len(), 2);
+        match &parsed.program.statements[0] {
+            Stmt {
+                visibility: Visibility::Public,
+                kind: StmtKind::FnDecl(f),
+                ..
+            } => {
+                assert!(f.is_async);
+                assert_eq!(f.name, "step");
+            }
+            other => panic!("unexpected first stmt: {:?}", other),
+        }
+        match &parsed.program.statements[1].kind {
+            StmtKind::FnDecl(f) => {
+                assert!(f.is_async);
+                assert_eq!(f.name, "english_step");
+            }
+            other => panic!("unexpected second stmt: {:?}", other),
         }
     }
 }

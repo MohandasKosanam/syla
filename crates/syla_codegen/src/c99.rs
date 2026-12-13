@@ -411,6 +411,7 @@ pub fn compile_c99_binary(
         cmd.arg("/nologo")
             .arg("/std:c11")
             .arg("/utf-8")
+            .arg("/W3")
             .arg(opt_flag)
             .arg(format!("/Fo:{}", obj_path.display()))
             .arg(&c_path)
@@ -418,14 +419,18 @@ pub fn compile_c99_binary(
             .output()
     } else {
         let opt_flag = if opt_level > 0 { "-O2" } else { "-O0" };
-        Command::new(&cc_bin)
-            .arg("-std=c99")
+        let mut cmd = Command::new(&cc_bin);
+        cmd.arg("-std=c99")
+            .arg("-Wall")
+            .arg("-Wextra")
             .arg(opt_flag)
             .arg(&c_path)
             .arg("-o")
             .arg(output_path)
-            .arg("-lm")
-            .output()
+            .arg("-lm");
+        #[cfg(not(windows))]
+        cmd.arg("-lpthread");
+        cmd.output()
     }
     .map_err(|e| format!("Failed to invoke `{}`: {}", cc_bin.display(), e))?;
 
@@ -877,7 +882,7 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
             if captures.is_empty() {
                 let _ = writeln!(
                     out,
-                    "            regs[{}] = syla_new_task(syla_dispatch({}, NULL, 0));",
+                    "            regs[{}] = syla_spawn_fn({}, NULL, 0);",
                     dst,
                     c_quote(fn_name)
                 );
@@ -890,7 +895,7 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                 );
                 let _ = writeln!(
                     out,
-                    "              regs[{}] = syla_new_task(syla_dispatch({}, _sp, {})); }}",
+                    "              regs[{}] = syla_spawn_fn({}, _sp, {}); }}",
                     dst,
                     c_quote(fn_name),
                     captures.len()
@@ -920,13 +925,35 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
 }
 
 const C99_RUNTIME: &str = r#"
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#include <windows.h>
+#include <process.h>
+#else
+#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#include <time.h>
+#include <errno.h>
+#endif
 #include <inttypes.h>
 #include <math.h>
+#include <setjmp.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define SYLA_UNUSED __attribute__((unused))
+#else
+#define SYLA_UNUSED
+#endif
 
 typedef enum {
     SYLA_T_UNIT = 0,
@@ -943,7 +970,14 @@ typedef enum {
     SYLA_T_VARIANT,
     SYLA_T_CLOSURE,
     SYLA_T_TASK,
-    SYLA_T_BYTES
+    SYLA_T_BYTES,
+    SYLA_T_CHANNEL,
+    SYLA_T_TASK_SCOPE,
+    SYLA_T_CANCEL_TOKEN,
+    SYLA_T_SIGNAL,
+    SYLA_T_FUTURE,
+    SYLA_T_EXECUTOR,
+    SYLA_T_WAKER
 } SylaTag;
 
 typedef enum {
@@ -966,6 +1000,13 @@ typedef struct SylaClosure SylaClosure;
 typedef struct SylaTask SylaTask;
 typedef struct SylaBytes SylaBytes;
 typedef struct SylaText SylaText;
+typedef struct SylaChannel SylaChannel;
+typedef struct SylaTaskScope SylaTaskScope;
+typedef struct SylaCancelToken SylaCancelToken;
+typedef struct SylaSignal SylaSignal;
+typedef struct SylaFuture SylaFuture;
+typedef struct SylaExecutor SylaExecutor;
+typedef struct SylaWaker SylaWaker;
 
 struct SylaVal {
     SylaTag tag;
@@ -982,6 +1023,13 @@ struct SylaVal {
         SylaClosure *clos;
         SylaTask *task;
         SylaBytes *bytes;
+        SylaChannel *chan;
+        SylaTaskScope *scope;
+        SylaCancelToken *tok;
+        SylaSignal *sig;
+        SylaFuture *fut;
+        SylaExecutor *exec;
+        SylaWaker *waker;
     } u;
 };
 
@@ -991,22 +1039,118 @@ struct SylaMap { size_t len, cap; SylaEntry *entries; };
 struct SylaRecord { char *type_name; size_t len, cap; SylaEntry *fields; };
 struct SylaVariant { char *choice; char *variant; size_t len; SylaVal *payload; };
 struct SylaClosure { char *fn_name; size_t len; SylaVal *captures; };
-struct SylaTask { SylaVal result; };
 struct SylaBytes { size_t len, cap; unsigned char *data; };
 /* Text is length-aware: `len` is authoritative and may include U+0000 bytes.
    `data` is always NUL-terminated at `len` so the C ABI can borrow it directly. */
 struct SylaText { size_t len; char *data; };
 
-static SylaVal syla_dispatch(const char *name, const SylaVal *args, size_t nargs);
-
-static void syla_fail(const char *msg) {
-    fprintf(stderr, "%s\n", msg ? msg : "Runtime error");
-    exit(1);
+#ifdef _WIN32
+typedef CRITICAL_SECTION syla_mutex_t;
+typedef CONDITION_VARIABLE syla_cond_t;
+typedef HANDLE syla_thread_t;
+#define syla_mutex_init(m) InitializeCriticalSection(m)
+#define syla_mutex_destroy(m) DeleteCriticalSection(m)
+#define syla_mutex_lock(m) EnterCriticalSection(m)
+#define syla_mutex_unlock(m) LeaveCriticalSection(m)
+#define syla_cond_init(c) InitializeConditionVariable(c)
+#define syla_cond_destroy(c) ((void)(c))
+#define syla_cond_wait(c, m) SleepConditionVariableCS((c), (m), INFINITE)
+#define syla_cond_timedwait_ms(c, m, ms) SleepConditionVariableCS((c), (m), (DWORD)(ms))
+#define syla_cond_signal(c) WakeConditionVariable(c)
+#define syla_cond_broadcast(c) WakeAllConditionVariable(c)
+#else
+typedef pthread_mutex_t syla_mutex_t;
+typedef pthread_cond_t syla_cond_t;
+typedef pthread_t syla_thread_t;
+#define syla_mutex_init(m) pthread_mutex_init((m), NULL)
+#define syla_mutex_destroy(m) pthread_mutex_destroy(m)
+#define syla_mutex_lock(m) pthread_mutex_lock(m)
+#define syla_mutex_unlock(m) pthread_mutex_unlock(m)
+#define syla_cond_init(c) pthread_cond_init((c), NULL)
+#define syla_cond_destroy(c) pthread_cond_destroy(c)
+#define syla_cond_wait(c, m) pthread_cond_wait((c), (m))
+static SYLA_UNUSED void syla_cond_timedwait_ms(syla_cond_t *c, syla_mutex_t *m, unsigned long ms) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += (time_t)(ms / 1000UL);
+    ts.tv_nsec += (long)((ms % 1000UL) * 1000000UL);
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+    pthread_cond_timedwait(c, m, &ts);
 }
+#define syla_cond_signal(c) pthread_cond_signal(c)
+#define syla_cond_broadcast(c) pthread_cond_broadcast(c)
+#endif
+
+typedef struct SylaReactiveEval {
+    SylaSignal *sig;
+    SylaSignal **deps;
+    size_t deps_len, deps_cap;
+    struct SylaReactiveEval *prev;
+} SylaReactiveEval;
+
+typedef struct {
+    jmp_buf *trap_env;
+    char *trap_msg;
+    SylaCancelToken *cancel_top;
+    SylaExecutor *cur_exec;
+    SylaReactiveEval *eval_top;
+} SylaTls;
+
+static syla_mutex_t syla_global_mu;
+static syla_mutex_t syla_yield_mu;
+static int64_t syla_global_active_tasks = 0;
+
+#ifdef _WIN32
+static INIT_ONCE syla_init_once_flag = INIT_ONCE_STATIC_INIT;
+static DWORD syla_tls_key = TLS_OUT_OF_INDEXES;
+static BOOL CALLBACK syla_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    syla_mutex_init(&syla_global_mu);
+    syla_mutex_init(&syla_yield_mu);
+    syla_tls_key = TlsAlloc();
+    return TRUE;
+}
+static void syla_ensure_init(void) {
+    InitOnceExecuteOnce(&syla_init_once_flag, syla_init_cb, NULL, NULL);
+}
+static SylaTls *syla_get_tls(void) {
+    syla_ensure_init();
+    SylaTls *t = (SylaTls *)TlsGetValue(syla_tls_key);
+    if (!t) {
+        t = (SylaTls *)calloc(1, sizeof(SylaTls));
+        if (!t) { fprintf(stderr, "Out of memory\n"); exit(1); }
+        TlsSetValue(syla_tls_key, t);
+    }
+    return t;
+}
+#else
+static pthread_once_t syla_init_once_flag = PTHREAD_ONCE_INIT;
+static pthread_key_t syla_tls_key;
+static void syla_init_cb(void) {
+    syla_mutex_init(&syla_global_mu);
+    syla_mutex_init(&syla_yield_mu);
+    pthread_key_create(&syla_tls_key, free);
+}
+static void syla_ensure_init(void) {
+    pthread_once(&syla_init_once_flag, syla_init_cb);
+}
+static SylaTls *syla_get_tls(void) {
+    syla_ensure_init();
+    SylaTls *t = (SylaTls *)pthread_getspecific(syla_tls_key);
+    if (!t) {
+        t = (SylaTls *)calloc(1, sizeof(SylaTls));
+        if (!t) { fprintf(stderr, "Out of memory\n"); exit(1); }
+        pthread_setspecific(syla_tls_key, t);
+    }
+    return t;
+}
+#endif
+
+static SylaVal syla_dispatch(const char *name, const SylaVal *args, size_t nargs);
 
 static void *syla_xalloc(size_t n) {
     void *p = malloc(n ? n : 1);
-    if (!p) syla_fail("Out of memory");
+    if (!p) { fprintf(stderr, "Out of memory\n"); exit(1); }
     return p;
 }
 
@@ -1015,6 +1159,16 @@ static char *syla_strdup(const char *s) {
     char *p = (char *)syla_xalloc(len + 1);
     memcpy(p, s ? s : "", len + 1);
     return p;
+}
+
+static void syla_fail(const char *msg) {
+    SylaTls *tls = syla_get_tls();
+    if (tls->trap_env) {
+        tls->trap_msg = syla_strdup(msg ? msg : "Runtime error");
+        longjmp(*tls->trap_env, 1);
+    }
+    fprintf(stderr, "%s\n", msg ? msg : "Runtime error");
+    exit(1);
 }
 
 static SylaVal syla_unit(void) { SylaVal v; v.tag = SYLA_T_UNIT; v.u.i = 0; return v; }
@@ -1198,6 +1352,13 @@ static char *syla_display(SylaVal v) {
             return out;
         }
         case SYLA_T_RECORD: return syla_strdup(v.u.rec->type_name);
+        case SYLA_T_CHANNEL: return syla_strdup("<Channel>");
+        case SYLA_T_TASK_SCOPE: return syla_strdup("<TaskScope>");
+        case SYLA_T_CANCEL_TOKEN: return syla_strdup("<CancellationToken>");
+        case SYLA_T_SIGNAL: return syla_strdup("<Signal>");
+        case SYLA_T_FUTURE: return syla_strdup("<Future>");
+        case SYLA_T_EXECUTOR: return syla_strdup("<FutureExecutor>");
+        case SYLA_T_WAKER: return syla_strdup("<Waker>");
         default: return syla_strdup("<value>");
     }
 }
@@ -1372,18 +1533,8 @@ static SylaVal syla_new_closure(const char *fn_name, const SylaVal *cv, size_t n
     return v;
 }
 
-static SylaVal syla_new_task(SylaVal res) {
-    SylaVal v;
-    v.tag = SYLA_T_TASK;
-    v.u.task = (SylaTask *)syla_xalloc(sizeof(SylaTask));
-    v.u.task->result = res;
-    return v;
-}
-
-static SylaVal syla_task_await(SylaVal task) {
-    if (task.tag != SYLA_T_TASK) return task;
-    return task.u.task->result;
-}
+static SylaVal syla_task_await(SylaVal task);
+static SylaVal syla_spawn_fn(const char *fn_name, const SylaVal *args, size_t nargs);
 
 static SylaVal syla_call_dynamic(SylaVal clos, const SylaVal *args, size_t nargs) {
     if (clos.tag != SYLA_T_CLOSURE) syla_fail("Cannot call non-function");
@@ -1471,6 +1622,13 @@ static bool syla_val_eq(SylaVal a, SylaVal b) {
                 || a.u.var->len != b.u.var->len) return false;
             for (size_t i = 0; i < a.u.var->len; i++) if (!syla_val_eq(a.u.var->payload[i], b.u.var->payload[i])) return false;
             return true;
+        case SYLA_T_CHANNEL: return a.u.chan == b.u.chan;
+        case SYLA_T_TASK_SCOPE: return a.u.scope == b.u.scope;
+        case SYLA_T_CANCEL_TOKEN: return a.u.tok == b.u.tok;
+        case SYLA_T_SIGNAL: return a.u.sig == b.u.sig;
+        case SYLA_T_FUTURE: return a.u.fut == b.u.fut;
+        case SYLA_T_EXECUTOR: return a.u.exec == b.u.exec;
+        case SYLA_T_WAKER: return a.u.waker == b.u.waker;
         default: return false;
     }
 }
@@ -1637,23 +1795,1527 @@ static SylaVal syla_cast(SylaVal v, SylaTag target) {
 }
 
 static void syla_yield(SylaVal v) {
+    syla_ensure_init();
+    syla_mutex_lock(&syla_yield_mu);
     if (v.tag == SYLA_T_STR) {
         /* Write exactly `len` bytes so embedded U+0000 survives, like the VM. */
         if (v.u.text->len) fwrite(v.u.text->data, 1, v.u.text->len, stdout);
         fputc('\n', stdout);
+        fflush(stdout);
+        syla_mutex_unlock(&syla_yield_mu);
         return;
     }
     char *s = syla_display(v);
     printf("%s\n", s);
+    fflush(stdout);
+    syla_mutex_unlock(&syla_yield_mu);
     free(s);
 }
 
+static SYLA_UNUSED FILE *syla_fopen(const char *path, const char *mode) {
+#ifdef _MSC_VER
+    FILE *f = NULL;
+    if (fopen_s(&f, path, mode) != 0) return NULL;
+    return f;
+#else
+    return fopen(path, mode);
+#endif
+}
+
+/* ==== Concurrency, Reactive Signals, and Cooperative Async Runtime ==== */
+
+#define SYLA_MAX_TASKS 1024
+#define SYLA_MAX_CHANNEL_CAP 1000000
+#define SYLA_MAX_ASYNC_STEPS 5000000
+
+typedef struct {
+    syla_cond_t *cv;
+    size_t count;
+} SylaChanWaitEntry;
+
+struct SylaCancelToken {
+    syla_mutex_t mu;
+    bool cancelled;
+    SylaCancelToken *parent;
+    SylaCancelToken **children;
+    size_t children_len, children_cap;
+    SylaWaker **waiters;
+    size_t waiters_len, waiters_cap;
+    SylaChanWaitEntry *chan_cvs;
+    size_t chan_len, chan_cap;
+};
+
+struct SylaChannel {
+    syla_mutex_t mu;
+    syla_cond_t not_empty;
+    syla_cond_t not_full;
+    SylaVal *items;
+    size_t head, len, buf_cap;
+    bool has_bound;
+    size_t bound_cap;
+    bool closed;
+    SylaWaker **recv_waiters;
+    size_t rw_len, rw_cap;
+    SylaWaker **send_waiters;
+    size_t sw_len, sw_cap;
+};
+
+struct SylaTask {
+    syla_mutex_t mu;
+    syla_cond_t cv;
+    syla_thread_t thread;
+    bool has_thread;
+    bool joined;
+    bool done;
+    bool has_err;
+    char *err_msg;
+    SylaVal result;
+    char *fn_name;
+    bool has_clos;
+    SylaVal clos;
+    SylaVal *args;
+    size_t nargs;
+    SylaTaskScope *scope;
+    SylaCancelToken *parent_tok;
+    bool counted;
+};
+
+struct SylaTaskScope {
+    syla_mutex_t mu;
+    SylaCancelToken *token;
+    bool active;
+    bool has_limit;
+    size_t limit;
+    size_t in_flight;
+    SylaTask **children;
+    size_t children_len, children_cap;
+    char *first_error;
+};
+
+struct SylaSignal {
+    int kind; /* 0 = cell, 1 = derive, 2 = computed */
+    bool dirty;
+    bool evaluating;
+    bool disposed;
+    SylaSignal *explicit_dep;
+    SylaVal fn_clos;
+    SylaVal cached_val;
+    SylaSignal **deps;
+    size_t deps_len, deps_cap;
+    SylaSignal **subs;
+    size_t subs_len, subs_cap;
+};
+
+typedef enum {
+    SYLA_FUT_SM = 0,
+    SYLA_FUT_YIELD,
+    SYLA_FUT_READY,
+    SYLA_FUT_CUSTOM,
+    SYLA_FUT_CH_RECV,
+    SYLA_FUT_CH_SEND,
+    SYLA_FUT_JOIN_PAIR,
+    SYLA_FUT_JOIN_ALL,
+    SYLA_FUT_SELECT,
+    SYLA_FUT_WITH_CANCEL,
+    SYLA_FUT_CANCEL_WAIT,
+    SYLA_FUT_JOIN_TASK
+} SylaFutureKind;
+
+typedef struct SylaJoinSlot {
+    syla_mutex_t mu;
+    bool done;
+    bool ok;
+    SylaVal result;
+    char *err_msg;
+    SylaWaker *join_waker;
+} SylaJoinSlot;
+
+struct SylaFuture {
+    syla_mutex_t mu;
+    SylaFutureKind kind;
+    bool cancelled;
+    bool completed;
+    /* StateMachine / Custom */
+    SylaVal clos;
+    SylaVal sm_state;
+    /* YieldNow / ReadyVal */
+    bool flag;
+    SylaVal val;
+    /* ChannelRecv / ChannelSend */
+    SylaChannel *ch;
+    bool has_send_val;
+    /* JoinPair */
+    SylaFuture *a, *b;
+    bool has_a, has_b;
+    SylaVal res_a, res_b;
+    /* JoinAll */
+    SylaFuture **futs;
+    SylaVal *all_res;
+    bool *all_done;
+    size_t all_len;
+    /* WithCancel / CancelWait */
+    SylaFuture *inner;
+    SylaCancelToken *token;
+    /* JoinTask */
+    SylaExecutor *owner_exec;
+    size_t task_id;
+    SylaJoinSlot *slot;
+};
+
+struct SylaWaker {
+    syla_mutex_t mu;
+    size_t wake_count;
+    SylaExecutor *exec;
+    size_t task_id;
+    bool alive;
+};
+
+typedef struct {
+    size_t id;
+    SylaFuture *fut;
+    SylaJoinSlot *slot;
+    SylaWaker *waker;
+    bool in_ready;
+    bool removed;
+} SylaExecTask;
+
+struct SylaExecutor {
+    syla_mutex_t mu;
+    syla_cond_t cv;
+    SylaExecTask **tasks;
+    size_t tasks_len, tasks_cap;
+    size_t *ready_q;
+    size_t rq_head, rq_len, rq_cap;
+    size_t next_id;
+    size_t active_tasks;
+};
+
+typedef SylaVal (*SylaCatchFn)(void *ctx);
+
+static bool syla_try_call(SylaCatchFn fn, void *ctx, SylaVal *out_val, char **out_err) {
+    SylaTls *tls = syla_get_tls();
+    jmp_buf env;
+    jmp_buf *prev_env = tls->trap_env;
+    char *prev_msg = tls->trap_msg;
+    SylaReactiveEval *prev_eval = tls->eval_top;
+    SylaCancelToken *prev_tok = tls->cancel_top;
+    SylaExecutor *prev_exec = tls->cur_exec;
+    tls->trap_env = &env;
+    tls->trap_msg = NULL;
+    if (setjmp(env) == 0) {
+        SylaVal r = fn(ctx);
+        tls->trap_env = prev_env;
+        tls->trap_msg = prev_msg;
+        *out_val = r;
+        return true;
+    } else {
+        while (tls->eval_top != prev_eval) {
+            SylaReactiveEval *e = tls->eval_top;
+            tls->eval_top = e->prev;
+            if (e->sig) e->sig->evaluating = false;
+            free(e->deps);
+            free(e);
+        }
+        tls->cancel_top = prev_tok;
+        tls->cur_exec = prev_exec;
+        *out_err = tls->trap_msg ? tls->trap_msg : syla_strdup("Runtime error");
+        tls->trap_env = prev_env;
+        tls->trap_msg = prev_msg;
+        return false;
+    }
+}
+
+typedef struct {
+    SylaVal clos;
+    const SylaVal *args;
+    size_t nargs;
+} SylaClosCallCtx;
+
+static SylaVal syla_clos_call_thunk(void *p) {
+    SylaClosCallCtx *c = (SylaClosCallCtx *)p;
+    return syla_call_dynamic(c->clos, c->args, c->nargs);
+}
+
+static bool syla_waker_wake(SylaWaker *w);
+static SylaVal syla_poll_future(SylaFuture *f, SylaWaker *w);
+static bool syla_cancel_future(SylaFuture *f);
+static SylaVal syla_exec_spawn_val(SylaExecutor *ex, SylaFuture *f);
+static bool syla_exec_step(SylaExecutor *ex);
+static SylaVal syla_exec_block_on(SylaExecutor *ex, SylaFuture *f);
+
+static SYLA_UNUSED SylaVal syla_make_poll_ready(SylaVal v) {
+    return syla_new_variant("Poll", "Ready", &v, 1);
+}
+
+static SYLA_UNUSED SylaVal syla_make_poll_pending(void) {
+    return syla_new_variant("Poll", "Pending", NULL, 0);
+}
+
+static SYLA_UNUSED SylaVal syla_make_ok(SylaVal v) {
+    return syla_new_variant("Result", "Ok", &v, 1);
+}
+
+static SYLA_UNUSED SylaVal syla_make_err(const char *msg) {
+    SylaVal e = syla_str(msg);
+    return syla_new_variant("Result", "Err", &e, 1);
+}
+
+static int64_t syla_global_active_count(void) {
+    syla_ensure_init();
+    syla_mutex_lock(&syla_global_mu);
+    int64_t c = syla_global_active_tasks;
+    syla_mutex_unlock(&syla_global_mu);
+    return c;
+}
+
+static bool syla_try_acquire_global_task(void) {
+    syla_ensure_init();
+    syla_mutex_lock(&syla_global_mu);
+    if (syla_global_active_tasks >= SYLA_MAX_TASKS) {
+        syla_mutex_unlock(&syla_global_mu);
+        return false;
+    }
+    syla_global_active_tasks++;
+    syla_mutex_unlock(&syla_global_mu);
+    return true;
+}
+
+static void syla_release_global_task(void) {
+    syla_ensure_init();
+    syla_mutex_lock(&syla_global_mu);
+    if (syla_global_active_tasks > 0) syla_global_active_tasks--;
+    syla_mutex_unlock(&syla_global_mu);
+}
+
+/* CancellationToken */
+static SylaCancelToken *syla_tok_new(SylaCancelToken *parent) {
+    SylaCancelToken *t = (SylaCancelToken *)calloc(1, sizeof(SylaCancelToken));
+    if (!t) syla_fail("Out of memory");
+    syla_mutex_init(&t->mu);
+    t->parent = parent;
+    if (parent) {
+        syla_mutex_lock(&parent->mu);
+        if (parent->children_len >= parent->children_cap) {
+            parent->children_cap = parent->children_cap ? parent->children_cap * 2 : 4;
+            parent->children = (SylaCancelToken **)realloc(parent->children, sizeof(SylaCancelToken *) * parent->children_cap);
+            if (!parent->children) syla_fail("Out of memory");
+        }
+        parent->children[parent->children_len++] = t;
+        syla_mutex_unlock(&parent->mu);
+    }
+    return t;
+}
+
+static bool syla_tok_is_cancelled(SylaCancelToken *t) {
+    for (SylaCancelToken *cur = t; cur != NULL; cur = cur->parent) {
+        syla_mutex_lock(&cur->mu);
+        bool c = cur->cancelled;
+        syla_mutex_unlock(&cur->mu);
+        if (c) return true;
+    }
+    return false;
+}
+
+static void syla_tok_register_waker(SylaCancelToken *t, SylaWaker *w) {
+    if (!t || !w) return;
+    syla_mutex_lock(&t->mu);
+    if (!t->cancelled) {
+        for (size_t i = 0; i < t->waiters_len; i++) {
+            if (t->waiters[i] == w) { syla_mutex_unlock(&t->mu); return; }
+        }
+        if (t->waiters_len >= t->waiters_cap) {
+            t->waiters_cap = t->waiters_cap ? t->waiters_cap * 2 : 4;
+            t->waiters = (SylaWaker **)realloc(t->waiters, sizeof(SylaWaker *) * t->waiters_cap);
+            if (!t->waiters) syla_fail("Out of memory");
+        }
+        t->waiters[t->waiters_len++] = w;
+    }
+    syla_mutex_unlock(&t->mu);
+}
+
+static void syla_tok_register_chan(SylaCancelToken *t, syla_cond_t *cv) {
+    if (!t || !cv) return;
+    syla_mutex_lock(&t->mu);
+    for (size_t i = 0; i < t->chan_len; i++) {
+        if (t->chan_cvs[i].cv == cv) {
+            t->chan_cvs[i].count++;
+            syla_mutex_unlock(&t->mu);
+            return;
+        }
+    }
+    if (t->chan_len >= t->chan_cap) {
+        t->chan_cap = t->chan_cap ? t->chan_cap * 2 : 4;
+        t->chan_cvs = (SylaChanWaitEntry *)realloc(t->chan_cvs, sizeof(SylaChanWaitEntry) * t->chan_cap);
+        if (!t->chan_cvs) syla_fail("Out of memory");
+    }
+    t->chan_cvs[t->chan_len].cv = cv;
+    t->chan_cvs[t->chan_len].count = 1;
+    t->chan_len++;
+    syla_mutex_unlock(&t->mu);
+}
+
+static void syla_tok_unregister_chan(SylaCancelToken *t, syla_cond_t *cv) {
+    if (!t || !cv) return;
+    syla_mutex_lock(&t->mu);
+    for (size_t i = 0; i < t->chan_len; i++) {
+        if (t->chan_cvs[i].cv == cv) {
+            if (t->chan_cvs[i].count > 1) {
+                t->chan_cvs[i].count--;
+            } else {
+                t->chan_cvs[i] = t->chan_cvs[t->chan_len - 1];
+                t->chan_len--;
+            }
+            break;
+        }
+    }
+    syla_mutex_unlock(&t->mu);
+}
+
+static void syla_tok_notify_tree(SylaCancelToken *root) {
+    size_t wl_len = 0, wl_cap = 8;
+    SylaCancelToken **wl = (SylaCancelToken **)syla_xalloc(sizeof(SylaCancelToken *) * wl_cap);
+    wl[wl_len++] = root;
+    while (wl_len > 0) {
+        SylaCancelToken *cur = wl[--wl_len];
+        syla_mutex_lock(&cur->mu);
+        SylaWaker **ws = cur->waiters;
+        size_t wn = cur->waiters_len;
+        cur->waiters = NULL; cur->waiters_len = 0; cur->waiters_cap = 0;
+        SylaChanWaitEntry *cvs = NULL;
+        size_t cn = cur->chan_len;
+        if (cn > 0) {
+            cvs = (SylaChanWaitEntry *)syla_xalloc(sizeof(SylaChanWaitEntry) * cn);
+            memcpy(cvs, cur->chan_cvs, sizeof(SylaChanWaitEntry) * cn);
+        }
+        size_t chn = cur->children_len;
+        SylaCancelToken **ch = NULL;
+        if (chn > 0) {
+            ch = (SylaCancelToken **)syla_xalloc(sizeof(SylaCancelToken *) * chn);
+            memcpy(ch, cur->children, sizeof(SylaCancelToken *) * chn);
+        }
+        syla_mutex_unlock(&cur->mu);
+
+        for (size_t i = 0; i < wn; i++) syla_waker_wake(ws[i]);
+        free(ws);
+        for (size_t i = 0; i < cn; i++) syla_cond_broadcast(cvs[i].cv);
+        free(cvs);
+        for (size_t i = 0; i < chn; i++) {
+            if (wl_len >= wl_cap) {
+                wl_cap *= 2;
+                wl = (SylaCancelToken **)realloc(wl, sizeof(SylaCancelToken *) * wl_cap);
+                if (!wl) syla_fail("Out of memory");
+            }
+            wl[wl_len++] = ch[i];
+        }
+        free(ch);
+    }
+    free(wl);
+}
+
+static bool syla_tok_cancel(SylaCancelToken *t) {
+    if (!t) return false;
+    syla_mutex_lock(&t->mu);
+    bool was = !t->cancelled;
+    t->cancelled = true;
+    syla_mutex_unlock(&t->mu);
+    syla_tok_notify_tree(t);
+    return was;
+}
+
+/* Channel */
+static void syla_chan_push_waiter(SylaWaker ***arr, size_t *len, size_t *cap, SylaWaker *w) {
+    if (!w) return;
+    for (size_t i = 0; i < *len; i++) {
+        if ((*arr)[i] == w) return;
+    }
+    if (*len >= *cap) {
+        *cap = *cap ? *cap * 2 : 4;
+        *arr = (SylaWaker **)realloc(*arr, sizeof(SylaWaker *) * (*cap));
+        if (!*arr) syla_fail("Out of memory");
+    }
+    (*arr)[(*len)++] = w;
+}
+
+static void syla_chan_wake_waiters(SylaChannel *ch, bool is_recv, bool wake_all) {
+    for (;;) {
+        SylaWaker *w = NULL;
+        syla_mutex_lock(&ch->mu);
+        SylaWaker **arr = is_recv ? ch->recv_waiters : ch->send_waiters;
+        size_t *len = is_recv ? &ch->rw_len : &ch->sw_len;
+        if (*len > 0) {
+            w = arr[0];
+            if (*len > 1) memmove(arr, arr + 1, sizeof(SylaWaker *) * (*len - 1));
+            (*len)--;
+        }
+        syla_mutex_unlock(&ch->mu);
+        if (!w) break;
+        bool did = syla_waker_wake(w);
+        if (!wake_all && did) break;
+    }
+}
+
+static SylaVal syla_chan_new(bool has_bound, int64_t cap) {
+    if (has_bound && (cap < 1 || cap > SYLA_MAX_CHANNEL_CAP)) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Channel::bounded capacity must be between 1 and %d, got %" PRId64, SYLA_MAX_CHANNEL_CAP, cap);
+        syla_fail(buf);
+    }
+    SylaChannel *c = (SylaChannel *)calloc(1, sizeof(SylaChannel));
+    if (!c) syla_fail("Out of memory");
+    syla_mutex_init(&c->mu);
+    syla_cond_init(&c->not_empty);
+    syla_cond_init(&c->not_full);
+    c->has_bound = has_bound;
+    c->bound_cap = has_bound ? (size_t)cap : 0;
+    c->buf_cap = (has_bound && (size_t)cap < 64) ? (size_t)cap : 16;
+    if (c->buf_cap < 4) c->buf_cap = 4;
+    c->items = (SylaVal *)syla_xalloc(sizeof(SylaVal) * c->buf_cap);
+    SylaVal v;
+    v.tag = SYLA_T_CHANNEL;
+    v.u.chan = c;
+    return v;
+}
+
+static void syla_chan_enqueue_locked(SylaChannel *c, SylaVal val) {
+    if (c->len >= c->buf_cap) {
+        size_t ncap = c->buf_cap * 2;
+        if (c->has_bound && ncap > c->bound_cap) ncap = c->bound_cap;
+        SylaVal *nb = (SylaVal *)syla_xalloc(sizeof(SylaVal) * ncap);
+        for (size_t i = 0; i < c->len; i++) {
+            nb[i] = c->items[(c->head + i) % c->buf_cap];
+        }
+        free(c->items);
+        c->items = nb;
+        c->buf_cap = ncap;
+        c->head = 0;
+    }
+    c->items[(c->head + c->len) % c->buf_cap] = val;
+    c->len++;
+}
+
+static SylaVal syla_chan_dequeue_locked(SylaChannel *c) {
+    SylaVal out = c->items[c->head];
+    c->head = (c->head + 1) % c->buf_cap;
+    c->len--;
+    return out;
+}
+
+static SylaVal syla_chan_send_impl(SylaChannel *c, SylaVal val, bool as_result) {
+    SylaCancelToken *tok = syla_get_tls()->cancel_top;
+    if (tok) syla_tok_register_chan(tok, &c->not_full);
+    syla_mutex_lock(&c->mu);
+    for (;;) {
+        if (c->closed) {
+            syla_mutex_unlock(&c->mu);
+            if (tok) syla_tok_unregister_chan(tok, &c->not_full);
+            if (as_result) return syla_make_err("Channel closed");
+            syla_fail("Channel send failed: channel is closed");
+        }
+        if (!c->has_bound || c->len < c->bound_cap) {
+            syla_chan_enqueue_locked(c, val);
+            syla_cond_signal(&c->not_empty);
+            syla_mutex_unlock(&c->mu);
+            if (tok) syla_tok_unregister_chan(tok, &c->not_full);
+            syla_chan_wake_waiters(c, true, false);
+            return as_result ? syla_make_ok(syla_unit()) : syla_unit();
+        }
+        if (tok && syla_tok_is_cancelled(tok)) {
+            syla_mutex_unlock(&c->mu);
+            syla_tok_unregister_chan(tok, &c->not_full);
+            if (as_result) return syla_make_err("Cancelled");
+            syla_fail("Channel send cancelled");
+        }
+        if (tok) syla_cond_timedwait_ms(&c->not_full, &c->mu, 10);
+        else syla_cond_wait(&c->not_full, &c->mu);
+    }
+}
+
+static SylaVal syla_chan_recv_impl(SylaChannel *c, bool as_result) {
+    SylaCancelToken *tok = syla_get_tls()->cancel_top;
+    if (tok) syla_tok_register_chan(tok, &c->not_empty);
+    syla_mutex_lock(&c->mu);
+    for (;;) {
+        if (c->len > 0) {
+            SylaVal val = syla_chan_dequeue_locked(c);
+            syla_cond_signal(&c->not_full);
+            syla_mutex_unlock(&c->mu);
+            if (tok) syla_tok_unregister_chan(tok, &c->not_empty);
+            syla_chan_wake_waiters(c, false, false);
+            return as_result ? syla_make_ok(val) : val;
+        }
+        if (c->closed) {
+            syla_mutex_unlock(&c->mu);
+            if (tok) syla_tok_unregister_chan(tok, &c->not_empty);
+            if (as_result) return syla_make_err("Channel closed");
+            syla_fail("Channel recv failed: channel is closed");
+        }
+        if (tok && syla_tok_is_cancelled(tok)) {
+            syla_mutex_unlock(&c->mu);
+            syla_tok_unregister_chan(tok, &c->not_empty);
+            if (as_result) return syla_make_err("Cancelled");
+            syla_fail("Channel recv cancelled");
+        }
+        if (tok) syla_cond_timedwait_ms(&c->not_empty, &c->mu, 10);
+        else syla_cond_wait(&c->not_empty, &c->mu);
+    }
+}
+
+/* Task & TaskScope */
+static void syla_scope_record_err(SylaTaskScope *sc, const char *err) {
+    if (!sc) return;
+    syla_mutex_lock(&sc->mu);
+    if (!sc->first_error) sc->first_error = syla_strdup(err ? err : "Task failed");
+    syla_mutex_unlock(&sc->mu);
+    syla_tok_cancel(sc->token);
+}
+
+typedef struct {
+    SylaTask *task;
+} SylaTaskCtx;
+
+static SylaVal syla_task_exec_thunk(void *p) {
+    SylaTask *t = ((SylaTaskCtx *)p)->task;
+    if (t->has_clos) return syla_call_dynamic(t->clos, t->args, t->nargs);
+    return syla_dispatch(t->fn_name, t->args, t->nargs);
+}
+
+static void syla_task_run(SylaTask *t) {
+    SylaTls *tls = syla_get_tls();
+    tls->cancel_top = t->parent_tok;
+    SylaTaskCtx ctx;
+    ctx.task = t;
+    SylaVal res = syla_unit();
+    char *err = NULL;
+    bool ok = syla_try_call(syla_task_exec_thunk, &ctx, &res, &err);
+
+    syla_mutex_lock(&t->mu);
+    t->has_err = !ok;
+    t->err_msg = err;
+    t->result = res;
+    t->done = true;
+    syla_cond_broadcast(&t->cv);
+    syla_mutex_unlock(&t->mu);
+
+    if (t->scope) {
+        syla_mutex_lock(&t->scope->mu);
+        if (t->scope->in_flight > 0) t->scope->in_flight--;
+        syla_mutex_unlock(&t->scope->mu);
+        if (!ok) syla_scope_record_err(t->scope, err);
+    }
+    if (t->counted) syla_release_global_task();
+}
+
+#ifdef _WIN32
+static unsigned __stdcall syla_task_entry_win(void *arg) {
+    syla_task_run((SylaTask *)arg);
+    SylaTls *tls = (SylaTls *)TlsGetValue(syla_tls_key);
+    if (tls) { free(tls); TlsSetValue(syla_tls_key, NULL); }
+    return 0;
+}
+#else
+static void *syla_task_entry_posix(void *arg) {
+    syla_task_run((SylaTask *)arg);
+    return NULL;
+}
+#endif
+
+static void syla_task_start_thread(SylaTask *t) {
+#ifdef _WIN32
+    uintptr_t h = _beginthreadex(NULL, 0, syla_task_entry_win, t, 0, NULL);
+    if (h == 0) {
+        if (t->scope) {
+            syla_mutex_lock(&t->scope->mu);
+            if (t->scope->in_flight > 0) t->scope->in_flight--;
+            syla_mutex_unlock(&t->scope->mu);
+        }
+        if (t->counted) syla_release_global_task();
+        syla_fail("Failed to spawn OS thread");
+    }
+    t->thread = (HANDLE)h;
+    t->has_thread = true;
+#else
+    int rc = pthread_create(&t->thread, NULL, syla_task_entry_posix, t);
+    if (rc != 0) {
+        if (t->scope) {
+            syla_mutex_lock(&t->scope->mu);
+            if (t->scope->in_flight > 0) t->scope->in_flight--;
+            syla_mutex_unlock(&t->scope->mu);
+        }
+        if (t->counted) syla_release_global_task();
+        syla_fail("Failed to spawn OS thread");
+    }
+    t->has_thread = true;
+#endif
+}
+
+static SylaVal syla_spawn_fn(const char *fn_name, const SylaVal *args, size_t nargs) {
+    if (!syla_try_acquire_global_task()) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Concurrency limit exceeded: max concurrent tasks (%d)", SYLA_MAX_TASKS);
+        syla_fail(buf);
+    }
+    SylaTask *t = (SylaTask *)calloc(1, sizeof(SylaTask));
+    if (!t) { syla_release_global_task(); syla_fail("Out of memory"); }
+    syla_mutex_init(&t->mu);
+    syla_cond_init(&t->cv);
+    t->fn_name = syla_strdup(fn_name);
+    t->nargs = nargs;
+    t->args = nargs ? (SylaVal *)syla_xalloc(sizeof(SylaVal) * nargs) : NULL;
+    for (size_t i = 0; i < nargs; i++) t->args[i] = syla_clone(args[i]);
+    t->parent_tok = syla_get_tls()->cancel_top;
+    t->counted = true;
+    syla_task_start_thread(t);
+    SylaVal v;
+    v.tag = SYLA_T_TASK;
+    v.u.task = t;
+    return v;
+}
+
+static SylaVal syla_task_await(SylaVal task) {
+    if (task.tag != SYLA_T_TASK) return task;
+    SylaTask *t = task.u.task;
+    syla_mutex_lock(&t->mu);
+    while (!t->done) syla_cond_wait(&t->cv, &t->mu);
+    bool do_join = t->has_thread && !t->joined;
+    t->joined = true;
+    bool has_err = t->has_err;
+    char *err = t->err_msg ? syla_strdup(t->err_msg) : NULL;
+    SylaVal res = t->result;
+    syla_mutex_unlock(&t->mu);
+    if (do_join) {
+#ifdef _WIN32
+        WaitForSingleObject(t->thread, INFINITE);
+        CloseHandle(t->thread);
+#else
+        pthread_join(t->thread, NULL);
+#endif
+    }
+    if (has_err) {
+        char *m = err ? err : syla_strdup("Spawned task failed");
+        syla_fail(m);
+    }
+    free(err);
+    return res;
+}
+
+static bool syla_task_join_no_throw(SylaTask *t, char **out_err) {
+    syla_mutex_lock(&t->mu);
+    while (!t->done) syla_cond_wait(&t->cv, &t->mu);
+    bool do_join = t->has_thread && !t->joined;
+    t->joined = true;
+    bool has_err = t->has_err;
+    char *err = t->err_msg ? syla_strdup(t->err_msg) : NULL;
+    syla_mutex_unlock(&t->mu);
+    if (do_join) {
+#ifdef _WIN32
+        WaitForSingleObject(t->thread, INFINITE);
+        CloseHandle(t->thread);
+#else
+        pthread_join(t->thread, NULL);
+#endif
+    }
+    if (has_err) {
+        *out_err = err ? err : syla_strdup("Spawned task failed");
+        return false;
+    }
+    free(err);
+    return true;
+}
+
+static SylaVal syla_task_scope_run_impl(bool has_limit, int64_t limit, SylaVal clos) {
+    if (has_limit && (limit < 1 || limit > SYLA_MAX_TASKS)) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "TaskScope::run_limited limit must be between 1 and %d, got %" PRId64, SYLA_MAX_TASKS, limit);
+        return syla_make_err(buf);
+    }
+    SylaTls *tls = syla_get_tls();
+    SylaTaskScope *sc = (SylaTaskScope *)calloc(1, sizeof(SylaTaskScope));
+    if (!sc) syla_fail("Out of memory");
+    syla_mutex_init(&sc->mu);
+    sc->token = syla_tok_new(tls->cancel_top);
+    sc->active = true;
+    sc->has_limit = has_limit;
+    sc->limit = has_limit ? (size_t)limit : 0;
+
+    SylaCancelToken *prev_tok = tls->cancel_top;
+    tls->cancel_top = sc->token;
+    SylaVal sc_val;
+    sc_val.tag = SYLA_T_TASK_SCOPE;
+    sc_val.u.scope = sc;
+    SylaClosCallCtx ctx;
+    ctx.clos = clos;
+    ctx.args = &sc_val;
+    ctx.nargs = 1;
+    SylaVal body_val = syla_unit();
+    char *body_err = NULL;
+    bool body_ok = syla_try_call(syla_clos_call_thunk, &ctx, &body_val, &body_err);
+    tls->cancel_top = prev_tok;
+
+    if (!body_ok) syla_tok_cancel(sc->token);
+
+    syla_mutex_lock(&sc->mu);
+    sc->active = false;
+    for (;;) {
+        SylaTask **batch = sc->children;
+        size_t bn = sc->children_len;
+        sc->children = NULL; sc->children_len = 0; sc->children_cap = 0;
+        syla_mutex_unlock(&sc->mu);
+        if (bn == 0) { free(batch); break; }
+        for (size_t i = 0; i < bn; i++) {
+            char *cerr = NULL;
+            if (!syla_task_join_no_throw(batch[i], &cerr)) {
+                syla_scope_record_err(sc, cerr);
+                free(cerr);
+            }
+        }
+        free(batch);
+        syla_mutex_lock(&sc->mu);
+    }
+
+    if (!body_ok) {
+        SylaVal r = syla_make_err(body_err);
+        free(body_err);
+        return r;
+    }
+    syla_mutex_lock(&sc->mu);
+    char *ferr = sc->first_error;
+    sc->first_error = NULL;
+    syla_mutex_unlock(&sc->mu);
+    if (ferr) {
+        SylaVal r = syla_make_err(ferr);
+        free(ferr);
+        return r;
+    }
+    return syla_make_ok(body_val);
+}
+
+/* Dynamic Reactive Signal Graph */
+static void syla_sig_vec_push_uniq(SylaSignal ***arr, size_t *len, size_t *cap, SylaSignal *item) {
+    for (size_t i = 0; i < *len; i++) if ((*arr)[i] == item) return;
+    if (*len >= *cap) {
+        *cap = *cap ? *cap * 2 : 4;
+        *arr = (SylaSignal **)realloc(*arr, sizeof(SylaSignal *) * (*cap));
+        if (!*arr) syla_fail("Out of memory");
+    }
+    (*arr)[(*len)++] = item;
+}
+
+static void syla_sig_vec_remove(SylaSignal **arr, size_t *len, SylaSignal *item) {
+    size_t w = 0;
+    for (size_t i = 0; i < *len; i++) {
+        if (arr[i] != item) arr[w++] = arr[i];
+    }
+    *len = w;
+}
+
+static SylaVal syla_reactive_get(SylaSignal *sig) {
+    if (!sig) syla_fail("Invalid Signal");
+    SylaTls *tls = syla_get_tls();
+    if (tls->eval_top) {
+        syla_sig_vec_push_uniq(&tls->eval_top->deps, &tls->eval_top->deps_len, &tls->eval_top->deps_cap, sig);
+    }
+    if (sig->disposed) syla_fail("Reactive signal has been disposed");
+    if (sig->kind == 0) return sig->cached_val;
+    if (!sig->dirty) return sig->cached_val;
+    if (sig->evaluating) syla_fail("Reactive cycle detected in signal graph");
+
+    sig->evaluating = true;
+    SylaReactiveEval *frame = (SylaReactiveEval *)calloc(1, sizeof(SylaReactiveEval));
+    if (!frame) { sig->evaluating = false; syla_fail("Out of memory"); }
+    frame->sig = sig;
+    frame->prev = tls->eval_top;
+    tls->eval_top = frame;
+
+    SylaVal nv;
+    if (sig->kind == 1) {
+        SylaVal dep_v = syla_reactive_get(sig->explicit_dep);
+        nv = syla_call_dynamic(sig->fn_clos, &dep_v, 1);
+    } else {
+        nv = syla_call_dynamic(sig->fn_clos, NULL, 0);
+    }
+
+    tls->eval_top = frame->prev;
+    sig->evaluating = false;
+    if (sig->disposed) {
+        free(frame->deps);
+        free(frame);
+        syla_fail("Reactive signal was disposed during evaluation");
+    }
+    sig->dirty = false;
+
+    if (sig->kind == 1 && sig->explicit_dep) {
+        syla_sig_vec_push_uniq(&frame->deps, &frame->deps_len, &frame->deps_cap, sig->explicit_dep);
+    }
+    for (size_t i = 0; i < sig->deps_len; i++) {
+        SylaSignal *od = sig->deps[i];
+        syla_sig_vec_remove(od->subs, &od->subs_len, sig);
+    }
+    free(sig->deps);
+    sig->deps = frame->deps;
+    sig->deps_len = frame->deps_len;
+    sig->deps_cap = frame->deps_cap;
+    free(frame);
+
+    for (size_t i = 0; i < sig->deps_len; i++) {
+        SylaSignal *nd = sig->deps[i];
+        syla_sig_vec_push_uniq(&nd->subs, &nd->subs_len, &nd->subs_cap, sig);
+    }
+    sig->cached_val = nv;
+    return nv;
+}
+
+static void syla_reactive_invalidate(SylaSignal *root) {
+    if (!root || root->subs_len == 0) return;
+    size_t wl_len = 0, wl_cap = 8;
+    SylaSignal **wl = (SylaSignal **)syla_xalloc(sizeof(SylaSignal *) * wl_cap);
+    for (size_t i = 0; i < root->subs_len; i++) {
+        syla_sig_vec_push_uniq(&wl, &wl_len, &wl_cap, root->subs[i]);
+    }
+    while (wl_len > 0) {
+        SylaSignal *cur = wl[--wl_len];
+        if (cur->disposed || cur->dirty) continue;
+        cur->dirty = true;
+        for (size_t i = 0; i < cur->subs_len; i++) {
+            syla_sig_vec_push_uniq(&wl, &wl_len, &wl_cap, cur->subs[i]);
+        }
+    }
+    free(wl);
+}
+
+/* Cooperative Async Runtime */
+static bool syla_waker_wake(SylaWaker *w) {
+    if (!w) return false;
+    syla_mutex_lock(&w->mu);
+    w->wake_count++;
+    SylaExecutor *ex = w->exec;
+    size_t tid = w->task_id;
+    bool alive = w->alive;
+    syla_mutex_unlock(&w->mu);
+    if (!ex) return true;
+    if (!alive) return false;
+
+    syla_mutex_lock(&ex->mu);
+    bool woke = false;
+    for (size_t i = 0; i < ex->tasks_len; i++) {
+        SylaExecTask *t = ex->tasks[i];
+        if (t && t->id == tid && !t->removed) {
+            bool cancel_flag = false;
+            syla_mutex_lock(&t->fut->mu);
+            cancel_flag = t->fut->cancelled || t->fut->completed;
+            syla_mutex_unlock(&t->fut->mu);
+            if (cancel_flag) break;
+            if (!t->in_ready) {
+                t->in_ready = true;
+                if (ex->rq_len >= ex->rq_cap) {
+                    size_t ncap = ex->rq_cap ? ex->rq_cap * 2 : 8;
+                    size_t *nq = (size_t *)syla_xalloc(sizeof(size_t) * ncap);
+                    for (size_t j = 0; j < ex->rq_len; j++) nq[j] = ex->ready_q[(ex->rq_head + j) % ex->rq_cap];
+                    free(ex->ready_q);
+                    ex->ready_q = nq;
+                    ex->rq_cap = ncap;
+                    ex->rq_head = 0;
+                }
+                ex->ready_q[(ex->rq_head + ex->rq_len) % ex->rq_cap] = tid;
+                ex->rq_len++;
+                syla_cond_broadcast(&ex->cv);
+            }
+            woke = true;
+            break;
+        }
+    }
+    syla_mutex_unlock(&ex->mu);
+    return woke;
+}
+
+static SylaFuture *syla_fut_alloc(SylaFutureKind kind) {
+    SylaFuture *f = (SylaFuture *)calloc(1, sizeof(SylaFuture));
+    if (!f) syla_fail("Out of memory");
+    syla_mutex_init(&f->mu);
+    f->kind = kind;
+    return f;
+}
+
+static SylaVal syla_fut_wrap(SylaFuture *f) {
+    SylaVal v;
+    v.tag = SYLA_T_FUTURE;
+    v.u.fut = f;
+    return v;
+}
+
+static bool syla_cancel_future(SylaFuture *f) {
+    if (!f) return false;
+    syla_mutex_lock(&f->mu);
+    if (f->completed) {
+        syla_mutex_unlock(&f->mu);
+        return false;
+    }
+    bool was = !f->cancelled;
+    f->cancelled = true;
+    SylaFutureKind k = f->kind;
+    SylaFuture *c1 = NULL, *c2 = NULL;
+    SylaFuture **many = NULL;
+    size_t many_n = 0;
+    SylaExecutor *ex = f->owner_exec;
+    size_t tid = f->task_id;
+    SylaJoinSlot *slot = f->slot;
+    if (k == SYLA_FUT_SM && f->sm_state.tag == SYLA_T_LIST && f->sm_state.u.list->len >= 3) {
+        SylaVal child_v = f->sm_state.u.list->items[2];
+        if (child_v.tag == SYLA_T_FUTURE) c1 = child_v.u.fut;
+    } else if (k == SYLA_FUT_WITH_CANCEL) {
+        c1 = f->inner;
+    } else if (k == SYLA_FUT_JOIN_PAIR || k == SYLA_FUT_SELECT) {
+        c1 = f->a; c2 = f->b;
+    } else if (k == SYLA_FUT_JOIN_ALL) {
+        many_n = f->all_len;
+        if (many_n > 0) {
+            many = (SylaFuture **)syla_xalloc(sizeof(SylaFuture *) * many_n);
+            memcpy(many, f->futs, sizeof(SylaFuture *) * many_n);
+        }
+    }
+    syla_mutex_unlock(&f->mu);
+
+    if (c1) syla_cancel_future(c1);
+    if (c2) syla_cancel_future(c2);
+    if (many) {
+        for (size_t i = 0; i < many_n; i++) syla_cancel_future(many[i]);
+        free(many);
+    }
+    if (k == SYLA_FUT_JOIN_TASK && slot) {
+        SylaFuture *tf = NULL;
+        if (ex) {
+            syla_mutex_lock(&ex->mu);
+            for (size_t i = 0; i < ex->tasks_len; i++) {
+                SylaExecTask *t = ex->tasks[i];
+                if (t && t->id == tid && !t->removed) {
+                    t->removed = true;
+                    if (ex->active_tasks > 0) ex->active_tasks--;
+                    if (t->waker) {
+                        syla_mutex_lock(&t->waker->mu);
+                        t->waker->alive = false;
+                        syla_mutex_unlock(&t->waker->mu);
+                    }
+                    tf = t->fut;
+                    break;
+                }
+            }
+            syla_cond_broadcast(&ex->cv);
+            syla_mutex_unlock(&ex->mu);
+        }
+        if (tf) syla_cancel_future(tf);
+        syla_mutex_lock(&slot->mu);
+        if (!slot->done) {
+            slot->done = true;
+            slot->ok = false;
+            slot->err_msg = syla_strdup("Future was cancelled");
+        }
+        SylaWaker *jw = slot->join_waker;
+        slot->join_waker = NULL;
+        syla_mutex_unlock(&slot->mu);
+        if (jw) syla_waker_wake(jw);
+    }
+    return was;
+}
+
+static SylaVal syla_poll_future(SylaFuture *f, SylaWaker *w) {
+    if (!f || !w) syla_fail("Invalid Future.poll call");
+    syla_mutex_lock(&f->mu);
+    if (f->cancelled) {
+        syla_mutex_unlock(&f->mu);
+        syla_fail("Future was cancelled");
+    }
+    if (f->completed) {
+        syla_mutex_unlock(&f->mu);
+        syla_fail("Future polled after completion");
+    }
+    SylaFutureKind k = f->kind;
+    if (k == SYLA_FUT_YIELD) {
+        if (!f->flag) {
+            f->flag = true;
+            syla_mutex_unlock(&f->mu);
+            syla_waker_wake(w);
+            return syla_make_poll_pending();
+        }
+        f->completed = true;
+        syla_mutex_unlock(&f->mu);
+        return syla_make_poll_ready(syla_unit());
+    }
+    if (k == SYLA_FUT_READY) {
+        SylaVal v = f->val;
+        f->val = syla_unit();
+        f->completed = true;
+        syla_mutex_unlock(&f->mu);
+        return syla_make_poll_ready(v);
+    }
+    if (k == SYLA_FUT_SM) {
+        SylaVal clos = f->clos, st = f->sm_state;
+        syla_mutex_unlock(&f->mu);
+        SylaVal wv; wv.tag = SYLA_T_WAKER; wv.u.waker = w;
+        SylaVal pa[2] = { st, wv };
+        SylaVal pr = syla_call_dynamic(clos, pa, 2);
+        if (syla_is_variant(pr, "Ready")) {
+            syla_mutex_lock(&f->mu);
+            f->completed = true;
+            syla_mutex_unlock(&f->mu);
+        }
+        return pr;
+    }
+    if (k == SYLA_FUT_CUSTOM) {
+        SylaVal clos = f->clos;
+        syla_mutex_unlock(&f->mu);
+        SylaVal wv; wv.tag = SYLA_T_WAKER; wv.u.waker = w;
+        SylaVal pr = syla_call_dynamic(clos, &wv, 1);
+        if (syla_is_variant(pr, "Ready")) {
+            syla_mutex_lock(&f->mu);
+            f->completed = true;
+            syla_mutex_unlock(&f->mu);
+        }
+        return pr;
+    }
+    if (k == SYLA_FUT_CH_RECV) {
+        SylaChannel *ch = f->ch;
+        syla_mutex_unlock(&f->mu);
+        syla_mutex_lock(&ch->mu);
+        if (ch->len > 0) {
+            SylaVal val = syla_chan_dequeue_locked(ch);
+            syla_cond_signal(&ch->not_full);
+            syla_mutex_unlock(&ch->mu);
+            syla_chan_wake_waiters(ch, false, false);
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_make_ok(val));
+        }
+        if (ch->closed) {
+            syla_mutex_unlock(&ch->mu);
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_make_err("Channel closed"));
+        }
+        syla_chan_push_waiter(&ch->recv_waiters, &ch->rw_len, &ch->rw_cap, w);
+        syla_mutex_unlock(&ch->mu);
+        return syla_make_poll_pending();
+    }
+    if (k == SYLA_FUT_CH_SEND) {
+        SylaChannel *ch = f->ch;
+        SylaVal sv = f->has_send_val ? f->val : syla_unit();
+        f->has_send_val = false;
+        syla_mutex_unlock(&f->mu);
+        syla_mutex_lock(&ch->mu);
+        if (ch->closed) {
+            syla_mutex_unlock(&ch->mu);
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_make_err("Channel closed"));
+        }
+        if (ch->has_bound && ch->len >= ch->bound_cap) {
+            syla_chan_push_waiter(&ch->send_waiters, &ch->sw_len, &ch->sw_cap, w);
+            syla_mutex_unlock(&ch->mu);
+            syla_mutex_lock(&f->mu);
+            f->val = sv;
+            f->has_send_val = true;
+            syla_mutex_unlock(&f->mu);
+            return syla_make_poll_pending();
+        }
+        syla_chan_enqueue_locked(ch, sv);
+        syla_cond_signal(&ch->not_empty);
+        syla_mutex_unlock(&ch->mu);
+        syla_chan_wake_waiters(ch, true, false);
+        syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+        return syla_make_poll_ready(syla_make_ok(syla_unit()));
+    }
+    if (k == SYLA_FUT_CANCEL_WAIT) {
+        SylaCancelToken *tok = f->token;
+        syla_mutex_unlock(&f->mu);
+        if (syla_tok_is_cancelled(tok)) {
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_unit());
+        }
+        syla_tok_register_waker(tok, w);
+        if (syla_tok_is_cancelled(tok)) {
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_unit());
+        }
+        return syla_make_poll_pending();
+    }
+    if (k == SYLA_FUT_WITH_CANCEL) {
+        SylaFuture *inner = f->inner;
+        SylaCancelToken *tok = f->token;
+        syla_mutex_unlock(&f->mu);
+        if (syla_tok_is_cancelled(tok)) {
+            syla_cancel_future(inner);
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_make_err("Cancelled"));
+        }
+        syla_tok_register_waker(tok, w);
+        SylaVal pr = syla_poll_future(inner, w);
+        if (syla_is_variant(pr, "Ready")) {
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_make_ok(syla_variant_field(pr, 0)));
+        }
+        if (syla_tok_is_cancelled(tok)) {
+            syla_cancel_future(inner);
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_make_err("Cancelled"));
+        }
+        return syla_make_poll_pending();
+    }
+    if (k == SYLA_FUT_JOIN_PAIR) {
+        SylaFuture *fa = f->a, *fb = f->b;
+        bool na = !f->has_a, nb = !f->has_b;
+        syla_mutex_unlock(&f->mu);
+        bool ga = false, gb = false;
+        SylaVal va = syla_unit(), vb = syla_unit();
+        if (na) {
+            SylaVal pr = syla_poll_future(fa, w);
+            if (syla_is_variant(pr, "Ready")) { ga = true; va = syla_variant_field(pr, 0); }
+        }
+        if (nb) {
+            SylaVal pr = syla_poll_future(fb, w);
+            if (syla_is_variant(pr, "Ready")) { gb = true; vb = syla_variant_field(pr, 0); }
+        }
+        syla_mutex_lock(&f->mu);
+        if (ga) { f->has_a = true; f->res_a = va; }
+        if (gb) { f->has_b = true; f->res_b = vb; }
+        bool both = f->has_a && f->has_b;
+        SylaVal ra = f->res_a, rb = f->res_b;
+        if (both) f->completed = true;
+        syla_mutex_unlock(&f->mu);
+        if (both) {
+            SylaVal elems[2] = { ra, rb };
+            return syla_make_poll_ready(syla_new_tuple(elems, 2));
+        }
+        return syla_make_poll_pending();
+    }
+    if (k == SYLA_FUT_JOIN_ALL) {
+        size_t n = f->all_len;
+        SylaFuture **fs = n ? (SylaFuture **)syla_xalloc(sizeof(SylaFuture *) * n) : NULL;
+        bool *need = n ? (bool *)syla_xalloc(sizeof(bool) * n) : NULL;
+        for (size_t i = 0; i < n; i++) { fs[i] = f->futs[i]; need[i] = !f->all_done[i]; }
+        syla_mutex_unlock(&f->mu);
+
+        SylaVal *got = n ? (SylaVal *)syla_xalloc(sizeof(SylaVal) * n) : NULL;
+        bool *has_got = n ? (bool *)calloc(n, sizeof(bool)) : NULL;
+        for (size_t i = 0; i < n; i++) {
+            if (need[i]) {
+                SylaVal pr = syla_poll_future(fs[i], w);
+                if (syla_is_variant(pr, "Ready")) {
+                    has_got[i] = true;
+                    got[i] = syla_variant_field(pr, 0);
+                }
+            }
+        }
+        free(fs); free(need);
+        syla_mutex_lock(&f->mu);
+        bool all = true;
+        for (size_t i = 0; i < n; i++) {
+            if (has_got[i]) { f->all_done[i] = true; f->all_res[i] = got[i]; }
+            if (!f->all_done[i]) all = false;
+        }
+        free(got); free(has_got);
+        if (all) {
+            SylaVal out = syla_new_list(n);
+            for (size_t i = 0; i < n; i++) syla_list_push(out, f->all_res[i]);
+            f->completed = true;
+            syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(out);
+        }
+        syla_mutex_unlock(&f->mu);
+        return syla_make_poll_pending();
+    }
+    if (k == SYLA_FUT_SELECT) {
+        SylaFuture *fa = f->a, *fb = f->b;
+        syla_mutex_unlock(&f->mu);
+        SylaVal pa = syla_poll_future(fa, w);
+        if (syla_is_variant(pa, "Ready")) {
+            syla_cancel_future(fb);
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_variant_field(pa, 0));
+        }
+        SylaVal pb = syla_poll_future(fb, w);
+        if (syla_is_variant(pb, "Ready")) {
+            syla_cancel_future(fa);
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            return syla_make_poll_ready(syla_variant_field(pb, 0));
+        }
+        return syla_make_poll_pending();
+    }
+    if (k == SYLA_FUT_JOIN_TASK) {
+        SylaJoinSlot *slot = f->slot;
+        syla_mutex_unlock(&f->mu);
+        syla_mutex_lock(&slot->mu);
+        if (slot->done) {
+            bool ok = slot->ok;
+            SylaVal r = slot->result;
+            char *err = slot->err_msg ? syla_strdup(slot->err_msg) : NULL;
+            syla_mutex_unlock(&slot->mu);
+            syla_mutex_lock(&f->mu); f->completed = true; syla_mutex_unlock(&f->mu);
+            if (!ok) {
+                char *m = err ? err : syla_strdup("Spawned future failed");
+                syla_fail(m);
+            }
+            free(err);
+            return syla_make_poll_ready(r);
+        }
+        slot->join_waker = w;
+        syla_mutex_unlock(&slot->mu);
+        return syla_make_poll_pending();
+    }
+    syla_mutex_unlock(&f->mu);
+    syla_fail("Unsupported Future kind");
+    return syla_unit();
+}
+
+static SylaExecutor *syla_exec_new_raw(void) {
+    SylaExecutor *ex = (SylaExecutor *)calloc(1, sizeof(SylaExecutor));
+    if (!ex) syla_fail("Out of memory");
+    syla_mutex_init(&ex->mu);
+    syla_cond_init(&ex->cv);
+    ex->next_id = 1;
+    return ex;
+}
+
+static SylaJoinSlot *syla_exec_spawn_slot(SylaExecutor *ex, SylaFuture *f, SylaVal *out_join) {
+    SylaJoinSlot *slot = (SylaJoinSlot *)calloc(1, sizeof(SylaJoinSlot));
+    if (!slot) syla_fail("Out of memory");
+    syla_mutex_init(&slot->mu);
+
+    SylaExecTask *t = (SylaExecTask *)calloc(1, sizeof(SylaExecTask));
+    if (!t) syla_fail("Out of memory");
+    SylaWaker *w = (SylaWaker *)calloc(1, sizeof(SylaWaker));
+    if (!w) syla_fail("Out of memory");
+    syla_mutex_init(&w->mu);
+
+    syla_mutex_lock(&ex->mu);
+    size_t tid = ex->next_id++;
+    w->exec = ex; w->task_id = tid; w->alive = true;
+    t->id = tid; t->fut = f; t->slot = slot; t->waker = w; t->in_ready = true;
+    if (ex->tasks_len >= ex->tasks_cap) {
+        ex->tasks_cap = ex->tasks_cap ? ex->tasks_cap * 2 : 8;
+        ex->tasks = (SylaExecTask **)realloc(ex->tasks, sizeof(SylaExecTask *) * ex->tasks_cap);
+        if (!ex->tasks) syla_fail("Out of memory");
+    }
+    ex->tasks[ex->tasks_len++] = t;
+    if (ex->rq_len >= ex->rq_cap) {
+        size_t ncap = ex->rq_cap ? ex->rq_cap * 2 : 8;
+        size_t *nq = (size_t *)syla_xalloc(sizeof(size_t) * ncap);
+        for (size_t j = 0; j < ex->rq_len; j++) nq[j] = ex->ready_q[(ex->rq_head + j) % ex->rq_cap];
+        free(ex->ready_q);
+        ex->ready_q = nq;
+        ex->rq_cap = ncap;
+        ex->rq_head = 0;
+    }
+    ex->ready_q[(ex->rq_head + ex->rq_len) % ex->rq_cap] = tid;
+    ex->rq_len++;
+    ex->active_tasks++;
+    syla_cond_broadcast(&ex->cv);
+    syla_mutex_unlock(&ex->mu);
+
+    SylaFuture *jf = syla_fut_alloc(SYLA_FUT_JOIN_TASK);
+    jf->owner_exec = ex; jf->task_id = tid; jf->slot = slot;
+    *out_join = syla_fut_wrap(jf);
+    return slot;
+}
+
+static SylaVal syla_exec_spawn_val(SylaExecutor *ex, SylaFuture *f) {
+    SylaVal j = syla_unit();
+    (void)syla_exec_spawn_slot(ex, f, &j);
+    return j;
+}
+
+typedef struct {
+    SylaFuture *fut;
+    SylaWaker *waker;
+} SylaPollTaskCtx;
+
+static SylaVal syla_poll_task_thunk(void *p) {
+    SylaPollTaskCtx *c = (SylaPollTaskCtx *)p;
+    return syla_poll_future(c->fut, c->waker);
+}
+
+static bool syla_exec_step(SylaExecutor *ex) {
+    SylaExecTask *picked = NULL;
+    syla_mutex_lock(&ex->mu);
+    while (ex->rq_len > 0) {
+        size_t tid = ex->ready_q[ex->rq_head];
+        ex->rq_head = (ex->rq_head + 1) % ex->rq_cap;
+        ex->rq_len--;
+        for (size_t i = 0; i < ex->tasks_len; i++) {
+            SylaExecTask *t = ex->tasks[i];
+            if (t && t->id == tid && !t->removed) {
+                t->in_ready = false;
+                picked = t;
+                break;
+            }
+        }
+        if (picked) break;
+    }
+    syla_mutex_unlock(&ex->mu);
+    if (!picked) return false;
+
+    syla_mutex_lock(&picked->fut->mu);
+    bool is_canc = picked->fut->cancelled;
+    syla_mutex_unlock(&picked->fut->mu);
+    if (is_canc) {
+        syla_mutex_lock(&ex->mu);
+        if (!picked->removed) {
+            picked->removed = true;
+            if (ex->active_tasks > 0) ex->active_tasks--;
+        }
+        syla_mutex_unlock(&ex->mu);
+        syla_mutex_lock(&picked->waker->mu); picked->waker->alive = false; syla_mutex_unlock(&picked->waker->mu);
+        syla_mutex_lock(&picked->slot->mu);
+        if (!picked->slot->done) {
+            picked->slot->done = true; picked->slot->ok = false;
+            picked->slot->err_msg = syla_strdup("Future was cancelled");
+        }
+        SylaWaker *jw = picked->slot->join_waker;
+        picked->slot->join_waker = NULL;
+        syla_mutex_unlock(&picked->slot->mu);
+        if (jw) syla_waker_wake(jw);
+        return true;
+    }
+
+    SylaTls *tls = syla_get_tls();
+    SylaExecutor *prev_ex = tls->cur_exec;
+    tls->cur_exec = ex;
+    SylaPollTaskCtx pctx;
+    pctx.fut = picked->fut;
+    pctx.waker = picked->waker;
+    SylaVal pres = syla_unit();
+    char *perr = NULL;
+    bool pok = syla_try_call(syla_poll_task_thunk, &pctx, &pres, &perr);
+    tls->cur_exec = prev_ex;
+
+    if (!pok || syla_is_variant(pres, "Ready") || !syla_is_variant(pres, "Pending")) {
+        syla_mutex_lock(&ex->mu);
+        if (!picked->removed) {
+            picked->removed = true;
+            if (ex->active_tasks > 0) ex->active_tasks--;
+        }
+        syla_cond_broadcast(&ex->cv);
+        syla_mutex_unlock(&ex->mu);
+        syla_mutex_lock(&picked->waker->mu); picked->waker->alive = false; syla_mutex_unlock(&picked->waker->mu);
+
+        syla_mutex_lock(&picked->slot->mu);
+        picked->slot->done = true;
+        if (!pok) {
+            picked->slot->ok = false;
+            picked->slot->err_msg = perr ? perr : syla_strdup("Future task failed");
+        } else if (syla_is_variant(pres, "Ready")) {
+            picked->slot->ok = true;
+            picked->slot->result = syla_variant_field(pres, 0);
+        } else {
+            picked->slot->ok = false;
+            picked->slot->err_msg = syla_strdup("`Future.poll` returned non-Poll value");
+        }
+        SylaWaker *jw = picked->slot->join_waker;
+        picked->slot->join_waker = NULL;
+        syla_mutex_unlock(&picked->slot->mu);
+        if (jw) syla_waker_wake(jw);
+        return true;
+    }
+
+    syla_mutex_lock(&picked->fut->mu);
+    is_canc = picked->fut->cancelled;
+    syla_mutex_unlock(&picked->fut->mu);
+    if (is_canc) {
+        syla_mutex_lock(&ex->mu);
+        if (!picked->removed) {
+            picked->removed = true;
+            if (ex->active_tasks > 0) ex->active_tasks--;
+        }
+        syla_mutex_unlock(&ex->mu);
+        syla_mutex_lock(&picked->waker->mu); picked->waker->alive = false; syla_mutex_unlock(&picked->waker->mu);
+        syla_mutex_lock(&picked->slot->mu);
+        if (!picked->slot->done) {
+            picked->slot->done = true; picked->slot->ok = false;
+            picked->slot->err_msg = syla_strdup("Future was cancelled");
+        }
+        SylaWaker *jw = picked->slot->join_waker;
+        picked->slot->join_waker = NULL;
+        syla_mutex_unlock(&picked->slot->mu);
+        if (jw) syla_waker_wake(jw);
+    }
+    return true;
+}
+
+static SylaVal syla_exec_block_on(SylaExecutor *ex, SylaFuture *f) {
+    SylaVal j = syla_unit();
+    SylaJoinSlot *slot = syla_exec_spawn_slot(ex, f, &j);
+    size_t steps = 0;
+    for (;;) {
+        syla_mutex_lock(&slot->mu);
+        bool done = slot->done;
+        bool ok = slot->ok;
+        SylaVal r = slot->result;
+        char *err = slot->err_msg ? syla_strdup(slot->err_msg) : NULL;
+        syla_mutex_unlock(&slot->mu);
+        if (done) {
+            if (!ok) {
+                char *m = err ? err : syla_strdup("Async future failed");
+                syla_fail(m);
+            }
+            free(err);
+            return r;
+        }
+        free(err);
+        if (syla_exec_step(ex)) {
+            steps++;
+            if (steps > SYLA_MAX_ASYNC_STEPS) {
+                syla_fail("Async executor exceeded step limit (possible infinite loop)");
+            }
+            continue;
+        }
+        if (syla_global_active_count() == 0) {
+            syla_fail("Async executor deadlocked: root future is pending with no runnable tasks remaining");
+        }
+        syla_mutex_lock(&ex->mu);
+        syla_mutex_lock(&slot->mu);
+        bool slot_still_pending = !slot->done;
+        syla_mutex_unlock(&slot->mu);
+        if (ex->rq_len == 0 && slot_still_pending) {
+            syla_cond_timedwait_ms(&ex->cv, &ex->mu, 5);
+        }
+        syla_mutex_unlock(&ex->mu);
+    }
+}
+
 static SylaVal syla_builtin(const char *name, const SylaVal *args, size_t nargs) {
-    if (strcmp(name, "len") == 0) {
+    if (strcmp(name, "len") == 0 || strcmp(name, "text::len") == 0) {
         if (args[0].tag == SYLA_T_LIST || args[0].tag == SYLA_T_SET || args[0].tag == SYLA_T_TUPLE)
             return syla_int((int64_t)args[0].u.list->len);
         if (args[0].tag == SYLA_T_STR) return syla_int((int64_t)syla_utf8_count_n(args[0].u.text->data, args[0].u.text->len));
         if (args[0].tag == SYLA_T_MAP) return syla_int((int64_t)args[0].u.map->len);
+        if (args[0].tag == SYLA_T_CHANNEL) {
+            SylaChannel *c = args[0].u.chan;
+            syla_mutex_lock(&c->mu);
+            int64_t n = (int64_t)c->len;
+            syla_mutex_unlock(&c->mu);
+            return syla_int(n);
+        }
+    }
+    if (strcmp(name, "type_of") == 0 && nargs >= 1) {
+        switch (args[0].tag) {
+            case SYLA_T_UNIT: return syla_str("Unit");
+            case SYLA_T_INT: return syla_str("Integer");
+            case SYLA_T_FLOAT: return syla_str("Float");
+            case SYLA_T_BOOL: return syla_str("Boolean");
+            case SYLA_T_CHAR: return syla_str("Character");
+            case SYLA_T_STR: return syla_str("String");
+            case SYLA_T_LIST: return syla_str("List");
+            case SYLA_T_MAP: return syla_str("Map");
+            case SYLA_T_SET: return syla_str("Set");
+            case SYLA_T_TUPLE: return syla_str("Tuple");
+            case SYLA_T_RECORD: return syla_str(args[0].u.rec->type_name);
+            case SYLA_T_VARIANT: return syla_str(args[0].u.var->choice);
+            case SYLA_T_CLOSURE: return syla_str("Function");
+            case SYLA_T_TASK: return syla_str("Task");
+            case SYLA_T_BYTES: return syla_str("Bytes");
+            case SYLA_T_CHANNEL: return syla_str("Channel");
+            case SYLA_T_TASK_SCOPE: return syla_str("TaskScope");
+            case SYLA_T_CANCEL_TOKEN: return syla_str("CancellationToken");
+            case SYLA_T_SIGNAL: return syla_str("Signal");
+            case SYLA_T_FUTURE: return syla_str("Future");
+            case SYLA_T_EXECUTOR: return syla_str("FutureExecutor");
+            case SYLA_T_WAKER: return syla_str("Waker");
+            default: return syla_str("Unknown");
+        }
     }
     if (strcmp(name, "str") == 0 || strcmp(name, "to_string") == 0) return syla_cast(args[0], SYLA_T_STR);
     if (strcmp(name, "to_int") == 0) return syla_cast(args[0], SYLA_T_INT);
@@ -1967,7 +3629,7 @@ static SylaVal syla_builtin(const char *name, const SylaVal *args, size_t nargs)
     }
     if (strcmp(name, "fs::read_bytes") == 0) {
         const char *path = syla_as_str(args[0]);
-        FILE *f = fopen(path, "rb");
+        FILE *f = syla_fopen(path, "rb");
         if (!f) { SylaVal e = syla_str("file not found"); return syla_new_variant("Result", "Err", &e, 1); }
         fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
         if (sz < 0) { fclose(f); SylaVal e = syla_str("io error"); return syla_new_variant("Result", "Err", &e, 1); }
@@ -1980,7 +3642,7 @@ static SylaVal syla_builtin(const char *name, const SylaVal *args, size_t nargs)
     if (strcmp(name, "fs::write_bytes") == 0) {
         const char *path = syla_as_str(args[0]);
         SylaBytes *b = args[1].u.bytes;
-        FILE *f = fopen(path, "wb");
+        FILE *f = syla_fopen(path, "wb");
         if (!f) { SylaVal e = syla_str("io error"); return syla_new_variant("Result", "Err", &e, 1); }
         size_t wr = fwrite(b->data, 1, b->len, f);
         fclose(f);
@@ -2087,6 +3749,158 @@ static SylaVal syla_builtin(const char *name, const SylaVal *args, size_t nargs)
         for (size_t i = 0; i < args[0].u.list->len; i++) acc += syla_as_int(args[0].u.list->items[i]);
         return syla_int(acc);
     }
+    if (strcmp(name, "Channel::new") == 0) return syla_chan_new(false, 0);
+    if (strcmp(name, "Channel::bounded") == 0) return syla_chan_new(true, syla_as_int(args[0]));
+    if (strcmp(name, "CancellationToken::new") == 0) {
+        SylaVal v; v.tag = SYLA_T_CANCEL_TOKEN; v.u.tok = syla_tok_new(NULL); return v;
+    }
+    if (strcmp(name, "TaskScope::run") == 0) return syla_task_scope_run_impl(false, 0, args[0]);
+    if (strcmp(name, "TaskScope::run_limited") == 0) return syla_task_scope_run_impl(true, syla_as_int(args[0]), args[1]);
+    if (strcmp(name, "join") == 0) return syla_task_await(args[0]);
+    if (strcmp(name, "Concurrency::active_tasks") == 0) return syla_int(syla_global_active_count());
+    if (strcmp(name, "Concurrency::max_tasks") == 0) return syla_int(SYLA_MAX_TASKS);
+    if (strcmp(name, "Concurrency::max_channel_capacity") == 0) return syla_int(SYLA_MAX_CHANNEL_CAP);
+    if (strcmp(name, "Concurrency::is_cancelled") == 0) return syla_bool(syla_tok_is_cancelled(syla_get_tls()->cancel_top));
+    if (strcmp(name, "Concurrency::check_cancelled") == 0) {
+        return syla_tok_is_cancelled(syla_get_tls()->cancel_top) ? syla_make_err("Cancelled") : syla_make_ok(syla_unit());
+    }
+    if (strcmp(name, "reactive::cell") == 0) {
+        SylaSignal *s = (SylaSignal *)calloc(1, sizeof(SylaSignal));
+        if (!s) syla_fail("Out of memory");
+        s->kind = 0;
+        s->cached_val = args[0];
+        SylaVal v; v.tag = SYLA_T_SIGNAL; v.u.sig = s; return v;
+    }
+    if (strcmp(name, "reactive::get") == 0) {
+        if (args[0].tag != SYLA_T_SIGNAL) syla_fail("`reactive::get` expects a Signal");
+        return syla_reactive_get(args[0].u.sig);
+    }
+    if (strcmp(name, "reactive::set") == 0) {
+        if (args[0].tag != SYLA_T_SIGNAL) syla_fail("`reactive::set` expects a Signal");
+        SylaSignal *s = args[0].u.sig;
+        if (s->disposed) syla_fail("Reactive signal has been disposed");
+        if (s->kind != 0) syla_fail("Cannot directly set a derived or computed Signal");
+        s->cached_val = args[1];
+        syla_reactive_invalidate(s);
+        return syla_unit();
+    }
+    if (strcmp(name, "reactive::derive") == 0) {
+        if (args[0].tag != SYLA_T_SIGNAL) syla_fail("`reactive::derive` expects a Signal");
+        SylaSignal *dep = args[0].u.sig;
+        if (dep->disposed) syla_fail("Reactive signal has been disposed");
+        if (args[1].tag != SYLA_T_CLOSURE) syla_fail("`reactive::derive` requires a function argument");
+        SylaSignal *s = (SylaSignal *)calloc(1, sizeof(SylaSignal));
+        if (!s) syla_fail("Out of memory");
+        s->kind = 1; s->dirty = true; s->explicit_dep = dep; s->fn_clos = args[1];
+        syla_sig_vec_push_uniq(&s->deps, &s->deps_len, &s->deps_cap, dep);
+        syla_sig_vec_push_uniq(&dep->subs, &dep->subs_len, &dep->subs_cap, s);
+        SylaVal v; v.tag = SYLA_T_SIGNAL; v.u.sig = s; return v;
+    }
+    if (strcmp(name, "reactive::computed") == 0) {
+        if (args[0].tag != SYLA_T_CLOSURE) syla_fail("`reactive::computed` requires a function argument");
+        SylaSignal *s = (SylaSignal *)calloc(1, sizeof(SylaSignal));
+        if (!s) syla_fail("Out of memory");
+        s->kind = 2; s->dirty = true; s->fn_clos = args[0];
+        SylaVal v; v.tag = SYLA_T_SIGNAL; v.u.sig = s; return v;
+    }
+    if (strcmp(name, "reactive::dispose") == 0) {
+        if (args[0].tag != SYLA_T_SIGNAL) syla_fail("`reactive::dispose` expects a Signal");
+        SylaSignal *s = args[0].u.sig;
+        s->disposed = true;
+        s->dirty = false;
+        s->evaluating = false;
+        for (size_t i = 0; i < s->deps_len; i++) {
+            syla_sig_vec_remove(s->deps[i]->subs, &s->deps[i]->subs_len, s);
+        }
+        s->deps_len = 0;
+        return syla_unit();
+    }
+    if (strcmp(name, "__async_make_future") == 0) {
+        size_t alen = args[1].tag == SYLA_T_LIST ? args[1].u.list->len : 0;
+        int64_t nr = syla_as_int(args[2]);
+        size_t nregs = nr > 0 ? (size_t)nr : 0;
+        size_t flen = nregs > alen ? nregs : alen;
+        SylaVal frame = syla_new_list(flen);
+        for (size_t i = 0; i < alen; i++) syla_list_push(frame, args[1].u.list->items[i]);
+        for (size_t i = alen; i < flen; i++) syla_list_push(frame, syla_unit());
+        SylaVal state = syla_new_list(3);
+        syla_list_push(state, syla_int(0));
+        syla_list_push(state, frame);
+        syla_list_push(state, syla_unit());
+        SylaFuture *f = syla_fut_alloc(SYLA_FUT_SM);
+        f->clos = args[0];
+        f->sm_state = state;
+        return syla_fut_wrap(f);
+    }
+    if (strcmp(name, "FutureExecutor::new") == 0) {
+        SylaVal v; v.tag = SYLA_T_EXECUTOR; v.u.exec = syla_exec_new_raw(); return v;
+    }
+    if (strcmp(name, "Waker::noop") == 0) {
+        SylaWaker *w = (SylaWaker *)calloc(1, sizeof(SylaWaker));
+        if (!w) syla_fail("Out of memory");
+        syla_mutex_init(&w->mu);
+        w->alive = true;
+        SylaVal v; v.tag = SYLA_T_WAKER; v.u.waker = w; return v;
+    }
+    if (strcmp(name, "async::yield_now") == 0) return syla_fut_wrap(syla_fut_alloc(SYLA_FUT_YIELD));
+    if (strcmp(name, "async::ready") == 0) {
+        SylaFuture *f = syla_fut_alloc(SYLA_FUT_READY);
+        f->val = args[0];
+        return syla_fut_wrap(f);
+    }
+    if (strcmp(name, "async::from_poll") == 0) {
+        SylaFuture *f = syla_fut_alloc(SYLA_FUT_CUSTOM);
+        f->clos = args[0];
+        return syla_fut_wrap(f);
+    }
+    if (strcmp(name, "async::block_on") == 0) {
+        if (args[0].tag != SYLA_T_FUTURE) syla_fail("`async::block_on` expects a Future");
+        SylaExecutor *ex = syla_exec_new_raw();
+        return syla_exec_block_on(ex, args[0].u.fut);
+    }
+    if (strcmp(name, "async::spawn") == 0) {
+        if (args[0].tag != SYLA_T_FUTURE) syla_fail("`async::spawn` expects a Future");
+        SylaExecutor *ex = syla_get_tls()->cur_exec;
+        if (ex) return syla_exec_spawn_val(ex, args[0].u.fut);
+        return args[0];
+    }
+    if (strcmp(name, "async::join") == 0) {
+        if (args[0].tag != SYLA_T_FUTURE || args[1].tag != SYLA_T_FUTURE) syla_fail("`async::join` expects Futures");
+        SylaFuture *f = syla_fut_alloc(SYLA_FUT_JOIN_PAIR);
+        f->a = args[0].u.fut; f->b = args[1].u.fut;
+        return syla_fut_wrap(f);
+    }
+    if (strcmp(name, "async::join_all") == 0) {
+        if (args[0].tag != SYLA_T_LIST) syla_fail("`async::join_all` expects a List of Futures");
+        size_t n = args[0].u.list->len;
+        SylaFuture *f = syla_fut_alloc(SYLA_FUT_JOIN_ALL);
+        f->all_len = n;
+        if (n > 0) {
+            f->futs = (SylaFuture **)syla_xalloc(sizeof(SylaFuture *) * n);
+            f->all_res = (SylaVal *)syla_xalloc(sizeof(SylaVal) * n);
+            f->all_done = (bool *)calloc(n, sizeof(bool));
+            if (!f->all_done) syla_fail("Out of memory");
+            for (size_t i = 0; i < n; i++) {
+                if (args[0].u.list->items[i].tag != SYLA_T_FUTURE) syla_fail("`async::join_all` elements must be Futures");
+                f->futs[i] = args[0].u.list->items[i].u.fut;
+            }
+        }
+        return syla_fut_wrap(f);
+    }
+    if (strcmp(name, "async::select") == 0) {
+        if (args[0].tag != SYLA_T_FUTURE || args[1].tag != SYLA_T_FUTURE) syla_fail("`async::select` expects Futures");
+        SylaFuture *f = syla_fut_alloc(SYLA_FUT_SELECT);
+        f->a = args[0].u.fut; f->b = args[1].u.fut;
+        return syla_fut_wrap(f);
+    }
+    if (strcmp(name, "async::with_cancel") == 0) {
+        if (args[0].tag != SYLA_T_FUTURE || args[1].tag != SYLA_T_CANCEL_TOKEN) {
+            syla_fail("`async::with_cancel` expects a Future and CancellationToken");
+        }
+        SylaFuture *f = syla_fut_alloc(SYLA_FUT_WITH_CANCEL);
+        f->inner = args[0].u.fut; f->token = args[1].u.tok;
+        return syla_fut_wrap(f);
+    }
     {
         size_t nl = strlen("Unsupported builtin in C99 backend: ") + strlen(name) + 1;
         char *msg = (char *)syla_xalloc(nl);
@@ -2150,7 +3964,8 @@ static SylaVal syla_method(SylaVal recv, const char *method, const SylaVal *args
     if (recv.tag == SYLA_T_RECORD
         || (recv.tag == SYLA_T_VARIANT
             && strcmp(recv.u.var->choice, "Option") != 0
-            && strcmp(recv.u.var->choice, "Result") != 0)) {
+            && strcmp(recv.u.var->choice, "Result") != 0
+            && strcmp(recv.u.var->choice, "Poll") != 0)) {
         const char *tname = recv.tag == SYLA_T_RECORD ? recv.u.rec->type_name : recv.u.var->choice;
         size_t nl = strlen(tname) + strlen(method) + 3;
         char *mangled = (char *)syla_xalloc(nl);
@@ -2550,6 +4365,190 @@ static SylaVal syla_method(SylaVal recv, const char *method, const SylaVal *args
             snprintf(buf, nl, "%s: %s", pfx, err);
             SylaVal s = syla_str(buf); free(buf);
             return syla_new_variant("Result", "Err", &s, 1);
+        }
+    }
+    if (recv.tag == SYLA_T_CHANNEL) {
+        SylaChannel *c = recv.u.chan;
+        if (strcmp(method, "send") == 0) return syla_chan_send_impl(c, args[0], false);
+        if (strcmp(method, "send_result") == 0) return syla_chan_send_impl(c, args[0], true);
+        if (strcmp(method, "try_send") == 0) {
+            syla_mutex_lock(&c->mu);
+            if (c->closed) { syla_mutex_unlock(&c->mu); return syla_make_err("Channel closed"); }
+            if (c->has_bound && c->len >= c->bound_cap) { syla_mutex_unlock(&c->mu); return syla_make_err("Channel full"); }
+            syla_chan_enqueue_locked(c, args[0]);
+            syla_cond_signal(&c->not_empty);
+            syla_mutex_unlock(&c->mu);
+            syla_chan_wake_waiters(c, true, false);
+            return syla_make_ok(syla_unit());
+        }
+        if (strcmp(method, "recv") == 0) return syla_chan_recv_impl(c, false);
+        if (strcmp(method, "recv_result") == 0) return syla_chan_recv_impl(c, true);
+        if (strcmp(method, "try_recv") == 0) {
+            syla_mutex_lock(&c->mu);
+            if (c->len > 0) {
+                SylaVal v = syla_chan_dequeue_locked(c);
+                syla_cond_signal(&c->not_full);
+                syla_mutex_unlock(&c->mu);
+                syla_chan_wake_waiters(c, false, false);
+                return syla_make_ok(syla_new_variant("Option", "Some", &v, 1));
+            }
+            if (c->closed) { syla_mutex_unlock(&c->mu); return syla_make_err("Channel closed"); }
+            syla_mutex_unlock(&c->mu);
+            return syla_make_ok(syla_new_variant("Option", "None", NULL, 0));
+        }
+        if (strcmp(method, "recv_async") == 0) {
+            SylaFuture *f = syla_fut_alloc(SYLA_FUT_CH_RECV);
+            f->ch = c;
+            return syla_fut_wrap(f);
+        }
+        if (strcmp(method, "send_async") == 0) {
+            SylaFuture *f = syla_fut_alloc(SYLA_FUT_CH_SEND);
+            f->ch = c; f->val = args[0]; f->has_send_val = true;
+            return syla_fut_wrap(f);
+        }
+        if (strcmp(method, "close") == 0) {
+            syla_mutex_lock(&c->mu);
+            bool was = !c->closed;
+            c->closed = true;
+            syla_cond_broadcast(&c->not_empty);
+            syla_cond_broadcast(&c->not_full);
+            syla_mutex_unlock(&c->mu);
+            syla_chan_wake_waiters(c, true, true);
+            syla_chan_wake_waiters(c, false, true);
+            return syla_bool(was);
+        }
+        if (strcmp(method, "is_closed") == 0) {
+            syla_mutex_lock(&c->mu); bool cl = c->closed; syla_mutex_unlock(&c->mu); return syla_bool(cl);
+        }
+        if (strcmp(method, "len") == 0) {
+            syla_mutex_lock(&c->mu); size_t n = c->len; syla_mutex_unlock(&c->mu); return syla_int((int64_t)n);
+        }
+        if (strcmp(method, "is_empty") == 0) {
+            syla_mutex_lock(&c->mu); bool em = c->len == 0; syla_mutex_unlock(&c->mu); return syla_bool(em);
+        }
+        if (strcmp(method, "capacity") == 0) {
+            if (c->has_bound) { SylaVal b = syla_int((int64_t)c->bound_cap); return syla_new_variant("Option", "Some", &b, 1); }
+            return syla_new_variant("Option", "None", NULL, 0);
+        }
+    }
+    if (recv.tag == SYLA_T_TASK_SCOPE) {
+        SylaTaskScope *sc = recv.u.scope;
+        if (strcmp(method, "spawn") == 0) {
+            syla_mutex_lock(&sc->mu);
+            if (!sc->active) { syla_mutex_unlock(&sc->mu); syla_fail("TaskScope expired: cannot spawn after scope exit"); }
+            if (sc->has_limit && sc->in_flight >= sc->limit) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "Resource limit exceeded: scope active task count reached limit (%zu)", sc->limit);
+                syla_mutex_unlock(&sc->mu);
+                syla_fail(buf);
+            }
+            sc->in_flight++;
+            syla_mutex_unlock(&sc->mu);
+            if (!syla_try_acquire_global_task()) {
+                syla_mutex_lock(&sc->mu); if (sc->in_flight > 0) sc->in_flight--; syla_mutex_unlock(&sc->mu);
+                syla_fail("Concurrency limit exceeded: max concurrent tasks");
+            }
+            SylaTask *t = (SylaTask *)calloc(1, sizeof(SylaTask));
+            if (!t) {
+                syla_release_global_task();
+                syla_mutex_lock(&sc->mu); if (sc->in_flight > 0) sc->in_flight--; syla_mutex_unlock(&sc->mu);
+                syla_fail("Out of memory");
+            }
+            syla_mutex_init(&t->mu); syla_cond_init(&t->cv);
+            t->has_clos = true; t->clos = syla_clone(args[0]); t->scope = sc; t->parent_tok = sc->token; t->counted = true;
+            syla_mutex_lock(&sc->mu);
+            if (sc->children_len >= sc->children_cap) {
+                sc->children_cap = sc->children_cap ? sc->children_cap * 2 : 4;
+                sc->children = (SylaTask **)realloc(sc->children, sizeof(SylaTask *) * sc->children_cap);
+                if (!sc->children) syla_fail("Out of memory");
+            }
+            sc->children[sc->children_len++] = t;
+            syla_mutex_unlock(&sc->mu);
+            syla_task_start_thread(t);
+            SylaVal tv; tv.tag = SYLA_T_TASK; tv.u.task = t; return tv;
+        }
+        if (strcmp(method, "cancel") == 0) return syla_bool(syla_tok_cancel(sc->token));
+        if (strcmp(method, "is_cancelled") == 0) return syla_bool(syla_tok_is_cancelled(sc->token));
+        if (strcmp(method, "token") == 0) {
+            SylaVal tv; tv.tag = SYLA_T_CANCEL_TOKEN; tv.u.tok = sc->token; return tv;
+        }
+        if (strcmp(method, "active_tasks") == 0) {
+            syla_mutex_lock(&sc->mu); size_t n = sc->in_flight; syla_mutex_unlock(&sc->mu); return syla_int((int64_t)n);
+        }
+    }
+    if (recv.tag == SYLA_T_CANCEL_TOKEN) {
+        SylaCancelToken *tok = recv.u.tok;
+        if (strcmp(method, "cancel") == 0) return syla_bool(syla_tok_cancel(tok));
+        if (strcmp(method, "is_cancelled") == 0) return syla_bool(syla_tok_is_cancelled(tok));
+        if (strcmp(method, "check") == 0) return syla_tok_is_cancelled(tok) ? syla_make_err("Cancelled") : syla_make_ok(syla_unit());
+        if (strcmp(method, "child") == 0) {
+            SylaVal v; v.tag = SYLA_T_CANCEL_TOKEN; v.u.tok = syla_tok_new(tok); return v;
+        }
+        if (strcmp(method, "cancelled_async") == 0) {
+            SylaFuture *f = syla_fut_alloc(SYLA_FUT_CANCEL_WAIT);
+            f->token = tok;
+            return syla_fut_wrap(f);
+        }
+        if (strcmp(method, "run") == 0) {
+            SylaTls *tls = syla_get_tls();
+            SylaCancelToken *prev = tls->cancel_top;
+            tls->cancel_top = tok;
+            SylaClosCallCtx ctx;
+            ctx.clos = args[0]; ctx.args = NULL; ctx.nargs = 0;
+            SylaVal res = syla_unit(); char *err = NULL;
+            bool ok = syla_try_call(syla_clos_call_thunk, &ctx, &res, &err);
+            tls->cancel_top = prev;
+            if (!ok) {
+                char *m = err ? err : syla_strdup("Runtime error");
+                syla_fail(m);
+            }
+            return res;
+        }
+    }
+    if (recv.tag == SYLA_T_FUTURE) {
+        if (strcmp(method, "poll") == 0) {
+            if (args[0].tag != SYLA_T_WAKER) syla_fail("`Future.poll` expects a Waker argument");
+            return syla_poll_future(recv.u.fut, args[0].u.waker);
+        }
+        if (strcmp(method, "cancel") == 0) return syla_bool(syla_cancel_future(recv.u.fut));
+        if (strcmp(method, "is_cancelled") == 0) {
+            syla_mutex_lock(&recv.u.fut->mu); bool c = recv.u.fut->cancelled; syla_mutex_unlock(&recv.u.fut->mu); return syla_bool(c);
+        }
+    }
+    if (recv.tag == SYLA_T_EXECUTOR) {
+        SylaExecutor *ex = recv.u.exec;
+        if (strcmp(method, "spawn") == 0) {
+            if (args[0].tag != SYLA_T_FUTURE) syla_fail("`FutureExecutor.spawn` expects a Future");
+            return syla_exec_spawn_val(ex, args[0].u.fut);
+        }
+        if (strcmp(method, "block_on") == 0) {
+            if (args[0].tag != SYLA_T_FUTURE) syla_fail("`FutureExecutor.block_on` expects a Future");
+            return syla_exec_block_on(ex, args[0].u.fut);
+        }
+        if (strcmp(method, "step") == 0) return syla_bool(syla_exec_step(ex));
+        if (strcmp(method, "run_until_idle") == 0) {
+            int64_t steps = 0;
+            while (syla_exec_step(ex)) {
+                steps++;
+                if (steps > SYLA_MAX_ASYNC_STEPS) syla_fail("Async executor exceeded step limit (possible infinite loop)");
+            }
+            return syla_int(steps);
+        }
+        if (strcmp(method, "pending_count") == 0) {
+            syla_mutex_lock(&ex->mu); size_t n = ex->active_tasks; syla_mutex_unlock(&ex->mu); return syla_int((int64_t)n);
+        }
+        if (strcmp(method, "ready_count") == 0) {
+            syla_mutex_lock(&ex->mu); size_t n = ex->rq_len; syla_mutex_unlock(&ex->mu); return syla_int((int64_t)n);
+        }
+    }
+    if (recv.tag == SYLA_T_WAKER) {
+        SylaWaker *w = recv.u.waker;
+        if (strcmp(method, "wake") == 0 || strcmp(method, "wake_by_ref") == 0) {
+            syla_waker_wake(w);
+            return syla_unit();
+        }
+        if (strcmp(method, "wake_count") == 0) {
+            syla_mutex_lock(&w->mu); size_t n = w->wake_count; syla_mutex_unlock(&w->mu); return syla_int((int64_t)n);
         }
     }
     {

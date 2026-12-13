@@ -280,6 +280,7 @@ pub enum StmtKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDecl {
     pub name: String,
+    pub is_async: bool,
     pub type_params: Vec<String>,
     pub generic_bounds: GenericBounds,
     pub params: Vec<Param>,

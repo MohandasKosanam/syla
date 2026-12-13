@@ -143,6 +143,7 @@ struct SemanticAnalyzer {
     current_file_id: u32,
     loop_depth: usize,
     lambda_counter: usize,
+    in_async_depth: usize,
 }
 
 impl SemanticAnalyzer {
@@ -178,6 +179,7 @@ impl SemanticAnalyzer {
             current_file_id: 0,
             loop_depth: 0,
             lambda_counter: 0,
+            in_async_depth: 0,
         };
         s.register_builtins();
         s
@@ -533,6 +535,23 @@ impl SemanticAnalyzer {
                 ],
             },
         );
+        self.choices.insert(
+            "Poll".into(),
+            ChoiceDef {
+                name: "Poll".into(),
+                type_params: vec!["T".into()],
+                variants: vec![
+                    ChoiceVariantDef {
+                        name: "Ready".into(),
+                        payload: vec![Type::GenericParam("T".into())],
+                    },
+                    ChoiceVariantDef {
+                        name: "Pending".into(),
+                        payload: vec![],
+                    },
+                ],
+            },
+        );
 
         let add_fn = |funcs: &mut HashMap<String, FnSig>, name: &str, params: Vec<(&str, OwnershipMode, Type)>, ret: Type, cap: Option<Capability>| {
             funcs.insert(
@@ -709,35 +728,172 @@ impl SemanticAnalyzer {
         add_fn(funcs, "collections::reverse", vec![("list", OwnershipMode::Borrow, Type::List(Box::new(Type::Any)))], Type::List(Box::new(Type::Any)), None);
         add_fn(funcs, "collections::sum", vec![("list", OwnershipMode::Borrow, Type::List(Box::new(Type::Integer)))], Type::Integer, None);
 
-        // std::reactive (VM reactive runtime; other backends fail explicitly)
-        let signal_int = Type::Signal(Box::new(Type::Integer));
-        add_fn(funcs, "reactive::cell", vec![("initial", OwnershipMode::Default, Type::Integer)], signal_int.clone(), None);
-        add_fn(funcs, "reactive::get", vec![("signal", OwnershipMode::Borrow, signal_int.clone())], Type::Integer, None);
-        add_fn(
+        // std::reactive (generic dynamic cycle-checked signals across all backends)
+        let rt = Type::GenericParam("T".into());
+        let ru = Type::GenericParam("U".into());
+        let signal_t = Type::Signal(Box::new(rt.clone()));
+        let signal_u = Type::Signal(Box::new(ru.clone()));
+        add_generic_fn(funcs, "reactive::cell", vec!["T"], vec![("initial", OwnershipMode::Default, rt.clone())], signal_t.clone(), None);
+        add_generic_fn(funcs, "reactive::get", vec!["T"], vec![("signal", OwnershipMode::Borrow, signal_t.clone())], rt.clone(), None);
+        add_generic_fn(
             funcs,
             "reactive::set",
+            vec!["T"],
             vec![
-                ("signal", OwnershipMode::BorrowMut, signal_int.clone()),
-                ("value", OwnershipMode::Default, Type::Integer),
+                ("signal", OwnershipMode::BorrowMut, signal_t.clone()),
+                ("value", OwnershipMode::Default, rt.clone()),
             ],
             Type::Unit,
             None,
         );
-        add_fn(
+        add_generic_fn(
             funcs,
             "reactive::derive",
+            vec!["T", "U"],
             vec![
-                ("signal", OwnershipMode::Borrow, signal_int.clone()),
+                ("signal", OwnershipMode::Borrow, signal_t.clone()),
                 (
                     "compute",
                     OwnershipMode::Default,
                     Type::Function {
-                        params: vec![Type::Integer],
-                        ret: Box::new(Type::Integer),
+                        params: vec![rt.clone()],
+                        ret: Box::new(ru),
                     },
                 ),
             ],
-            signal_int,
+            signal_u,
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "reactive::computed",
+            vec!["T"],
+            vec![(
+                "compute",
+                OwnershipMode::Default,
+                Type::Function {
+                    params: vec![],
+                    ret: Box::new(rt),
+                },
+            )],
+            signal_t.clone(),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "reactive::dispose",
+            vec!["T"],
+            vec![("signal", OwnershipMode::Borrow, signal_t)],
+            Type::Unit,
+            None,
+        );
+
+        // Cooperative async primitives (Future<T>, Poll<T>, FutureExecutor, Waker)
+        let at = Type::GenericParam("T".into());
+        let aa = Type::GenericParam("A".into());
+        let ab = Type::GenericParam("B".into());
+        let fut_t = Type::Future(Box::new(at.clone()));
+        let fut_a = Type::Future(Box::new(aa.clone()));
+        let fut_b = Type::Future(Box::new(ab.clone()));
+        let poll_t = Type::Choice {
+            name: "Poll".into(),
+            type_args: vec![at.clone()],
+        };
+        add_generic_fn(
+            funcs,
+            "Poll::Ready",
+            vec!["T"],
+            vec![("value", OwnershipMode::Default, at.clone())],
+            poll_t.clone(),
+            None,
+        );
+        add_fn(funcs, "FutureExecutor::new", vec![], Type::FutureExecutor, None);
+        add_fn(funcs, "Waker::noop", vec![], Type::Waker, None);
+        add_fn(
+            funcs,
+            "async::yield_now",
+            vec![],
+            Type::Future(Box::new(Type::Unit)),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "async::ready",
+            vec!["T"],
+            vec![("value", OwnershipMode::Default, at.clone())],
+            fut_t.clone(),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "async::from_poll",
+            vec!["T"],
+            vec![(
+                "poll_fn",
+                OwnershipMode::Default,
+                Type::Function {
+                    params: vec![Type::Waker],
+                    ret: Box::new(poll_t),
+                },
+            )],
+            fut_t.clone(),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "async::block_on",
+            vec!["T"],
+            vec![("future", OwnershipMode::Owned, fut_t.clone())],
+            at.clone(),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "async::spawn",
+            vec!["T"],
+            vec![("future", OwnershipMode::Owned, fut_t.clone())],
+            fut_t.clone(),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "async::join",
+            vec!["A", "B"],
+            vec![
+                ("first", OwnershipMode::Owned, fut_a),
+                ("second", OwnershipMode::Owned, fut_b),
+            ],
+            Type::Future(Box::new(Type::Tuple(vec![aa, ab]))),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "async::join_all",
+            vec!["T"],
+            vec![("futures", OwnershipMode::Owned, Type::List(Box::new(fut_t.clone())))],
+            Type::Future(Box::new(Type::List(Box::new(at.clone())))),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "async::select",
+            vec!["T"],
+            vec![
+                ("first", OwnershipMode::Owned, fut_t.clone()),
+                ("second", OwnershipMode::Owned, fut_t.clone()),
+            ],
+            fut_t.clone(),
+            None,
+        );
+        add_generic_fn(
+            funcs,
+            "async::with_cancel",
+            vec!["T"],
+            vec![
+                ("future", OwnershipMode::Owned, fut_t),
+                ("token", OwnershipMode::Borrow, Type::CancellationToken),
+            ],
+            Type::Future(Box::new(Type::Result(Box::new(at), Box::new(Type::String)))),
             None,
         );
 
@@ -996,6 +1152,7 @@ impl SemanticAnalyzer {
                     for tm in methods {
                         let temp_fn = FnDecl {
                             name: tm.name.clone(),
+                            is_async: false,
                             type_params: {
                                 let mut all = tp_with_self.clone();
                                 for tp in &tm.type_params {
@@ -1143,6 +1300,7 @@ impl SemanticAnalyzer {
                                     let subst = HashMap::from([("Self".to_string(), self_concrete.clone())]);
                                     let def_fn = FnDecl {
                                         name: dm_name.clone(),
+                                        is_async: false,
                                         type_params: req_sig.type_params.clone(),
                                         generic_bounds: Vec::new(),
                                         params: req_sig
@@ -1395,11 +1553,16 @@ impl SemanticAnalyzer {
             };
             params.push((p.name.clone(), p.ownership, ty));
         }
-        let ret = f
+        let base_ret = f
             .return_type
             .as_ref()
             .map(|t| self.resolve_type_expr(t, &all_type_params))
             .unwrap_or(Type::Unit);
+        let ret = if f.is_async {
+            Type::Future(Box::new(base_ret))
+        } else {
+            base_ret
+        };
         FnSig {
             name: f.name.clone(),
             type_params: all_type_params,
@@ -1517,6 +1680,15 @@ impl SemanticAnalyzer {
                     }
                     "TaskScope" => Type::TaskScope,
                     "CancellationToken" => Type::CancellationToken,
+                    "Future" => {
+                        let inner = generics
+                            .first()
+                            .map(|g| self.resolve_type_expr(g, type_params))
+                            .unwrap_or_else(|| self.tctx.fresh_var());
+                        Type::Future(Box::new(inner))
+                    }
+                    "FutureExecutor" => Type::FutureExecutor,
+                    "Waker" => Type::Waker,
                     _ => {
                         let resolved_args: Vec<Type> = generics
                             .iter()
@@ -1870,6 +2042,7 @@ impl SemanticAnalyzer {
                                     {
                                         let def_fn = FnDecl {
                                             name: req_name.clone(),
+                                            is_async: false,
                                             type_params: sig.type_params.clone(),
                                             generic_bounds: Vec::new(),
                                             params: sig
@@ -2208,7 +2381,17 @@ impl SemanticAnalyzer {
     fn check_fn_body(&mut self, f: &FnDecl, sig: &FnSig, generic_bounds: &[(String, Vec<String>)]) {
         let prev_ret = self.current_return_type.clone();
         let prev_bounds = self.current_generic_bounds.clone();
-        self.current_return_type = Some(sig.ret.clone());
+        let prev_async = self.in_async_depth;
+        self.in_async_depth = if f.is_async { 1 } else { 0 };
+        let body_expected_ret = if f.is_async {
+            match self.tctx.resolve(&sig.ret) {
+                Type::Future(inner) => *inner,
+                other => other,
+            }
+        } else {
+            sig.ret.clone()
+        };
+        self.current_return_type = Some(body_expected_ret.clone());
         let mut active_bounds = HashMap::new();
         for (tp, bs) in generic_bounds {
             let entry: &mut Vec<String> = active_bounds.entry(tp.clone()).or_default();
@@ -2247,7 +2430,23 @@ impl SemanticAnalyzer {
         for s in &f.body {
             self.check_stmt(s);
         }
+        if f.is_async && body_expected_ret != Type::Unit && !stmt_list_has_return(&f.body) {
+            if let Some(Stmt { kind: StmtKind::Expr(tail), .. }) = f.body.last() {
+                if let Some(tail_ty) = self.expr_types.get(&Self::span_key(tail.span)).cloned() {
+                    self.expect_type(&tail_ty, &body_expected_ret, tail.span, "async function return value");
+                }
+            } else {
+                self.error(
+                    "E0202",
+                    "Missing return value in async function",
+                    format!("Async function `{}` must return `{}`.", f.name, body_expected_ret),
+                    f.span,
+                    None,
+                );
+            }
+        }
         self.pop_scope();
+        self.in_async_depth = prev_async;
         self.current_return_type = prev_ret;
         self.current_generic_bounds = prev_bounds;
         self.active_type_params = prev_type_params;
@@ -2269,6 +2468,8 @@ impl SemanticAnalyzer {
             && expected.len() == params.len()
         {
             let prev_ret = self.current_return_type.clone();
+            let prev_async = self.in_async_depth;
+            self.in_async_depth = 0;
             let resolved_ret_hint = return_type
                 .as_ref()
                 .map(|t| {
@@ -2299,6 +2500,7 @@ impl SemanticAnalyzer {
             self.current_return_type = Some(resolved_ret_hint.clone());
             let body_ty = self.check_expr(body);
             self.pop_scope();
+            self.in_async_depth = prev_async;
             self.current_return_type = prev_ret;
             if !expr_has_return(body) {
                 self.expect_type(&body_ty, &resolved_ret_hint, body.span, "lambda result");
@@ -2918,6 +3120,8 @@ impl SemanticAnalyzer {
             }
             ExprKind::Spawn(stmts) => {
                 let prev_ret = self.current_return_type.clone();
+                let prev_async = self.in_async_depth;
+                self.in_async_depth = 0;
                 let task_ret = self.tctx.fresh_var();
                 self.current_return_type = Some(task_ret.clone());
                 self.push_scope();
@@ -2929,6 +3133,7 @@ impl SemanticAnalyzer {
                     }
                 }
                 self.pop_scope();
+                self.in_async_depth = prev_async;
                 self.current_return_type = prev_ret;
                 let resolved_ret = match self.tctx.resolve(&task_ret) {
                     Type::TypeVar(_) => last_ty,
@@ -2940,12 +3145,26 @@ impl SemanticAnalyzer {
                 let it = self.check_expr(inner);
                 match self.tctx.resolve(&it) {
                     Type::Task(res) => *res,
+                    Type::Future(res) => {
+                        if self.in_async_depth == 0 {
+                            self.error(
+                                "E0220",
+                                "`await` on `Future` outside async context",
+                                "Awaiting a `Future<T>` is only allowed inside an `async fn` or `async { ... }` block.",
+                                expr.span,
+                                Some("Wrap this call in `async { ... }` or drive the future via `async::block_on(fut)` or `FutureExecutor`."),
+                            );
+                            Type::Error
+                        } else {
+                            *res
+                        }
+                    }
                     Type::Error => Type::Error,
                     other => {
                         self.error(
                             "E0220",
                             "Invalid `await` target",
-                            format!("`await` expects `Task<T>`, found `{}`.", other),
+                            format!("`await` expects `Task<T>` or `Future<T>`, found `{}`.", other),
                             expr.span,
                             None,
                         );
@@ -3226,7 +3445,43 @@ impl SemanticAnalyzer {
         }
     }
 
+    fn check_async_block(&mut self, args: &[Expr], span: Span) -> Type {
+        let Some(Expr {
+            kind: ExprKind::Lambda { body, .. },
+            span: lam_span,
+        }) = args.first()
+        else {
+            return Type::Future(Box::new(Type::Error));
+        };
+        let prev_async = self.in_async_depth;
+        let prev_ret = self.current_return_type.clone();
+        self.in_async_depth += 1;
+        let inner_ret_var = self.tctx.fresh_var();
+        self.current_return_type = Some(inner_ret_var.clone());
+        let body_ty = self.check_expr(body);
+        self.in_async_depth = prev_async;
+        self.current_return_type = prev_ret;
+        let final_inner = if expr_has_return(body) {
+            self.tctx.resolve(&inner_ret_var)
+        } else {
+            self.expect_type(&body_ty, &inner_ret_var, body.span, "async block")
+        };
+        let lam_ty = Type::Function {
+            params: Vec::new(),
+            ret: Box::new(final_inner.clone()),
+        };
+        self.expr_types.insert(Self::span_key(*lam_span), lam_ty);
+        self.verify_resolved_type_bounds(&final_inner, span);
+        Type::Future(Box::new(self.tctx.resolve(&final_inner)))
+    }
+
     fn check_call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> Type {
+        if let ExprKind::Path(p) = &callee.kind
+            && p.len() == 1
+            && p[0] == "__syla_async_block"
+        {
+            return self.check_async_block(args, span);
+        }
 
         // Direct named function or path
         let direct_name: Option<String> = match &callee.kind {
@@ -3439,6 +3694,8 @@ impl SemanticAnalyzer {
     ) -> Type {
         self.lambda_counter += 1;
         let prev_ret = self.current_return_type.clone();
+        let prev_async = self.in_async_depth;
+        self.in_async_depth = 0;
         let mut p_types = Vec::new();
         let active = self.active_type_params.clone();
         self.push_scope();
@@ -3473,6 +3730,7 @@ impl SemanticAnalyzer {
         self.current_return_type = expected_ret.clone().or_else(|| inferred_ret_var.clone());
         let body_ty = self.check_expr(body);
         self.pop_scope();
+        self.in_async_depth = prev_async;
         self.current_return_type = prev_ret;
         let final_ret = if let Some(exp) = expected_ret {
             if !expr_has_return(body) {
@@ -3997,6 +4255,18 @@ impl SemanticAnalyzer {
                 }
             },
             Type::Channel(elem) => {
+                if method == "recv_async" {
+                    self.expect_method_arity("Channel", method, 0, arg_types.len(), span);
+                    return Type::Future(Box::new(Type::Result(elem, Box::new(Type::String))));
+                }
+                if method == "send_async" {
+                    if self.expect_method_arity("Channel", method, 1, arg_types.len(), span)
+                        && let Some(arg) = arg_types.first()
+                    {
+                        self.expect_type(arg, &elem, args[0].span, "channel send_async");
+                    }
+                    return Type::Future(Box::new(Type::Result(Box::new(Type::Unit), Box::new(Type::String))));
+                }
                 // Typed from the authoritative table shared with the language
                 // server: `CHANNEL_METHODS` is the single definition of the API.
                 let Some(spec) = syla_types::channel_method(method) else {
@@ -4091,6 +4361,10 @@ impl SemanticAnalyzer {
                     self.expect_method_arity("CancellationToken", method, 0, arg_types.len(), span);
                     Type::CancellationToken
                 }
+                "cancelled_async" => {
+                    self.expect_method_arity("CancellationToken", method, 0, arg_types.len(), span);
+                    Type::Future(Box::new(Type::Unit))
+                }
                 "run" => {
                     let out_ty = self.tctx.fresh_var();
                     if self.expect_method_arity("CancellationToken", method, 1, arg_types.len(), span) {
@@ -4104,6 +4378,77 @@ impl SemanticAnalyzer {
                 }
                 _ => {
                     self.error("E0211", "Unknown CancellationToken method", format!("`CancellationToken` has no method `{}`.", method), span, None);
+                    Type::Error
+                }
+            },
+            Type::Future(inner) => match method {
+                "poll" => {
+                    if self.expect_method_arity("Future", method, 1, arg_types.len(), span) {
+                        self.expect_type(&arg_types[0], &Type::Waker, args[0].span, "`Future.poll` waker");
+                    }
+                    Type::Choice {
+                        name: "Poll".into(),
+                        type_args: vec![*inner],
+                    }
+                }
+                "cancel" | "is_cancelled" => {
+                    self.expect_method_arity("Future", method, 0, arg_types.len(), span);
+                    Type::Boolean
+                }
+                _ => {
+                    self.error("E0211", "Unknown Future method", format!("`Future` has no method `{}`.", method), span, None);
+                    Type::Error
+                }
+            },
+            Type::FutureExecutor => match method {
+                "spawn" => {
+                    let out_ty = self.tctx.fresh_var();
+                    if self.expect_method_arity("FutureExecutor", method, 1, arg_types.len(), span) {
+                        self.expect_type(
+                            &arg_types[0],
+                            &Type::Future(Box::new(out_ty.clone())),
+                            args[0].span,
+                            "`FutureExecutor.spawn` future",
+                        );
+                    }
+                    Type::Future(Box::new(self.tctx.resolve(&out_ty)))
+                }
+                "block_on" => {
+                    let out_ty = self.tctx.fresh_var();
+                    if self.expect_method_arity("FutureExecutor", method, 1, arg_types.len(), span) {
+                        self.expect_type(
+                            &arg_types[0],
+                            &Type::Future(Box::new(out_ty.clone())),
+                            args[0].span,
+                            "`FutureExecutor.block_on` future",
+                        );
+                    }
+                    self.tctx.resolve(&out_ty)
+                }
+                "step" => {
+                    self.expect_method_arity("FutureExecutor", method, 0, arg_types.len(), span);
+                    Type::Boolean
+                }
+                "run_until_idle" | "pending_count" | "ready_count" => {
+                    self.expect_method_arity("FutureExecutor", method, 0, arg_types.len(), span);
+                    Type::Integer
+                }
+                _ => {
+                    self.error("E0211", "Unknown FutureExecutor method", format!("`FutureExecutor` has no method `{}`.", method), span, None);
+                    Type::Error
+                }
+            },
+            Type::Waker => match method {
+                "wake" | "wake_by_ref" => {
+                    self.expect_method_arity("Waker", method, 0, arg_types.len(), span);
+                    Type::Unit
+                }
+                "wake_count" => {
+                    self.expect_method_arity("Waker", method, 0, arg_types.len(), span);
+                    Type::Integer
+                }
+                _ => {
+                    self.error("E0211", "Unknown Waker method", format!("`Waker` has no method `{}`.", method), span, None);
                     Type::Error
                 }
             },
@@ -4654,7 +4999,13 @@ impl SemanticAnalyzer {
                     self.verify_resolved_type_bounds(a, span);
                 }
             }
-            Type::List(inner) | Type::Set(inner) | Type::Option(inner) | Type::Task(inner) | Type::Channel(inner) => {
+            Type::List(inner)
+            | Type::Set(inner)
+            | Type::Option(inner)
+            | Type::Task(inner)
+            | Type::Channel(inner)
+            | Type::Signal(inner)
+            | Type::Future(inner) => {
                 self.verify_resolved_type_bounds(&inner, span);
             }
             Type::Map(k, v) | Type::Result(k, v) => {
@@ -4695,7 +5046,9 @@ fn types_signature_compatible(ctx: &TypeCtx, a: &Type, b: &Type) -> bool {
         | (Type::Set(x), Type::Set(y))
         | (Type::Option(x), Type::Option(y))
         | (Type::Task(x), Type::Task(y))
-        | (Type::Channel(x), Type::Channel(y)) => types_signature_compatible(ctx, x, y),
+        | (Type::Channel(x), Type::Channel(y))
+        | (Type::Signal(x), Type::Signal(y))
+        | (Type::Future(x), Type::Future(y)) => types_signature_compatible(ctx, x, y),
         (Type::Map(k1, v1), Type::Map(k2, v2)) | (Type::Result(k1, v1), Type::Result(k2, v2)) => {
             types_signature_compatible(ctx, k1, k2) && types_signature_compatible(ctx, v1, v2)
         }
@@ -5031,5 +5384,49 @@ let _v = r3.unwrap_or(0).
         // Tuple destructuring arity mismatch -> E0221
         let bad_tup_pat = check_src("Let (a, b, c) be (1, 2).\n");
         assert_eq!(bad_tup_pat.diagnostics[0].code, "E0221");
+    }
+
+    #[test]
+    fn checks_generic_signals_and_cooperative_async_types() {
+        let good = check_src(
+            r#"
+Let txt be reactive::cell("hi").
+Let n be reactive::derive(txt, fn(s) { len(s) }).
+Let c be reactive::computed(fn() { reactive::get(n) + 1 }).
+Let v: Integer be reactive::get(c).
+reactive::dispose(c).
+
+async fn add_one(x: Integer) -> Integer {
+    await async::yield_now().
+    Return x + 1.
+}
+async fn driver() -> Integer {
+    Let ch: Channel<String> be Channel::new().
+    Let f be async {
+        Let _r be await ch.send_async("ok").
+        Let v be await add_one(41).
+        v
+    }.
+    await f
+}
+Let res: Integer be async::block_on(driver()).
+Let exec be FutureExecutor::new().
+Let f2: Future<Integer> be exec.spawn(async::ready(7)).
+Let w be Waker::noop().
+Match f2.poll(w):
+    case Poll::Ready(x) => Yield x.
+    case Poll::Pending => Yield 0.
+End.
+"#,
+        );
+        assert!(good.diagnostics.is_empty(), "unexpected diagnostics: {:?}", good.diagnostics);
+
+        let await_outside = check_src(
+            r#"
+async fn step() -> Integer { Return 1. }
+Let x be await step().
+"#,
+        );
+        assert_eq!(await_outside.diagnostics[0].code, "E0220");
     }
 }

@@ -210,6 +210,7 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                 .filter_map(|m| {
                     m.default_body.as_ref().map(|body| FnDecl {
                         name: m.name.clone(),
+                        is_async: false,
                         type_params: m.type_params.clone(),
                         generic_bounds: m.generic_bounds.clone(),
                         params: m.params.clone(),
@@ -232,8 +233,13 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                     .get(&(stmt.span.file_id.0, stmt.span.start, stmt.span.end))
                     .map(String::as_str)
                     .unwrap_or(&f.name);
-                let ir_fn = builder.lower_function(canon, &f.params, &[], &f.body);
-                builder.functions.push(ir_fn);
+                if f.is_async {
+                    let ir_fn = builder.lower_async_function(canon, &f.params, &[], &f.body);
+                    builder.functions.push(ir_fn);
+                } else {
+                    let ir_fn = builder.lower_function(canon, &f.params, &[], &f.body);
+                    builder.functions.push(ir_fn);
+                }
             }
             StmtKind::ImplBlock {
                 trait_name,
@@ -249,7 +255,11 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                 for m in methods {
                     seen_methods.insert(m.name.clone());
                     let mangled = format!("{}::{}", canon_target, m.name);
-                    let ir_fn = builder.lower_function(&mangled, &m.params, &[], &m.body);
+                    let ir_fn = if m.is_async {
+                        builder.lower_async_function(&mangled, &m.params, &[], &m.body)
+                    } else {
+                        builder.lower_function(&mangled, &m.params, &[], &m.body)
+                    };
                     builder.functions.push(ir_fn);
                 }
                 if let Some(tr) = trait_name
@@ -258,7 +268,11 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                     for dm in defaults {
                         if !seen_methods.contains(&dm.name) {
                             let mangled = format!("{}::{}", canon_target, dm.name);
-                            let ir_fn = builder.lower_function(&mangled, &dm.params, &[], &dm.body);
+                            let ir_fn = if dm.is_async {
+                                builder.lower_async_function(&mangled, &dm.params, &[], &dm.body)
+                            } else {
+                                builder.lower_function(&mangled, &dm.params, &[], &dm.body)
+                            };
                             builder.functions.push(ir_fn);
                         }
                     }
@@ -426,6 +440,17 @@ impl<'a> ModuleBuilder<'a> {
         captures: &[String],
         body: &[Stmt],
     ) -> IrFunction {
+        self.lower_function_with_mode(name, params, captures, body, false)
+    }
+
+    fn lower_function_with_mode(
+        &mut self,
+        name: &str,
+        params: &[Param],
+        captures: &[String],
+        body: &[Stmt],
+        is_async: bool,
+    ) -> IrFunction {
         let mut fb = FnBuilder {
             mod_builder: self,
             next_reg: 0,
@@ -438,6 +463,7 @@ impl<'a> ModuleBuilder<'a> {
             scopes: vec![HashMap::new()],
             owned_regs_stack: vec![Vec::new()],
             loop_stack: Vec::new(),
+            is_async,
         };
 
         let mut all_param_names = Vec::new();
@@ -461,8 +487,33 @@ impl<'a> ModuleBuilder<'a> {
 
         // Ensure deterministic drop of top-level owned regs on natural fallthrough return
         fb.emit_scope_drops();
-        if matches!(fb.blocks[fb.cur_bb].terminator, Terminator::Return(None)) && fb.blocks[fb.cur_bb].instrs.is_empty() && fb.cur_bb > 0 {
-            // Keep clean return(None)
+        if is_async {
+            let need_unit_ready: Vec<BlockId> = fb
+                .blocks
+                .iter()
+                .filter_map(|bb| {
+                    if matches!(bb.terminator, Terminator::Return(None)) {
+                        Some(bb.id)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for bb_id in need_unit_ready {
+                let unit_r = fb.alloc_reg();
+                let ready_r = fb.alloc_reg();
+                fb.blocks[bb_id].instrs.push(IrInstr::LoadConst {
+                    dst: unit_r,
+                    value: IrConst::Nothing,
+                });
+                fb.blocks[bb_id].instrs.push(IrInstr::MakeVariant {
+                    dst: ready_r,
+                    choice: "Poll".into(),
+                    variant: "Ready".into(),
+                    payload: vec![unit_r],
+                });
+                fb.blocks[bb_id].terminator = Terminator::Return(Some(ready_r));
+            }
         }
 
         IrFunction {
@@ -473,11 +524,76 @@ impl<'a> ModuleBuilder<'a> {
             blocks: fb.blocks,
         }
     }
-}
 
-struct LoopCtx {
-    break_bb: BlockId,
-    continue_bb: BlockId,
+    fn lower_async_function(
+        &mut self,
+        name: &str,
+        params: &[Param],
+        captures: &[String],
+        body: &[Stmt],
+    ) -> IrFunction {
+        let mut normalized = body.to_vec();
+        if !matches!(normalized.last().map(|s| &s.kind), Some(StmtKind::Return(_)))
+            && let Some(Stmt {
+                kind: StmtKind::Expr(last_expr),
+                span,
+                ..
+            }) = normalized.last().cloned()
+        {
+            normalized.pop();
+            normalized.push(Stmt::new(StmtKind::Return(Some(last_expr)), span));
+        }
+        let raw_fn = self.lower_function_with_mode(name, params, captures, &normalized, true);
+        let poll_name = self.next_lambda_name("async_poll");
+        let poll_fn = transform_raw_async_to_poll_fn(&poll_name, raw_fn.blocks, raw_fn.num_regs);
+        self.functions.push(poll_fn);
+
+        // Wrapper function constructs frame and calls `__async_make_future(poll_closure, args, raw_num_regs)`.
+        let mut all_param_names = Vec::new();
+        for c in captures {
+            all_param_names.push(c.clone());
+        }
+        for p in params {
+            all_param_names.push(p.name.clone());
+        }
+        let p_count = all_param_names.len();
+        let arg_regs: Vec<Reg> = (0..p_count).collect();
+        let args_list_reg = p_count;
+        let cls_reg = p_count + 1;
+        let nregs_reg = p_count + 2;
+        let fut_reg = p_count + 3;
+        let wrapper_bb = BasicBlock {
+            id: 0,
+            instrs: vec![
+                IrInstr::MakeList {
+                    dst: args_list_reg,
+                    items: arg_regs,
+                },
+                IrInstr::MakeClosure {
+                    dst: cls_reg,
+                    fn_name: poll_name,
+                    captures: Vec::new(),
+                },
+                IrInstr::LoadConst {
+                    dst: nregs_reg,
+                    value: IrConst::Int(raw_fn.num_regs as i64),
+                },
+                IrInstr::Call {
+                    dst: fut_reg,
+                    callee: CallTarget::Named("__async_make_future".into()),
+                    args: vec![cls_reg, args_list_reg, nregs_reg],
+                },
+            ],
+            terminator: Terminator::Return(Some(fut_reg)),
+        };
+        IrFunction {
+            name: name.to_string(),
+            params: all_param_names,
+            num_captures: captures.len(),
+            num_regs: p_count + 4,
+            blocks: vec![wrapper_bb],
+        }
+    }
 }
 
 struct FnBuilder<'a, 'b> {
@@ -488,6 +604,12 @@ struct FnBuilder<'a, 'b> {
     scopes: Vec<HashMap<String, Reg>>,
     owned_regs_stack: Vec<Vec<(Reg, bool)>>, // (reg, is_copy)
     loop_stack: Vec<LoopCtx>,
+    is_async: bool,
+}
+
+struct LoopCtx {
+    break_bb: BlockId,
+    continue_bb: BlockId,
 }
 
 impl<'a, 'b> FnBuilder<'a, 'b> {
@@ -728,7 +850,28 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
 
             StmtKind::Return(opt_expr) => {
-                let r = opt_expr.as_ref().map(|e| self.lower_expr(e));
+                let r = if self.is_async {
+                    let inner_r = if let Some(e) = opt_expr {
+                        self.lower_expr(e)
+                    } else {
+                        let u = self.alloc_reg();
+                        self.emit(IrInstr::LoadConst {
+                            dst: u,
+                            value: IrConst::Nothing,
+                        });
+                        u
+                    };
+                    let p = self.alloc_reg();
+                    self.emit(IrInstr::MakeVariant {
+                        dst: p,
+                        choice: "Poll".into(),
+                        variant: "Ready".into(),
+                        payload: vec![inner_r],
+                    });
+                    Some(p)
+                } else {
+                    opt_expr.as_ref().map(|e| self.lower_expr(e))
+                };
                 self.terminate(Terminator::Return(r));
                 let dead_bb = self.new_block();
                 self.cur_bb = dead_bb;
@@ -1185,6 +1328,32 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 dst
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Path(p) = &callee.kind
+                    && p.len() == 1
+                    && p[0] == "__syla_async_block"
+                    && let Some(Expr {
+                        kind: ExprKind::Lambda { body, .. },
+                        span: bspan,
+                    }) = args.first()
+                {
+                    let captures = self.collect_captures_in_expr(body, &HashSet::new());
+                    let cap_regs: Vec<Reg> = captures
+                        .iter()
+                        .filter_map(|c| self.lookup_var(c))
+                        .collect();
+                    let fn_name = self.mod_builder.next_lambda_name("async_block");
+                    let body_stmts = vec![Stmt::new(StmtKind::Return(Some((**body).clone())), *bspan)];
+                    let ir_fn = self
+                        .mod_builder
+                        .lower_async_function(&fn_name, &[], &captures, &body_stmts);
+                    self.mod_builder.functions.push(ir_fn);
+                    self.emit(IrInstr::Call {
+                        dst,
+                        callee: CallTarget::Named(fn_name),
+                        args: cap_regs,
+                    });
+                    return dst;
+                }
                 // For mutable caller-owned `Bytes` output buffers of foreign
                 // calls, lower the borrowed variable directly (instead of a
                 // `Borrow` clone) so the buffer is mutated in place and the
@@ -1514,7 +1683,51 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             ExprKind::Try(inner) => {
                 let s = self.lower_expr(inner);
-                self.emit(IrInstr::UnwrapOrReturn { dst, src: s });
+                if self.is_async {
+                    let is_ok = self.alloc_reg();
+                    let is_some = self.alloc_reg();
+                    let is_good = self.alloc_reg();
+                    self.emit(IrInstr::IsVariant {
+                        dst: is_ok,
+                        src: s,
+                        variant: "Ok".into(),
+                    });
+                    self.emit(IrInstr::IsVariant {
+                        dst: is_some,
+                        src: s,
+                        variant: "Some".into(),
+                    });
+                    self.emit(IrInstr::BinOp {
+                        dst: is_good,
+                        op: BinaryOp::Or,
+                        left: is_ok,
+                        right: is_some,
+                    });
+                    let ok_bb = self.new_block();
+                    let err_bb = self.new_block();
+                    self.terminate(Terminator::Branch {
+                        cond: is_good,
+                        then_bb: ok_bb,
+                        else_bb: err_bb,
+                    });
+                    self.cur_bb = err_bb;
+                    let ready_err = self.alloc_reg();
+                    self.emit(IrInstr::MakeVariant {
+                        dst: ready_err,
+                        choice: "Poll".into(),
+                        variant: "Ready".into(),
+                        payload: vec![s],
+                    });
+                    self.terminate(Terminator::Return(Some(ready_err)));
+                    self.cur_bb = ok_bb;
+                    self.emit(IrInstr::UnwrapVariantField {
+                        dst,
+                        src: s,
+                        index: 0,
+                    });
+                } else {
+                    self.emit(IrInstr::UnwrapOrReturn { dst, src: s });
+                }
                 dst
             }
             ExprKind::Spawn(stmts) => {
@@ -1548,8 +1761,23 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 dst
             }
             ExprKind::Await(inner) => {
+                let inner_ty = self
+                    .mod_builder
+                    .checked
+                    .expr_types
+                    .get(&(inner.span.start, inner.span.end));
+                let is_future_await = !matches!(inner_ty, Some(Type::Task(_)))
+                    && (self.is_async || matches!(inner_ty, Some(Type::Future(_))));
                 let t = self.lower_expr(inner);
-                self.emit(IrInstr::Await { dst, task: t });
+                if is_future_await {
+                    self.emit(IrInstr::Call {
+                        dst,
+                        callee: CallTarget::Named("__syla_internal_await_future".into()),
+                        args: vec![t],
+                    });
+                } else {
+                    self.emit(IrInstr::Await { dst, task: t });
+                }
                 dst
             }
             ExprKind::Cast {
@@ -2125,6 +2353,458 @@ fn collect_pattern_bound_names(pat: &Pattern, bound: &mut HashSet<String>) {
     }
 }
 
+const ASYNC_BODY_REG_OFFSET: usize = 2;
+
+fn shift_reg(r: Reg, off: usize) -> Reg {
+    r + off
+}
+
+fn shift_instr_regs(instr: &IrInstr, off: usize) -> IrInstr {
+    match instr {
+        IrInstr::LoadConst { dst, value } => IrInstr::LoadConst {
+            dst: shift_reg(*dst, off),
+            value: value.clone(),
+        },
+        IrInstr::Copy { dst, src } => IrInstr::Copy {
+            dst: shift_reg(*dst, off),
+            src: shift_reg(*src, off),
+        },
+        IrInstr::Move { dst, src } => IrInstr::Move {
+            dst: shift_reg(*dst, off),
+            src: shift_reg(*src, off),
+        },
+        IrInstr::Borrow { dst, src, mutable } => IrInstr::Borrow {
+            dst: shift_reg(*dst, off),
+            src: shift_reg(*src, off),
+            mutable: *mutable,
+        },
+        IrInstr::Clone { dst, src } => IrInstr::Clone {
+            dst: shift_reg(*dst, off),
+            src: shift_reg(*src, off),
+        },
+        IrInstr::BinOp {
+            dst,
+            op,
+            left,
+            right,
+        } => IrInstr::BinOp {
+            dst: shift_reg(*dst, off),
+            op: *op,
+            left: shift_reg(*left, off),
+            right: shift_reg(*right, off),
+        },
+        IrInstr::UnaryOp { dst, op, src } => IrInstr::UnaryOp {
+            dst: shift_reg(*dst, off),
+            op: *op,
+            src: shift_reg(*src, off),
+        },
+        IrInstr::Cast { dst, src, target } => IrInstr::Cast {
+            dst: shift_reg(*dst, off),
+            src: shift_reg(*src, off),
+            target: target.clone(),
+        },
+        IrInstr::MakeList { dst, items } => IrInstr::MakeList {
+            dst: shift_reg(*dst, off),
+            items: items.iter().map(|r| shift_reg(*r, off)).collect(),
+        },
+        IrInstr::MakeMap { dst, pairs } => IrInstr::MakeMap {
+            dst: shift_reg(*dst, off),
+            pairs: pairs
+                .iter()
+                .map(|(k, v)| (shift_reg(*k, off), shift_reg(*v, off)))
+                .collect(),
+        },
+        IrInstr::MakeTuple { dst, items } => IrInstr::MakeTuple {
+            dst: shift_reg(*dst, off),
+            items: items.iter().map(|r| shift_reg(*r, off)).collect(),
+        },
+        IrInstr::MakeRecord { dst, name, fields } => IrInstr::MakeRecord {
+            dst: shift_reg(*dst, off),
+            name: name.clone(),
+            fields: fields
+                .iter()
+                .map(|(f, r)| (f.clone(), shift_reg(*r, off)))
+                .collect(),
+        },
+        IrInstr::MakeVariant {
+            dst,
+            choice,
+            variant,
+            payload,
+        } => IrInstr::MakeVariant {
+            dst: shift_reg(*dst, off),
+            choice: choice.clone(),
+            variant: variant.clone(),
+            payload: payload.iter().map(|r| shift_reg(*r, off)).collect(),
+        },
+        IrInstr::MakeClosure {
+            dst,
+            fn_name,
+            captures,
+        } => IrInstr::MakeClosure {
+            dst: shift_reg(*dst, off),
+            fn_name: fn_name.clone(),
+            captures: captures.iter().map(|r| shift_reg(*r, off)).collect(),
+        },
+        IrInstr::GetField { dst, obj, field } => IrInstr::GetField {
+            dst: shift_reg(*dst, off),
+            obj: shift_reg(*obj, off),
+            field: field.clone(),
+        },
+        IrInstr::SetField { obj, field, value } => IrInstr::SetField {
+            obj: shift_reg(*obj, off),
+            field: field.clone(),
+            value: shift_reg(*value, off),
+        },
+        IrInstr::GetIndex { dst, obj, index } => IrInstr::GetIndex {
+            dst: shift_reg(*dst, off),
+            obj: shift_reg(*obj, off),
+            index: shift_reg(*index, off),
+        },
+        IrInstr::SetIndex { obj, index, value } => IrInstr::SetIndex {
+            obj: shift_reg(*obj, off),
+            index: shift_reg(*index, off),
+            value: shift_reg(*value, off),
+        },
+        IrInstr::IsVariant { dst, src, variant } => IrInstr::IsVariant {
+            dst: shift_reg(*dst, off),
+            src: shift_reg(*src, off),
+            variant: variant.clone(),
+        },
+        IrInstr::UnwrapVariantField { dst, src, index } => IrInstr::UnwrapVariantField {
+            dst: shift_reg(*dst, off),
+            src: shift_reg(*src, off),
+            index: *index,
+        },
+        IrInstr::UnwrapOrReturn { dst, src } => IrInstr::UnwrapOrReturn {
+            dst: shift_reg(*dst, off),
+            src: shift_reg(*src, off),
+        },
+        IrInstr::Call { dst, callee, args } => IrInstr::Call {
+            dst: shift_reg(*dst, off),
+            callee: match callee {
+                CallTarget::Named(n) => CallTarget::Named(n.clone()),
+                CallTarget::Dynamic(r) => CallTarget::Dynamic(shift_reg(*r, off)),
+            },
+            args: args.iter().map(|r| shift_reg(*r, off)).collect(),
+        },
+        IrInstr::CallMethod {
+            dst,
+            receiver,
+            method,
+            args,
+        } => IrInstr::CallMethod {
+            dst: shift_reg(*dst, off),
+            receiver: shift_reg(*receiver, off),
+            method: method.clone(),
+            args: args.iter().map(|r| shift_reg(*r, off)).collect(),
+        },
+        IrInstr::Spawn {
+            dst,
+            fn_name,
+            captures,
+        } => IrInstr::Spawn {
+            dst: shift_reg(*dst, off),
+            fn_name: fn_name.clone(),
+            captures: captures.iter().map(|r| shift_reg(*r, off)).collect(),
+        },
+        IrInstr::Await { dst, task } => IrInstr::Await {
+            dst: shift_reg(*dst, off),
+            task: shift_reg(*task, off),
+        },
+        IrInstr::Yield { src } => IrInstr::Yield {
+            src: shift_reg(*src, off),
+        },
+        IrInstr::Assert { cond, message } => IrInstr::Assert {
+            cond: shift_reg(*cond, off),
+            message: message.clone(),
+        },
+        IrInstr::Drop { reg } => IrInstr::Drop {
+            reg: shift_reg(*reg, off),
+        },
+        IrInstr::Nop => IrInstr::Nop,
+    }
+}
+
+fn transform_raw_async_to_poll_fn(
+    poll_name: &str,
+    raw_blocks: Vec<BasicBlock>,
+    raw_num_regs: usize,
+) -> IrFunction {
+    let mut blocks: Vec<BasicBlock> = Vec::new();
+    let mut next_reg = ASYNC_BODY_REG_OFFSET + raw_num_regs;
+    let alloc_reg = |nr: &mut usize| -> Reg {
+        let r = *nr;
+        *nr += 1;
+        r
+    };
+    let new_block = |bs: &mut Vec<BasicBlock>| -> BlockId {
+        let id = bs.len();
+        bs.push(BasicBlock {
+            id,
+            instrs: Vec::new(),
+            terminator: Terminator::Return(None),
+        });
+        id
+    };
+
+    let entry_bb = new_block(&mut blocks); // 0
+    let suspend_bb = new_block(&mut blocks); // 1
+    let invalid_state_bb = new_block(&mut blocks); // 2
+
+    // Pre-allocate shared registers initialized in entry_bb so every state branch dominates them.
+    let sm_reg: Reg = 0;
+    let waker_reg: Reg = 1;
+    let const_0 = alloc_reg(&mut next_reg);
+    let const_1 = alloc_reg(&mut next_reg);
+    let const_2 = alloc_reg(&mut next_reg);
+    let const_neg1 = alloc_reg(&mut next_reg);
+    let st_reg = alloc_reg(&mut next_reg);
+    let frame_reg = alloc_reg(&mut next_reg);
+    let idx_regs: Vec<Reg> = (0..raw_num_regs).map(|_| alloc_reg(&mut next_reg)).collect();
+
+    // Populate suspend_bb
+    {
+        let pend_reg = alloc_reg(&mut next_reg);
+        blocks[suspend_bb].instrs.push(IrInstr::MakeVariant {
+            dst: pend_reg,
+            choice: "Poll".into(),
+            variant: "Pending".into(),
+            payload: Vec::new(),
+        });
+        blocks[suspend_bb].terminator = Terminator::Return(Some(pend_reg));
+    }
+
+    // Populate invalid_state_bb
+    {
+        let false_reg = alloc_reg(&mut next_reg);
+        let pend_reg = alloc_reg(&mut next_reg);
+        blocks[invalid_state_bb].instrs.push(IrInstr::LoadConst {
+            dst: false_reg,
+            value: IrConst::Bool(false),
+        });
+        blocks[invalid_state_bb].instrs.push(IrInstr::Assert {
+            cond: false_reg,
+            message: Some("Async future polled after completion or invalid state".into()),
+        });
+        blocks[invalid_state_bb].instrs.push(IrInstr::MakeVariant {
+            dst: pend_reg,
+            choice: "Poll".into(),
+            variant: "Pending".into(),
+            payload: Vec::new(),
+        });
+        blocks[invalid_state_bb].terminator = Terminator::Return(Some(pend_reg));
+    }
+
+    // Entry block for each original raw BasicBlock
+    let raw_entry_bbs: Vec<BlockId> = (0..raw_blocks.len()).map(|_| new_block(&mut blocks)).collect();
+
+    let mut state_resume_bbs: Vec<(i64, BlockId)> = Vec::new();
+    let mut next_state_id: i64 = 1;
+
+    for (raw_idx, raw_bb) in raw_blocks.iter().enumerate() {
+        let mut cur_bb = raw_entry_bbs[raw_idx];
+        for instr in &raw_bb.instrs {
+            if let IrInstr::Call {
+                dst: aw_dst,
+                callee: CallTarget::Named(cname),
+                args,
+            } = instr
+                && cname == "__syla_internal_await_future"
+                && let Some(&fut_raw_reg) = args.first()
+            {
+                let state_id = next_state_id;
+                next_state_id += 1;
+
+                let save_bb = new_block(&mut blocks);
+                let resume_bb = new_block(&mut blocks);
+                let ready_bb = new_block(&mut blocks);
+                let cont_bb = new_block(&mut blocks);
+                state_resume_bbs.push((state_id, resume_bb));
+
+                blocks[cur_bb].terminator = Terminator::Jump(save_bb);
+
+                // save_bb: sm[0] = state_id; sm[2] = fut_reg; frame[0..R] = body_regs; jump resume_bb
+                let st_const = alloc_reg(&mut next_reg);
+                blocks[save_bb].instrs.push(IrInstr::LoadConst {
+                    dst: st_const,
+                    value: IrConst::Int(state_id),
+                });
+                blocks[save_bb].instrs.push(IrInstr::SetIndex {
+                    obj: sm_reg,
+                    index: const_0,
+                    value: st_const,
+                });
+                blocks[save_bb].instrs.push(IrInstr::SetIndex {
+                    obj: sm_reg,
+                    index: const_2,
+                    value: shift_reg(fut_raw_reg, ASYNC_BODY_REG_OFFSET),
+                });
+                for (r, &idx_r) in idx_regs.iter().enumerate() {
+                    blocks[save_bb].instrs.push(IrInstr::SetIndex {
+                        obj: frame_reg,
+                        index: idx_r,
+                        value: shift_reg(r, ASYNC_BODY_REG_OFFSET),
+                    });
+                }
+                blocks[save_bb].terminator = Terminator::Jump(resume_bb);
+
+                // resume_bb: poll_res = sm[2].poll(waker); if Poll::Ready jump ready_bb else jump suspend_bb
+                let child_reg = alloc_reg(&mut next_reg);
+                let poll_res = alloc_reg(&mut next_reg);
+                let is_ready = alloc_reg(&mut next_reg);
+                blocks[resume_bb].instrs.push(IrInstr::GetIndex {
+                    dst: child_reg,
+                    obj: sm_reg,
+                    index: const_2,
+                });
+                blocks[resume_bb].instrs.push(IrInstr::CallMethod {
+                    dst: poll_res,
+                    receiver: child_reg,
+                    method: "poll".into(),
+                    args: vec![waker_reg],
+                });
+                blocks[resume_bb].instrs.push(IrInstr::IsVariant {
+                    dst: is_ready,
+                    src: poll_res,
+                    variant: "Ready".into(),
+                });
+                blocks[resume_bb].terminator = Terminator::Branch {
+                    cond: is_ready,
+                    then_bb: ready_bb,
+                    else_bb: suspend_bb,
+                };
+
+                // ready_bb: aw_dst = poll_res[0]; sm[2] = nothing; jump cont_bb
+                let noth_reg = alloc_reg(&mut next_reg);
+                blocks[ready_bb].instrs.push(IrInstr::UnwrapVariantField {
+                    dst: shift_reg(*aw_dst, ASYNC_BODY_REG_OFFSET),
+                    src: poll_res,
+                    index: 0,
+                });
+                blocks[ready_bb].instrs.push(IrInstr::LoadConst {
+                    dst: noth_reg,
+                    value: IrConst::Nothing,
+                });
+                blocks[ready_bb].instrs.push(IrInstr::SetIndex {
+                    obj: sm_reg,
+                    index: const_2,
+                    value: noth_reg,
+                });
+                blocks[ready_bb].terminator = Terminator::Jump(cont_bb);
+
+                cur_bb = cont_bb;
+            } else {
+                blocks[cur_bb]
+                    .instrs
+                    .push(shift_instr_regs(instr, ASYNC_BODY_REG_OFFSET));
+            }
+        }
+
+        blocks[cur_bb].terminator = match &raw_bb.terminator {
+            Terminator::Jump(t) => Terminator::Jump(raw_entry_bbs[*t]),
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } => Terminator::Branch {
+                cond: shift_reg(*cond, ASYNC_BODY_REG_OFFSET),
+                then_bb: raw_entry_bbs[*then_bb],
+                else_bb: raw_entry_bbs[*else_bb],
+            },
+            Terminator::Return(opt_r) => {
+                // Mark terminal state -1 before returning Poll::Ready(...)
+                blocks[cur_bb].instrs.push(IrInstr::SetIndex {
+                    obj: sm_reg,
+                    index: const_0,
+                    value: const_neg1,
+                });
+                Terminator::Return(opt_r.map(|r| shift_reg(r, ASYNC_BODY_REG_OFFSET)))
+            }
+        };
+    }
+
+    // Build entry_bb: init constants, load state + frame, restore all raw_num_regs, then dispatch on state.
+    blocks[entry_bb].instrs.extend([
+        IrInstr::LoadConst {
+            dst: const_0,
+            value: IrConst::Int(0),
+        },
+        IrInstr::LoadConst {
+            dst: const_1,
+            value: IrConst::Int(1),
+        },
+        IrInstr::LoadConst {
+            dst: const_2,
+            value: IrConst::Int(2),
+        },
+        IrInstr::LoadConst {
+            dst: const_neg1,
+            value: IrConst::Int(-1),
+        },
+        IrInstr::GetIndex {
+            dst: st_reg,
+            obj: sm_reg,
+            index: const_0,
+        },
+        IrInstr::GetIndex {
+            dst: frame_reg,
+            obj: sm_reg,
+            index: const_1,
+        },
+    ]);
+    for (r, &idx_r) in idx_regs.iter().enumerate() {
+        blocks[entry_bb].instrs.push(IrInstr::LoadConst {
+            dst: idx_r,
+            value: IrConst::Int(r as i64),
+        });
+        blocks[entry_bb].instrs.push(IrInstr::GetIndex {
+            dst: shift_reg(r, ASYNC_BODY_REG_OFFSET),
+            obj: frame_reg,
+            index: idx_r,
+        });
+    }
+
+    let mut targets: Vec<(i64, BlockId)> = Vec::with_capacity(1 + state_resume_bbs.len());
+    targets.push((0, raw_entry_bbs[0]));
+    targets.extend(state_resume_bbs);
+
+    let mut disp_bb = entry_bb;
+    for (i, (st_val, target_bb)) in targets.iter().enumerate() {
+        let cmp_val = alloc_reg(&mut next_reg);
+        let cmp_res = alloc_reg(&mut next_reg);
+        let next_disp = if i + 1 < targets.len() {
+            new_block(&mut blocks)
+        } else {
+            invalid_state_bb
+        };
+        blocks[disp_bb].instrs.push(IrInstr::LoadConst {
+            dst: cmp_val,
+            value: IrConst::Int(*st_val),
+        });
+        blocks[disp_bb].instrs.push(IrInstr::BinOp {
+            dst: cmp_res,
+            op: BinaryOp::Eq,
+            left: st_reg,
+            right: cmp_val,
+        });
+        blocks[disp_bb].terminator = Terminator::Branch {
+            cond: cmp_res,
+            then_bb: *target_bb,
+            else_bb: next_disp,
+        };
+        disp_bb = next_disp;
+    }
+
+    IrFunction {
+        name: poll_name.to_string(),
+        params: vec!["__sm".into(), "__waker".into()],
+        num_captures: 0,
+        num_regs: next_reg,
+        blocks,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2174,5 +2854,46 @@ Yield res.unwrap().
         let ir = compile_ir(src);
         assert!(ir.contains("to_list"));
         assert!(ir.contains("captures") || ir.contains("MakeClosure"));
+    }
+
+    #[test]
+    fn lowers_async_fn_and_blocks_to_poll_state_machines() {
+        let src = r#"
+async fn sum_two(a: Integer, b: Integer) -> Integer {
+    mutable total = a.
+    mutable i = 0.
+    While i < 2 do:
+        await async::yield_now().
+        Set total to total + b.
+        Set i to i + 1.
+    End.
+    Return total.
+}
+async fn driver() -> Integer {
+    Let ch: Channel<Integer> be Channel::new().
+    Let f be async {
+        Let _s be await ch.send_async(10).
+        (await ch.recv_async()).unwrap_or(0)
+    }.
+    Let x be await sum_two(1, 2).
+    Let y be await f.
+    x + y
+}
+Yield async::block_on(driver()).
+"#;
+        let mut sm = SourceMap::new();
+        let fid = sm.add_file("async_ir.syla", src);
+        let (toks, _) = tokenize(fid, src);
+        let parsed = parse(&toks);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = analyze(&parsed.program);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let module = lower(&checked);
+        let violations = verify::verify(&module);
+        assert!(violations.is_ok(), "IR violations: {:?}", violations);
+        let printed = module.pretty_print();
+        assert!(!printed.contains("__syla_internal_await_future"), "raw await leaked:\n{}", printed);
+        assert!(printed.contains("__async_make_future"));
+        assert!(printed.contains("__async_poll_"));
     }
 }

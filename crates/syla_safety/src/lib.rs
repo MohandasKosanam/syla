@@ -1260,6 +1260,34 @@ impl<'a> SafetyAnalyzer<'a> {
                         }
                     }
                 }
+                if full_path.as_deref() == Some("__syla_async_block")
+                    && let Some(a) = args.first()
+                    && let ExprKind::Lambda { params, body, .. } = &a.kind
+                {
+                    let mut bound: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+                    let mut captures = Vec::new();
+                    collect_free_vars_in_expr(body, &mut bound, &mut captures);
+                    let mut seen = HashSet::new();
+                    for (cap_name, cap_span) in captures {
+                        if !seen.insert(cap_name.clone()) {
+                            continue;
+                        }
+                        if let Some((_, slot)) = self.find_slot(&cap_name)
+                            && (matches!(slot.ty, Type::Reference { .. }) || !slot.borrowed_targets.is_empty())
+                        {
+                            self.error(
+                                "E0306",
+                                "Cannot capture borrowed reference in `async` block",
+                                format!(
+                                    "Borrowed reference `{}` cannot escape into an `async` block.",
+                                    cap_name
+                                ),
+                                cap_span,
+                                Some("Clone or move the underlying value instead of capturing a borrow across suspension points."),
+                            );
+                        }
+                    }
+                }
             }
             ExprKind::MethodCall {
                 receiver,
@@ -1334,7 +1362,12 @@ impl<'a> SafetyAnalyzer<'a> {
                                 self.check_expr_move(a);
                             }
                         }
-                    } else if matches!(method.as_str(), "push" | "insert" | "send" | "try_send" | "send_result") {
+                    } else if matches!(
+                        method.as_str(),
+                        "push" | "insert" | "send" | "try_send" | "send_result" | "send_async"
+                    ) || (matches!(inner_recv_ty, Type::FutureExecutor)
+                        && matches!(method.as_str(), "spawn" | "block_on"))
+                    {
                         self.check_expr_move(a);
                     } else {
                         self.check_expr_borrow(a);
@@ -2596,5 +2629,19 @@ mod tests {
              End.",
         );
         assert_eq!(bad_foreach_move.diagnostics[0].code, "E0301");
+
+        // Async block rejects escaping borrowed reference -> E0306, allows cooperative Signal capture
+        let bad_async_ref = run_safety(
+            "x = 10.\n\
+             r = &x.\n\
+             _f = async { r }.",
+        );
+        assert_eq!(bad_async_ref.diagnostics[0].code, "E0306");
+
+        let ok_async_signal = run_safety(
+            "s = reactive::cell(\"ok\").\n\
+             _f = async { reactive::get(s) }.",
+        );
+        assert!(ok_async_signal.diagnostics.is_empty(), "diags: {:?}", ok_async_signal.diagnostics);
     }
 }

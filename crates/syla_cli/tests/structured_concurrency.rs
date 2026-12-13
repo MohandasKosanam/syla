@@ -426,7 +426,7 @@ Yield r.unwrap().
     assert_eq!(out_lines(&run_vm(&prog)), expected);
     assert_eq!(out_lines(&run_wasm_single_threaded(&prog, &dir, "scoped")), expected);
 
-    // C99 explicitly rejects structured concurrency / cancellation builtins cleanly
+    // C99 executes structured concurrency / cancellation with parity
     let c99_exe = dir.join(if cfg!(windows) { "sc_c99.exe" } else { "sc_c99" });
     let c99_build = Command::new(syla_bin())
         .args([
@@ -441,11 +441,16 @@ Yield r.unwrap().
         .expect("build c99");
     if c99_build.status.success() {
         let c99_run = Command::new(&c99_exe).output().expect("run c99");
-        assert!(!c99_run.status.success());
         assert!(
-            String::from_utf8_lossy(&c99_run.stderr).contains("Unsupported builtin in C99 backend"),
-            "got: {}",
+            c99_run.status.success(),
+            "c99 TaskScope run failed: {}",
             String::from_utf8_lossy(&c99_run.stderr)
+        );
+        assert_eq!(out_lines(&c99_run), expected);
+    } else if std::env::var("SYLA_REQUIRE_CC").as_deref() == Ok("1") {
+        panic!(
+            "SYLA_REQUIRE_CC=1 but C99 build failed:\n{}",
+            String::from_utf8_lossy(&c99_build.stderr)
         );
     }
 
