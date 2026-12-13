@@ -11,10 +11,14 @@
 
 ## Authoritative State at M4 Integration (2026-12-13)
 
-**Active branch:** `m4-integration` (branch point `1cc4bd6`). The recovery
-branch `m4-recovered` holds the Antigravity M4 commit `439785e` unchanged in
-this repository's object store, so the advanced-runtime work no longer exists
-only in the external worktree.
+**Active branch:** `m4-integration` (branch point `1cc4bd6`), fast-forwarded
+into `syle-autonomous-correction`. The recovery branch `m4-recovered` holds the
+Antigravity M4 commit `439785e` unchanged in this repository's object store, so
+the advanced-runtime work no longer exists only in the external worktree.
+
+**Checkpoints in this session:** `8caf50a` (M4 merge), `2ef75be` (native rustc
+stack fix + gates + bootstrap evidence), `a8299e0` (backend/architecture docs),
+`90e76c9` (cache and bootstrap timings).
 
 ### What is now verified
 
@@ -74,6 +78,12 @@ builds; the produced binary compiles `compiler.syla` to C (exit 0,
 - `x64_rejects_unsupported_constructs_explicitly` gained an `async_case`: an
   `async fn` program must be refused by the x64 backend and must not leave an
   output binary.
+
+### Incremental cache measurement (`90e76c9`, `docs/BENCHMARKS.md`)
+
+Compiler.syla built with `--target c` in a project: cache disabled 0.755 s,
+cold 1.295 s, warm 0.213 s — warm is 6.1× faster and the output is byte-identical
+(`sha256 51652bb9...`).
 
 ### Still open after this checkpoint
 
