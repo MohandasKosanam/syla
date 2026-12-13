@@ -1,39 +1,159 @@
 # SYLA-GOD-001 — Mission State
 
+**Project:** SYLA Programming Language (*Human Expression. Machine Precision.*)
 **Repository:** `https://github.com/MohandasKosanam/syla` (`C:\Users\mohan\Downloads\syla`)
 **Branch:** `syle-autonomous-correction`
-**Mission Status:** **COMPLETED (Local Verification Gates 4/4 Pass, Remote Push Deferred Pending Explicit User Authorization)**
-**Checkpoints:**
-- `b9d4740` — Phase C: User-defined generics & nested specialization
-- `15738f0` — Phase D: Semantic module namespaces, qualified resolution & visibility
-- `27b4326` — Phase E (Part 1): Traits, impls & bounded generics
-- `1baec2e` — Phase A & E (Part 2): First-class function values, closures, captures, isolated C obj dir & 59/59 corpus fixpoint
-- `3ca47e5` — Phase F: Static ownership, NLL borrow checking (`E0301`–`E0306`), checked `rt.c` allocator & 66/66 fixpoint
-- `fc8fb13` — Phase G: Capability declarations/call-graph propagation (`E0401`–`E0402`), dynamic C99 FFI (`Handle`, `Bytes`, `E0413`–`E0415`) & 73/73 fixpoint
-- `e7c11c6` — Phase H–I: Typed CFG IR (`lower_to_ir`), structural IR verifier (`E0900`), AST optimizer (`--no-opt` / `--emit-ir`), wrap-safe C99 integer arithmetic & 74/74 fixpoint
+**Current Git HEAD:** `1cc4bd62981a52aa655377e55314de042c1cb011` (`2026-12-13 14:51:09 +0530`)
+**Origin Tracking Ref:** `origin/syle-autonomous-correction` (`ae665169de295e5de8e1b9ff317b3e3fd0affcb7`, `14` local unpushed commits ahead)
+**Handover Status:** **ACTIVE HANDOVER (Antigravity → Freebuff) — Main Workspace `C:\Users\mohan\Downloads\syla` Safe for Immediate Takeover; M4 Verification Active in Isolated Worktree**
 
 ---
 
-## Classification Summary Across Phases A–R
+## Authoritative State at M4 Integration (2026-12-13)
 
-| Scope | Classification | Latest Evidence |
+**Active branch:** `m4-integration` (branch point `1cc4bd6`). The recovery
+branch `m4-recovered` holds the Antigravity M4 commit `439785e` unchanged in
+this repository's object store, so the advanced-runtime work no longer exists
+only in the external worktree.
+
+### What is now verified
+
+| Item | Result |
+| --- | --- |
+| M4 integration commit | `8caf50a` — one conflict (`crates/syla_vm/src/lib.rs`, keep `pub mod bytecode;` **and** `use std::cell::RefCell;`) |
+| `cargo check --workspace --locked` (merged tree) | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` (merged tree) | pass, 0 warnings |
+| `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast` (merged tree, before the native fix below) | **380 passed, 0 failed, 0 ignored** across 70 suites |
+| `cargo build --release --locked --bin syla` (merged tree) | pass, `SYLA 1.0.0 (Edition 2026)` |
+| `syla test conformance/spec_suite.syla` | 12 passed, 0 failed |
+| Native thin-LTO crash | **root cause found and fixed** (see below) |
+| `bash scripts/bootstrap.sh all` | Stage 1 built (`1,088,462` ms, `27,664,896` B), Stage 2 compiler `47,338` ms + cc `7,391` ms, Stage 3 compiler `9,891` ms, `stage2.c == stage3.c` (`3,409,799` B, `sha256 a05adb458242fb036235d702d5585dd96e07f7373018ba3899b091931d307c0e`) |
+| Conformance | Stage 1 `81/81`, Stage 2 `81/81`, Stage 3 `81/81` passed, 0 failed |
+| Isolated fixpoint (no Stage 0) | `stage3.exe` run inside `/tmp/iso` produced `stage4.c` = `sha256 a05adb45...` = `stage2.c` |
+| Four gates **after** the native fix | `cargo check` pass, `cargo clippy -D warnings` pass (0 warnings), `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast` **381 passed, 0 failed, 0 ignored** (70 suites), `cargo build --release --locked --bin syla` pass, `sha256 e5ea2debaa2e212689a66dec1822ba97d00ab541d4b85a6607c6e84cf81e2b25` |
+
+### Native `rustc` stack overflow — cause and correction
+
+Stage 0 → Stage 1 failed with:
+
+```
+thread 'thin-LTO module syla_out.1abbc540b1d6e0b2-cgu.00' (5168) has overflowed its stack
+Native compilation failed: ...
+```
+
+Measured cause: the native backend lowers `compiler.syla` to one **3,951,116-byte**
+Rust file with 398 functions, the largest being `syla_fn_317_w_emit_rt_fns`
+(4,594 lines), `syla_fn_323_build_wasm_mod` (4,107) and `syla_fn_246_lower_stmts`
+(2,843). `rustc 1.100.1` overflows the default optimizing-thread stack on that
+module. Reproduction and isolation:
+
+- `rustc syla_out.rs -C opt-level=2` → overflow in `thin-LTO module ... cgu.00`
+- `rustc syla_out.rs -C opt-level=2 -C codegen-units=1` → overflow in `optimize module ... cgu.0` (so it is not ThinLTO-specific)
+- `RUST_MIN_STACK=268435456 rustc syla_out.rs -C opt-level=2` → **success in 21m27s**, `27,664,384`-byte executable
+
+Correction (`crates/syla_codegen/src/native.rs`): the backend now sets
+`RUST_MIN_STACK=268435456` for the `rustc` child process when the caller has not
+set it. The stack is reserved address space only. After this change Stage 1
+builds; the produced binary compiles `compiler.syla` to C (exit 0,
+`3,409,799` bytes) and drives the rest of the bootstrap chain.
+
+### M4 cross-backend evidence on the merged tree
+
+| Suite | Result |
+| --- | --- |
+| `async_executor` | 4/4 passed (interleaved suspension, async channels, executor, Waker, cancellation) across VM, native, C99 and WASM |
+| `m4_cross_backend` | 3/3 passed (C99 zero-warning build with full parity, genuine OS-thread ping-pong, task-scope limits and error propagation) |
+| `reactive` | 7/7 passed (automatic recomputation, dependency chains, diamond/rewire, cycle rejection, signal disposal) |
+| `bounded_channels` | 7/7 passed (backpressure, close/drain, ownership and capability checks) |
+| `structured_concurrency` | 7/7 passed (scope joins, child failure cancels siblings) |
+
+### New regression coverage
+
+- `syla_codegen::x64::tests::rejects_spawn_and_await_explicitly` — `Spawn`/`Await`
+  IR must fail with `concurrency Spawn/Await` (fail-before: the assertion did not exist).
+- `x64_rejects_unsupported_constructs_explicitly` gained an `async_case`: an
+  `async fn` program must be refused by the x64 backend and must not leave an
+  output binary.
+
+### Still open after this checkpoint
+
+- P0-05 documentation/CLI profile sync to the verified feature matrix (README and
+  CHANGELOG now cover M1–M6; deeper `docs/` sync still open).
+- P1 memory lifecycle, SYLA/0 parity gaps (generic traits/impls `E1008`), x64
+  subset expansion, cache benchmarks.
+
+---
+
+## Checkpoints Since Takeover (`27b4326` → `1cc4bd6`)
+
+- `27b4326` — Phase E (Part 1): Traits, impls & bounded generics in `selfhost/syla0/compiler.syla` (Antigravity takeover baseline)
+- `1baec2e` — Phase A & E (Part 2): First-class function values, closures, captures, isolated C obj dir & `59/59` corpus fixpoint
+- `3ca47e5` — Phase F: Static ownership, NLL borrow checking (`E0301`–`E0306`), checked `rt.c` allocator & `66/66` fixpoint
+- `fc8fb13` — Phase G: Capabilities/call-graph propagation (`E0401`–`E0402`), dynamic C99 FFI (`Handle`, `Bytes`, `E0413`–`E0415`) & `73/73` fixpoint
+- `e7c11c6` — Phase H–I: Typed CFG IR (`lower_to_ir`), structural IR verifier (`E0900`), AST/IR optimizer (`--no-opt` / `--emit-ir`), wrap-safe C99 integer arithmetic & `74/74` fixpoint (**latest commit with complete 4-gate + Stage 0–4 verification record**)
+- `a20548f` — Phase J–R: Documentation & audit snapshot checkpoint (**latest docs commit prior to handover**)
+- `9e0afea` — **M1**: O(1) VM/map dispatch (`fn_indices` `HashMap`, `SylaMapStrInt` open-addressed hash table in `rt.c`), zero-Clone `P` checks, deep `Handle` safety (`contains_handle_deep`, `E0232`/`E0307`), loop ownership convergence, `SYLA_MAX_ALLOC_BYTES` allocation ceiling (`76/76` cited in commit)
+- `9a9aaa8` — **M2**: Verified CFG IR optimizer (`opt_ir`), dominator verifier (`verify_ir` with `ir_dominates`/`ir_chk_intersect`) & IR-driven C99 emitter (`emit_ir_prog`, removing legacy AST C emitter)
+- `62db75e` — **M3**: Expanded self-hosted parity (Controlled-English operators/loops `repeat`/`while`/`for`, `Try ?` propagation, generic `SylaGenMap`/`SylaGenSet`, `List<Float>`, `Test` blocks, `--test` execution)
+- `936d24c` — **M6**: Transitive incremental cache (`crates/syla_cli/src/cache.rs`, `pipeline.rs`), LSP completion & cross-file features (`crates/syla_lsp`), fuzz & security hardening (`fuzz_robustness.rs`, `security_hardening.rs`), multi-OS self-host bootstrap CI (`.github/workflows/ci.yml`); cherry-picked from M6 worker commit `bbdc335` (`75` tests reported passed in M6 share worktree before cherry-pick)
+- `1cc4bd6` — **M5**: Direct x64 PE32+/ELF64/COFF emitter (`crates/syla_codegen/src/x64.rs`), strictly validated `.sylabc` bytecode VM (`crates/syla_vm/src/bytecode.rs`), self-hosted `--target wat|wasm|bytecode` (`selfhost/syla0/compiler.syla`); cherry-picked from M5 worker commit `18eccf6` (`24` tests + Stage 1–3 C99 fixpoint reported passed in M5 share worktree before cherry-pick)
+- **Active Unmerged M4 Worktree (`swarm-lang-runtime-2cb7b292`)**: `C:\Users\mohan\.gemini\antigravity\worktrees\5b55b84d-2ab7-413b-a59c-b23fa0d60cc7\swarm-lang-runtime-2cb7b292` (branch `swarm-lang-runtime-2cb7b292`, branched off `62db75e`, **17 files**: 15 modified files `+12,560 / -2,369` lines across 12 crates + 3 test suites, plus 2 untracked new test suites `async_executor.rs` `457`L and `m4_cross_backend.rs` `358`L). In `task-830` (finished `15:33:34`), every test target passed (`async_executor` `4/4`, `m4_cross_backend` `3/3`, `reactive` `7/7`, `bounded_channels` `7/7`, `structured_concurrency` `7/7`, `bootstrap_selfhost` `8/8`, `syla_codegen` `4/4`, `syla_ir` `12/12`, `syla_vm` `3/3`, etc.) except `release_v1` (`E0203` missing from `docs/DIAGNOSTICS.md`). Worker `lang_runtime` then changed `E0203` → `E0202` in `syla_sema`, passed `release_v1` (`1/1`) and `clippy -D warnings`, and started final post-fix verification `task-869` (`PID 29156 cargo test` + `cargo build --release`) inside that isolated worktree (`15:34:38`). **Do NOT kill `lang_runtime` (`swarm kill` deletes its worktree).**
+
+---
+
+## Current Verification & Artifact Currency at `1cc4bd6`
+
+| Check / Artifact | Tested Scope | Exact Observed Result |
 | --- | --- | --- |
-| Phase A (Stage 0 stdlib `Map::new` & LF `.expected` alignment) | `IMPLEMENTED_AND_VERIFIED` | `cargo test` (`syla_sema`, `syla_stdlib`, `backend_parity`) passed |
-| Phase B–D (Tuples, Destructuring, Generics, Modules/Visibility) | `IMPLEMENTED_AND_VERIFIED` | Conformance corpus 74/74 passed across Stage 2 & Stage 3 |
-| Phase E (Traits, Impls, First-Class Functions & Closures) | `IMPLEMENTED_AND_VERIFIED` | `fn_values`, `closures`, `closures_nested`, `higher_order_generic`, negative diagnostics verified |
-| Phase F (Self-Hosted Ownership, NLL Borrows & Checked `rt.c` Alloc) | `IMPLEMENTED_AND_VERIFIED` | `ownership_borrows` + `E0301`–`E0306` negative corpus cases verified; `syla check compiler.syla` exit 0 |
-| Phase G (Capabilities, Effect Propagation & Dynamic C99 FFI) | `IMPLEMENTED_AND_VERIFIED` | Live Windows DLL `Handle`/`Text`/`Bytes` test + 7 Phase G corpus tests verified |
-| Phase H–I (Typed CFG IR, `E0900` Verifier, Optimizer & Wrap-Safe C99) | `IMPLEMENTED_AND_VERIFIED` | `--emit-ir`, `--no-opt` vs opt IR & C99 parity, `INT64_MAX` wrap-around (`arith_wrap_opt`), Stage 2/3 fixpoint (`6a805ff7f10978e006717299abc84f56e254f63695dd7a14036645e4e84d441a`) |
-| Phase J (Structured Concurrency, Channels, Reactive Vertical Slice) | `IMPLEMENTED_AND_VERIFIED` (Backend Matrix Scope) | `TaskScope::run`, `TaskScope::run_limited`, `CancellationToken`, bounded/closeable `Channel` verified on VM/Native/WASM single-threaded & explicitly rejected on C99 (`structured_concurrency.rs`, `bounded_channels.rs`); `reactive::*` verified on VM and explicitly rejected on non-VM targets (`reactive.rs`) |
-| Phase K–L (Isolated Bootstrap, Incremental Cache, LSP, Formatter, Apps) | `IMPLEMENTED_AND_VERIFIED` | Isolated Stage 2 → Stage 3 → Stage 4 fixpoint without Stage 0 on `PATH` matched SHA-256 `6a805ff7...`; `incremental_cache`, `formatter_roundtrip`, `manifest_and_lsp`, `applications`, playground export (18 files, 1,911,631 bytes) passed |
-| Phase M–P (Benchmarks, Security Confinement, Workflows, Permanent Gates) | `IMPLEMENTED_AND_VERIFIED` | Warm Stage 2 self-compile 10,194–10,382 ms (Stage 3: 6,440–10,292 ms); `security_hardening` (`E0122`, CORS/body limits, capability denials) & `fuzz_robustness` passed; all 4 `AGENTS.md` gates passed (`337/337` Rust tests with `SYLA_REQUIRE_CC=1`, `0` failed, `0` ignored, `0` clippy warnings) |
-| Phase Q–R (Authoritative Inventory & Mission Documentation) | `IMPLEMENTED_AND_VERIFIED` | Exact `git ls-files` inventory (`423` files, `101,357` lines, `4,319,916` bytes prior to mission report commit) & `SYLA-GOD-001-ENGINEERING-REPORT.md` |
+| `cargo check --workspace --locked` | **`1cc4bd6` (HEAD)** | **PASSED** (`exit 0`, `8.24s`) |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | **`1cc4bd6` (HEAD)** | **PASSED** (`exit 0`, `0` warnings, `0.50s`) |
+| `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast` | **PENDING on combined `1cc4bd6`** | `0` compiled test binaries in `target/debug/deps/`. Worker suites passed in isolated share worktrees pre-cherry-pick (M6 `bbdc335`: `75/75`; M5 `18eccf6`: `24/24`), not yet run together on `1cc4bd6` (`366` `#[test]` fns, `0` `#[ignore]`). Last full combined run: `e7c11c6` (`337/337`). |
+| `cargo build --release --locked --bin syla` | **PENDING on `1cc4bd6`** | On-disk `target/release/syla.exe` (`6,169,600` B, `sha256: b36a69a6...`) was built `2026-12-12 19:50:33` (M1), pre-M2/M3/M5/M6. |
+| `scripts/bootstrap.sh all` & conformance | **PENDING on `1cc4bd6`** | On-disk `build/bootstrap/` artifacts are from `2026-12-12 21:24–21:32` (`stage2.c == stage3.c`, `2,553,880` B, `sha256: eadc9f295f15ad7f50e56a5b5dc074dd205f5fbf7c18038b767f05311a5bfdc1`; `79/79` corpus = `49 PASS` + `30 PASS(reject)`). Two new M5 corpus cases exist on `1cc4bd6` (`81` total `.syla` specs). |
+| M4 Worktree (`swarm-lang-runtime-2cb7b292`) | Uncommitted on `62db75e` | `task-830` (`15:33:34`) **PASSED** every suite except `release_v1` (`0/1` on `E0203`), including `async_executor` (`4/4`), `m4_cross_backend` (`3/3`), `reactive` (`7/7`), `bounded_channels` (`7/7`), `structured_concurrency` (`7/7`), `bootstrap_selfhost` (`8/8`), `selfhost_bootstrap` (`2/2`), `syla_codegen` (`4/4`), `syla_ir` (`12/12`), `syla_vm` (`3/3`), etc. After `E0203` → `E0202`, `release_v1` (`1/1`) & `clippy -D warnings` passed; post-fix `task-869` (`PID 29156`) is actively running. |
 
 ---
 
-## Explicit Limitations & Deferred Items (Policy Compliance)
+## Updated Phase A–R Status Summary (At `1cc4bd6` + M4 Worktree Audit)
 
-- **Native PE timestamp non-determinism (MSVC)**: While Stage 2 C (`640,183` bytes) and Stage 3 C (`640,183` bytes) are byte-identical (`sha256: 6a805ff7f10978e006717299abc84f56e254f63695dd7a14036645e4e84d441a`), compiled Windows PE binaries differ in COFF link-header timestamps.
-- **Stage 0 Backend Matrix**: `reactive::*` (`cell`, `derive`, `get`, `set`) is implemented only in `syla_vm`; native/C99/WASM fail explicitly at runtime (`reactive.rs`). Multi-threaded `TaskScope` / `Channel` / `CancellationToken` are implemented on VM, Rust-native, and WASM (`single-threaded` profile); C99 explicitly fails at runtime rather than faking concurrency (`structured_concurrency.rs`, `bounded_channels.rs`).
-- **Self-Hosted Subset (`SYLA/0`) Boundaries**: `selfhost/syla0/compiler.syla` targets C99 via `rt.h`/`rt.c`, does not implement generic traits or generic impl blocks (`E1008`), does not track full per-token spans past parsing in module diagnostics, and keeps ownership/borrowing as static compile-time checks (no runtime borrow overhead generated in C).
-- **Remote Push**: Local commits remain unpushed in compliance with `AGENTS.md` ("Never push to a remote without explicit authorization.").
+| Phase | Objective | Classification | Evidence & Exact Gaps |
+| --- | --- | --- | --- |
+| A | Repository recovery & engineering infrastructure | `IMPLEMENTED_AND_VERIFIED` (at `e7c11c6`; `ci.yml` updated in `936d24c`) | Clean git history, `bootstrap.sh`, `ci.yml`, `release.yml`, `identity.rs`. Re-run 4 gates on `1cc4bd6`. |
+| B | Primitive & composite types | `IMPLEMENTED_AND_VERIFIED` (at `e7c11c6`/M3) | All primitives + `Bytes`, `Handle`, `Tuple`, `Record`, `Choice`, `Option`, `Result`, `List`, `Map`, `Set` in Rust & SYLA/0; re-verify on `1cc4bd6`. |
+| C | General generic architecture | `IMPLEMENTED_PARTIALLY_VERIFIED` | User-defined generic fns/records/choices/nested & `Map<K,V>`/`Set<T>` in Rust & SYLA/0; SYLA/0 rejects generic traits/impls (`E1008`). |
+| D | Semantic modules & namespaces | `IMPLEMENTED_AND_VERIFIED` (at `e7c11c6`; `pipeline.rs`/`cache.rs` updated in `936d24c`) | Multi-file resolution, aliases, visibility (`E0225`), ambiguity (`E0201`), confinement (`E0122`); re-verify on `1cc4bd6`. |
+| E | Traits, functions, closures & advanced patterns | `IMPLEMENTED_PARTIALLY_VERIFIED` | Closures, `fn` values, non-generic traits/impls, bounded generics, destructuring; SYLA/0 rejects generic traits/impls (`E1008`) & some patterns (`E2005`). |
+| F | Ownership, borrowing & runtime memory | `IMPLEMENTED_PARTIALLY_VERIFIED` | Rust `syla_safety` (`E0301`–`E0308`) & SYLA/0 `verify_ownership` (`E0301`–`E0306`), deep `Handle` checks (`9e0afea`), `SYLA_MAX_ALLOC_BYTES`; C99 runtime lacks automatic heap freeing (`rt.c` `syla_alloc`). |
+| G | Capabilities, effects & foreign interoperability | `IMPLEMENTED_AND_VERIFIED` (at `e7c11c6`; M5 added capability checks in bytecode) | Static `Require capability`, call-graph propagation (`E0401`–`E0402`), `RuntimePolicy` (`E0403`), dynamic C99 FFI (`Handle`, `Bytes`, `E0413`–`E0415`); re-verify on `1cc4bd6`. |
+| H | Typed IR & optimization | `IMPLEMENTED_AND_VERIFIED` (at M2; re-verify on `1cc4bd6`) | Rust `syla_ir` + `verify` (`E0900`) + `syla_opt`; SYLA/0 `lower_to_ir` + `verify_ir` (with dominator tree) + `opt_ir` (`9a9aaa8`). |
+| I | Complete self-hosted C99 backend | `IMPLEMENTED_AND_VERIFIED` (at M2/M3; re-bootstrap on `1cc4bd6`) | `emit_ir_prog` in `compiler.syla` emits C from verified CFG IR (`rt.c`/`rt.h`), wrap-safe arithmetic, `SylaGenMap`/`SylaGenSet`. `emit_records` reads type schemas from `p: P`. |
+| J | Concurrency, async & reactive computing | `IMPLEMENTED_AND_VERIFIED` at `8caf50a` (M4 merged; cross-backend execution tests pass) | On `HEAD`: `TaskScope`/`Channel`/`Cancel` in VM/Native/WASM (rejected in C99); static VM `reactive::*`. In M4 worktree: `async fn`/blocks, `FutureExecutor`, `Waker`, `async_executor` (`4/4` passed on VM/Native/C99/WASM), dynamic `SylaReactiveGraph`, C99 Win32/POSIX threads (`m4_cross_backend.rs`, updated `reactive.rs`), remaining tests pending `task-830` & merge onto `1cc4bd6`. |
+| K | Full-language self-hosting | `IMPLEMENTED_PARTIALLY_VERIFIED` | SYLA/0 (`15,124` lines) compiles to C99 + WAT/WASM/bytecode (`m5_core_parity.syla`); generic traits/impls (`E1008`), async, reactive, and direct x64 native remain unimplemented in `compiler.syla`. |
+| L | Additional backends & direct native compilation | `IMPLEMENTED_PARTIALLY_VERIFIED` | M5 (`1cc4bd6`) added direct x64 PE32+/ELF64/COFF emitter (`x64.rs`) and `.sylabc` bytecode VM (`bytecode.rs`), plus selfhost WASM/WAT/bytecode; pending full combined `1cc4bd6` test run; `x64.rs` covers core `Integer`/`Boolean`/`String` subset and rejects floats/collections/records/FFI/concurrency. |
+| M | Performance & incremental compilation | `IMPLEMENTED_PARTIALLY_VERIFIED` | M1 `O(1)` dispatch & `SylaMapStrInt`; M6 `cache.rs` transitive graph + IR cache; Stage 1 `rustc` build slow (`541s` post-M2, hit `thin-LTO` stack overflow on M5 `--target native`); M2 IR C99 output is `2.55 MB`; cache benchmarks pending on `1cc4bd6`. |
+| N | Standard library & developer ecosystem | `IMPLEMENTED_PARTIALLY_VERIFIED` | 9 stdlib modules, `syla lsp` (`completion`/`rename`/`references` in M6), `fmt`, `doc`, `graph`, `pkg`, playground, VS Code bundler; pending full `1cc4bd6` tests. |
+| O | Practical application qualification | `IMPLEMENTED_PARTIALLY_VERIFIED` | `examples/apps/`, `conformance/spec_suite.syla` (`12` tests), `applications.rs` (`23` tests); pending re-run on `1cc4bd6` and M4 async/reactive apps. |
+| P | Security, robustness & independent review | `IMPLEMENTED_PARTIALLY_VERIFIED` | `security_hardening.rs`, `fuzz_robustness.rs` expanded in M6 (`936d24c`), `bytecode` strict pre-exec validator (`1cc4bd6`); pending full `1cc4bd6` run. |
+| Q | Cross-platform bootstrap & reproducibility | `IMPLEMENTED_PARTIALLY_VERIFIED` | `.github/workflows/ci.yml` defines `ubuntu`/`windows`/`macos` + `selfhost-bootstrap` (`ubuntu`/`macos`); local commits unpushed so remote CI has not run; Windows PE timestamps differ across MSVC links. |
+| R | Professional production qualification | `IN_PROGRESS` | `install.ps1`/`install.sh`/`release.yml` exist; release binary stale (`M1`), combined `1cc4bd6` verification pending, M4 unmerged, docs need v1.0.0 sync, remote push awaits founder authorization. |
+
+---
+
+## Historical Record Preserved from Checkpoint `a20548f` (`e7c11c6` Verified Baseline)
+
+> Preserved verbatim for historical audit continuity. These numbers apply to commit `e7c11c6` / `a20548f` (`2026-12-12 18:52`), **not** `1cc4bd6`:
+> - `cargo check --workspace --locked`: Passed (`2.71s`)
+> - `cargo clippy --workspace --all-targets --locked -- -D warnings`: Passed (`0` warnings, `2.03s`)
+> - `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast`: `337` passed, `0` failed, `0` ignored across 48 non-empty test suites (+ doc-tests)
+> - `cargo build --release --locked --bin syla`: Passed (`SYLA 1.0.0 (Edition 2026)`)
+> - `.\target\release\syla.exe test conformance\spec_suite.syla`: `12` passed, `0` failed
+> - `scripts/bootstrap.sh all` (at `e7c11c6`): Stage 1 `253,039 ms` (`15,543,808` B); Stage 2 `194,564 ms` compiler + `5,184 ms` cc (`640,183` B C); Stage 3 `6,440 ms` (`640,183` B C, `sha256: 6a805ff7f10978e006717299abc84f56e254f63695dd7a14036645e4e84d441a`); Stage 2 & Stage 3 conformance `74/74` passed; Isolated Stage 2 -> Stage 3 -> Stage 4 fixpoint without Stage 0 on `PATH` matched `6a805ff7...`
+> - Git-tracked codebase inventory at `e7c11c6`: `423` files, `101,357` lines, `4,319,916` bytes.
+
+---
+
+## Explicit Policy Limitations
+
+- **Remote Push**: Local commits (`14` commits ahead of `origin/syle-autonomous-correction`) remain unpushed per `AGENTS.md` ("Never push to a remote without explicit authorization.").
+- **Native PE Timestamp Non-Determinism**: Stage 2 (`78859f77...`) and Stage 3 (`a704510d...`) Windows PE binaries differ in COFF timestamps despite byte-identical Stage 2/3 generated C (`eadc9f29...`).
+- **Scope Honesty**: Combined `1cc4bd6` passes `cargo check` and `cargo clippy`, while full combined workspace tests, release build, and 81-case bootstrap remain pending execution on `1cc4bd6`. M4 remains `IN_PROGRESS` until `task-830` finishes cleanly, M4 is merged onto `1cc4bd6` without regressing M5/M6, and all 4 gates pass together.

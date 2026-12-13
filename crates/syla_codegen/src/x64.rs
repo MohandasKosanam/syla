@@ -2532,6 +2532,43 @@ mod tests {
         assert!(err.contains("MakeList"), "got: {err}");
     }
 
+    #[test]
+    fn rejects_spawn_and_await_explicitly() {
+        for instr in [
+            IrInstr::Spawn {
+                dst: 0,
+                fn_name: "task".into(),
+                captures: vec![],
+            },
+            IrInstr::Await { dst: 0, task: 0 },
+        ] {
+            let ir = IrModule {
+                functions: vec![IrFunction {
+                    name: "__main".into(),
+                    params: vec![],
+                    num_captures: 0,
+                    num_regs: 1,
+                    blocks: vec![BasicBlock {
+                        id: 0,
+                        instrs: vec![instr],
+                        terminator: Terminator::Return(None),
+                    }],
+                }],
+                main_fn: 0,
+                capabilities: HashSet::new(),
+                extern_fns: Vec::new(),
+                extern_sigs: Vec::new(),
+                tests: Vec::new(),
+                exports: Vec::new(),
+            };
+            let err = emit_pe32plus(&ir).unwrap_err();
+            assert!(
+                err.contains("Spawn/Await"),
+                "x64 backend must reject async IR explicitly, got: {err}"
+            );
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn executes_emitted_pe32plus_on_windows() {

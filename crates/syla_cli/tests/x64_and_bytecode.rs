@@ -258,6 +258,13 @@ fn x64_rejects_unsupported_constructs_explicitly() {
             "Edition 2026.\nRequire capability FileRead.\nYield fs::exists(\"Cargo.toml\").\n",
             vec!["FileRead", "fs::exists", "builtin"],
         ),
+        // Async lowering introduces constructs outside the x64 subset; the
+        // backend must refuse the whole program, never emit a binary.
+        (
+            "async_case",
+            "Edition 2026.\nasync fn tick() -> Integer {\n  return 1.\n}\nLet fut be tick().\nYield 0.\n",
+            vec!["unsupported construct in x64 backend", "Spawn/Await"],
+        ),
     ];
 
     for (name, src, needles) in cases {

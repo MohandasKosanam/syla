@@ -46,6 +46,8 @@ syla build examples/01_four_styles.syla --target wasm -o app.wasm
 syla build examples/01_four_styles.syla --target c -o app.c
 syla build examples/01_four_styles.syla --target native-c -o app_c.exe   # requires cc/clang/gcc/cl
 syla build examples/01_four_styles.syla --target native -o app.exe       # lowers to Rust via rustc
+syla build examples/01_four_styles.syla --target x64 -o app_x64.exe      # direct x86-64 PE32+/ELF64 (core subset)
+syla build examples/01_four_styles.syla --target bytecode -o app.sylabc   # validated bytecode for `syla run`
 
 # Run .syla language tests, launch interactive multiline REPL or browser WASM playground, or benchmark
 syla test conformance/spec_suite.syla
@@ -97,6 +99,47 @@ Measured via `syla bench benchmarks --iterations 5` (process-per-run wall time f
 | `json_pipeline` | 0.747 | 71.558 | 47.254 | 104.760 | `4950` |
 | `prime_sieve` | 2.032 | 80.972 | 47.467 | 101.753 | `303` |
 | `selfhost_lex_parse` | 1.348 | 91.567 | 55.887 | 102.355 | `11450` |
+
+---
+
+## Concurrency, Async and Reactive Computing
+
+SYLA runs one deterministic language on every backend. Concurrency is explicit:
+
+```syla
+Edition 2026.
+
+async fn worker(q: Channel<Integer>) -> Integer {
+    Let v be (await q.recv_async()).unwrap().
+    return v * 2.
+}
+
+async fn feeder(q: Channel<Integer>) -> Integer {
+    (await q.send_async(21)).unwrap().
+    return 1.
+}
+
+Let q: Channel<Integer> = Channel::bounded(1).
+Let exec be FutureExecutor::new().
+Let pw be exec.spawn(worker(Clone q)).
+Let pf be exec.spawn(feeder(q)).
+Let pair be exec.block_on(async::join(pw, pf)).
+Yield pair.0.   // prints 42
+```
+
+`await` is allowed only inside `async fn` or an `async { ... }` block; use
+`async::block_on` or a `FutureExecutor` at top level. Channels are moved unless
+you use `Clone q`.
+
+- `TaskScope` joins child tasks before exit; a child failure cancels siblings.
+- `Future<T>` with `FutureExecutor`, `Waker`, suspension and resumption
+  (cooperative, single-threaded by default; C99 uses OS threads under
+  `--execution-profile single-threaded` only where the profile allows).
+- Generic `Signal<T>` reactive values recompute automatically when a dependency
+  changes; the runtime detects cycles and disposes signals.
+- Backend coverage is verified by executable tests on the VM, native and C99
+  backends, and on WASM under Node with the documented single-threaded profile.
+  The direct x64 backend rejects async constructs with an explicit error.
 
 ---
 

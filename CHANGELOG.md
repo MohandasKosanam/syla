@@ -6,6 +6,28 @@ Sections written before SYLA-IDENTITY-001 quote the historical `Syle` identity a
 `syle` commands they were actually released with; they are kept verbatim as
 historical record. Current commands use `syla`.
 
+## [Unreleased] — SYLA-GOD-001 milestones M1–M6
+- **M4 — advanced runtime.** Cooperative async: `async fn`, `async { ... }`,
+  `await`, `Future<T>`, `FutureExecutor`, `Waker`, suspension/resumption.
+  Typed channels with bounded backpressure, asynchronous send/receive,
+  `TaskScope` with structured joins and cancellation, generic `Signal<T>`
+  reactive values with automatic dependency tracking, recomputation, cycle
+  rejection and disposal. C99 backend uses OS threads; WASM uses the documented
+  single-threaded profile. The direct x64 backend rejects async IR with an
+  explicit error.
+- **M5 — direct native and bytecode.** x86-64 PE32+ executable, ELF64 and COFF
+  emission for a verified core subset, a validated `.sylabc` bytecode format
+  with a bytecode VM, and self-hosted WAT/WASM/bytecode generation.
+- **M6 — tooling.** Transitive incremental cache, LSP completion/definition/
+  references/rename, fuzz and security hardening, multi-OS bootstrap CI.
+- **M1–M3.** O(1) VM dispatch and hash map, verified CFG IR optimizer and
+  IR-driven C99 emitter, controlled-English operators and loops, `Try`, generic
+  `Map`/`Set`, `Test` blocks, and self-hosting parity work.
+- **Native backend fix.** `rustc` overflowed its stack while optimizing the
+  3.95 MB Rust source generated from the self-hosted compiler; the backend now
+  reserves a 256 MB stack (`RUST_MIN_STACK`) for the `rustc` child. Stage 1 now
+  builds and the full bootstrap chain reaches a C fixpoint.
+
 ## [Unreleased] — SYLA identity migration (SYLA-IDENTITY-001, 2026-12-06)
 - Renamed the project to **SYLA** (`SYLA Programming Language`, tagline
   *Human Expression. Machine Precision.*) across the compiler, runtime, CLI,

@@ -169,6 +169,11 @@ fn emit_extern_dispatch_arm(out: &mut String, sig: &syla_ir::IrExternFn) {
     let _ = writeln!(out, "        }},");
 }
 
+/// Stack size (bytes) reserved for `rustc` threads when building the generated
+/// Rust: 256 MB. The self-hosted compiler's generated source is large enough
+/// that the default stack overflows while optimizing it.
+const NATIVE_RUST_MIN_STACK: &str = "268435456";
+
 /// Compiles SYLA IR to a standalone native executable using `rustc`.
 pub fn compile_native_binary(
     module: &IrModule,
@@ -196,12 +201,22 @@ pub fn compile_native_binary(
 
     let rustc_bin = find_rustc();
     let opt_flag = if opt_level > 0 { "2" } else { "0" };
-    let status = Command::new(&rustc_bin)
-        .arg(&rs_path)
+    let mut cmd = Command::new(&rustc_bin);
+    cmd.arg(&rs_path)
         .arg("-C")
         .arg(format!("opt-level={}", opt_flag))
         .arg("-o")
-        .arg(output_path)
+        .arg(output_path);
+    // The self-hosted compiler lowers to ~4 MB of Rust source whose largest
+    // functions exceed 4,500 lines. With the default thread stack size, rustc's
+    // optimizing thread overflows its stack (`thread 'thin-LTO module ...' has
+    // overflowed its stack`) and compilation fails. Reserve a large stack for
+    // rustc's threads; the value is only virtual address space. A caller who
+    // already set RUST_MIN_STACK keeps their own value.
+    if std::env::var_os("RUST_MIN_STACK").is_none() {
+        cmd.env("RUST_MIN_STACK", NATIVE_RUST_MIN_STACK);
+    }
+    let status = cmd
         .output()
         .map_err(|e| format!("Failed to invoke `{}` for native compilation: {}", rustc_bin.display(), e))?;
 
