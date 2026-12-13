@@ -256,3 +256,313 @@ fn cache_cli_reports_and_clears_entries() {
     assert!(ok, "{}", log);
     assert_eq!(run(&dir), "9");
 }
+
+fn build_with_trace(
+    dir: &std::path::Path,
+    entry: &str,
+    out_file: &str,
+    extra: &[&str],
+) -> (bool, String, String) {
+    let mut args = vec!["build", entry, "-o", out_file];
+    args.extend_from_slice(extra);
+    let out = Command::new(syla_bin())
+        .current_dir(dir)
+        .env("SYLA_CACHE_TRACE", "1")
+        .args(&args)
+        .output()
+        .expect("syla build");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn check_with_trace(dir: &std::path::Path, entry: &str) -> (bool, String, String) {
+    let out = Command::new(syla_bin())
+        .current_dir(dir)
+        .env("SYLA_CACHE_TRACE", "1")
+        .args(["check", entry])
+        .output()
+        .expect("syla check");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn parse_summary_counts(stderr: &str) -> Option<(usize, usize, usize, usize)> {
+    for line in stderr.lines() {
+        if let Some(rest) = line.strip_prefix("[cache] summary ") {
+            let mut ph = None;
+            let mut pm = None;
+            let mut ih = None;
+            let mut im = None;
+            for part in rest.split_whitespace() {
+                if let Some(v) = part.strip_prefix("parsed_hits=") {
+                    ph = v.parse().ok();
+                } else if let Some(v) = part.strip_prefix("parsed_misses=") {
+                    pm = v.parse().ok();
+                } else if let Some(v) = part.strip_prefix("ir_hits=") {
+                    ih = v.parse().ok();
+                } else if let Some(v) = part.strip_prefix("ir_misses=") {
+                    im = v.parse().ok();
+                }
+            }
+            return Some((ph?, pm?, ih?, im?));
+        }
+    }
+    None
+}
+
+#[test]
+fn transitive_invalidation_exact_hit_miss_counts_and_sibling_reuse() {
+    let dir = temp_dir("syla_transitive_inc");
+    fs::write(
+        dir.join("syla.toml"),
+        "[package]\nname = \"trans_inc\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"a.syla\"\n\n[paths]\nmodule_paths = [\".\"]\n\n[capabilities]\nallow = [\"Console\"]\ndeny = []\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("d.syla"),
+        "Edition 2026.\npublic fn base_d() -> Integer { return 10. }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("b.syla"),
+        "Edition 2026.\nUse module d.\npublic fn from_b() -> Integer { return base_d() + 2. }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("c_imp.syla"),
+        "Edition 2026.\npublic fn from_c() -> Integer { return 30. }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("a.syla"),
+        "Edition 2026.\nUse module b.\nUse module c_imp.\nYield from_b() + from_c().\n",
+    )
+    .unwrap();
+    fs::write(dir.join("sibling.syla"), "Edition 2026.\nYield 777.\n").unwrap();
+
+    // 1. Cold build of A -> B -> D and A -> C_imp (4 modules) + independent sibling
+    let (ok, out_a1, err_a1) = build_with_trace(&dir, "a.syla", "a.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out_a1, err_a1);
+    assert!(!out_a1.contains("cached"), "cold build must miss: {}", out_a1);
+    assert_eq!(parse_summary_counts(&err_a1), Some((0, 4, 0, 1)), "{}", err_a1);
+
+    let (ok, out_s1, err_s1) =
+        build_with_trace(&dir, "sibling.syla", "sib.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out_s1, err_s1);
+    assert!(!out_s1.contains("cached"));
+    assert_eq!(parse_summary_counts(&err_s1), Some((0, 1, 0, 1)), "{}", err_s1);
+
+    // 2. Warm `syla check` and warm `syla build` hit every module & artifact
+    let (ok, _, err_chk) = check_with_trace(&dir, "a.syla");
+    assert!(ok, "{}", err_chk);
+    assert_eq!(parse_summary_counts(&err_chk), Some((4, 0, 1, 0)), "{}", err_chk);
+
+    let (ok, out_a2, err_a2) = build_with_trace(&dir, "a.syla", "a.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out_a2, err_a2);
+    assert!(out_a2.contains("cached"), "warm build should hit: {}", out_a2);
+    assert!(err_a2.contains("[cache] build_hit"), "{}", err_a2);
+
+    // 3. Edit independent sibling -> A -> B -> D must STILL hit BuildCache!
+    fs::write(dir.join("sibling.syla"), "Edition 2026.\nYield 888.\n").unwrap();
+    let (ok, out_a3, err_a3) = build_with_trace(&dir, "a.syla", "a.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out_a3, err_a3);
+    assert!(
+        out_a3.contains("cached"),
+        "independent sibling edit must NOT invalidate A: {}\n{}",
+        out_a3,
+        err_a3
+    );
+
+    // Rebuild sibling so sibling is warm again
+    let (ok, out_s2, err_s2) =
+        build_with_trace(&dir, "sibling.syla", "sib.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out_s2, err_s2);
+    assert!(!out_s2.contains("cached"));
+
+    // 4. Edit transitive leaf D -> invalidates D and transitive dependents B, A,
+    // while imported sibling C_imp is reused (parsed hit) and independent sibling stays 100% cached!
+    fs::write(
+        dir.join("d.syla"),
+        "Edition 2026.\npublic fn base_d() -> Integer { return 50. }\n",
+    )
+    .unwrap();
+    let (ok, out_s3, err_s3) =
+        build_with_trace(&dir, "sibling.syla", "sib.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out_s3, err_s3);
+    assert!(
+        out_s3.contains("cached"),
+        "editing D must NOT invalidate independent sibling: {}\n{}",
+        out_s3,
+        err_s3
+    );
+
+    let (ok, out_a4, err_a4) = build_with_trace(&dir, "a.syla", "a.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out_a4, err_a4);
+    assert!(
+        !out_a4.contains("cached"),
+        "editing transitive leaf D must invalidate A: {}\n{}",
+        out_a4,
+        err_a4
+    );
+    assert_eq!(
+        parse_summary_counts(&err_a4),
+        Some((3, 1, 0, 1)),
+        "Expected 3 parsed hits (a, b, c_imp), 1 parsed miss (d), 1 IR miss (a):\n{}",
+        err_a4
+    );
+    assert!(err_a4.contains("[cache] parsed hit=c_imp.syla"), "{}", err_a4);
+    assert!(err_a4.contains("[cache] parsed miss=d.syla"), "{}", err_a4);
+
+    // Verify updated output via C target / VM run
+    let run_a = Command::new(syla_bin())
+        .current_dir(&dir)
+        .args(["run", "a.syla"])
+        .output()
+        .unwrap();
+    assert!(run_a.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_a.stdout).trim(), "82");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn manifest_policy_edition_and_search_path_shadowing_invalidate_cache() {
+    let dir = temp_dir("syla_policy_shadow_inc");
+    let src_dir = dir.join("src");
+    let lib_dir = dir.join("lib");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&lib_dir).unwrap();
+
+    fs::write(
+        dir.join("syla.toml"),
+        "[package]\nname = \"pol\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n\n[paths]\nmodule_paths = [\"src\", \"lib\"]\n\n[capabilities]\nallow = [\"Console\", \"FileRead\"]\ndeny = []\n",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("helper.syla"),
+        "Edition 2026.\npublic fn tag() -> Integer { return 11. }\n",
+    )
+    .unwrap();
+    fs::write(
+        src_dir.join("main.syla"),
+        "Edition 2026.\nRequire capability FileRead.\nUse module helper.\nYield tag().\n",
+    )
+    .unwrap();
+
+    let (ok, out1, err1) =
+        build_with_trace(&dir, "src/main.syla", "out.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out1, err1);
+
+    // 1. Higher-priority search path shadowing: adding `src/helper.syla` shadows `lib/helper.syla`
+    fs::write(
+        src_dir.join("helper.syla"),
+        "Edition 2026.\npublic fn tag() -> Integer { return 99. }\n",
+    )
+    .unwrap();
+    let (ok, out2, err2) =
+        build_with_trace(&dir, "src/main.syla", "out.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out2, err2);
+    assert!(!out2.contains("cached"), "search-path shadow must invalidate cache");
+    let run2 = Command::new(syla_bin())
+        .current_dir(&dir)
+        .args(["run", "src/main.syla"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&run2.stdout).trim(), "99");
+
+    // 2. Policy change in syla.toml (denying FileRead) must invalidate cached check/build
+    fs::write(
+        dir.join("syla.toml"),
+        "[package]\nname = \"pol\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.syla\"\n\n[paths]\nmodule_paths = [\"src\", \"lib\"]\n\n[capabilities]\nallow = [\"Console\"]\ndeny = [\"FileRead\"]\n",
+    )
+    .unwrap();
+    let (ok_chk, out_chk, err_chk) = check_with_trace(&dir, "src/main.syla");
+    assert!(!ok_chk, "policy denial must fail check, not serve stale IR cache");
+    assert!(
+        format!("{}{}", out_chk, err_chk).contains("E0403"),
+        "{}{}",
+        out_chk,
+        err_chk
+    );
+    let (ok_b, _, err_b) =
+        build_with_trace(&dir, "src/main.syla", "out.wasm", &["--target", "wasm"]);
+    assert!(!ok_b, "policy denial must fail build, not serve cached wasm");
+    assert!(err_b.contains("E0403"), "{}", err_b);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn corrupted_module_parsed_and_ir_caches_and_bad_meta_recover_cleanly() {
+    let dir = temp_dir("syla_corrupt_mod_cache");
+    fs::write(
+        dir.join("helper.syla"),
+        "Edition 2026.\npublic fn h() -> Integer { return 21. }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.syla"),
+        "Edition 2026.\nUse module helper.\nYield h() * 2.\n",
+    )
+    .unwrap();
+
+    // Warm up parsed, IR, and wasm build cache
+    let (ok, out1, err1) = build_with_trace(&dir, "main.syla", "main.wasm", &["--target", "wasm"]);
+    assert!(ok, "{}{}", out1, err1);
+    let (ok, _, _) = check_with_trace(&dir, "main.syla");
+    assert!(ok);
+
+    let mdir = dir.join(".syla-cache").join("modules");
+    let mod_files: Vec<PathBuf> = fs::read_dir(&mdir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    assert!(mod_files.iter().any(|p| p.extension().is_some_and(|e| e == "parsed")));
+    assert!(mod_files.iter().any(|p| p.extension().is_some_and(|e| e == "ir")));
+
+    // Corrupt every .parsed and .ir blob on disk with truncated + invalid magic/checksum bytes
+    for path in &mod_files {
+        if path.extension().is_some_and(|e| e == "parsed") {
+            fs::write(path, b"SYLMP999\x00corrupt").unwrap();
+        } else if path.extension().is_some_and(|e| e == "ir") {
+            let mut bytes = fs::read(path).unwrap();
+            let mid = bytes.len() / 2;
+            bytes[mid] ^= 0xff;
+            fs::write(path, &bytes).unwrap();
+        }
+    }
+    // Also tamper .meta with path-traversal key
+    for entry in fs::read_dir(dir.join(".syla-cache")).unwrap().flatten() {
+        let p = entry.path();
+        if p.extension().is_some_and(|e| e == "meta") {
+            fs::write(&p, "syla-build-cache-v3\n../../etc/passwd\nwasm\n4\n0000\n").unwrap();
+        }
+    }
+
+    // Check and build MUST cleanly fall back to recompile and succeed with 42!
+    let (ok_chk, _, err_chk) = check_with_trace(&dir, "main.syla");
+    assert!(ok_chk, "check failed after cache corruption: {}", err_chk);
+    assert_eq!(parse_summary_counts(&err_chk), Some((0, 2, 0, 1)), "{}", err_chk);
+
+    let (ok_b, out_b, err_b) =
+        build_with_trace(&dir, "main.syla", "main.wasm", &["--target", "wasm"]);
+    assert!(ok_b, "build failed after cache corruption: {}{}", out_b, err_b);
+    assert!(!out_b.contains("cached"));
+
+    let run_out = Command::new(syla_bin())
+        .current_dir(&dir)
+        .args(["run", "main.syla"])
+        .output()
+        .unwrap();
+    assert!(run_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "42");
+
+    let _ = fs::remove_dir_all(&dir);
+}

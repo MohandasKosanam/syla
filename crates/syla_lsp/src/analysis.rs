@@ -39,6 +39,7 @@ pub struct DocumentAnalysis {
     pub file_line_indices: HashMap<FileId, LineIndex>,
     pub manifest_dir: Option<PathBuf>,
     pub manifest_caps: Option<ManifestCaps>,
+    pub search_dirs: Vec<PathBuf>,
     pub index: SymbolIndex,
 }
 
@@ -124,6 +125,7 @@ pub fn analyze_document(
     let manifest_info = search_anchor.and_then(discover_manifest);
     let manifest_dir = manifest_info.as_ref().map(|m| m.root_dir.clone());
     let manifest_caps = manifest_info.as_ref().map(|m| m.caps.clone());
+    let manifest_edition = manifest_info.as_ref().and_then(|m| m.edition.clone());
     let extra_paths = manifest_info
         .as_ref()
         .map(|m| m.module_paths.clone())
@@ -132,6 +134,8 @@ pub fn analyze_document(
     // Resolve local module imports recursively
     let mut module_units = Vec::new();
     let mut merged_program = primary_ast.clone();
+    let mut import_anchors: HashMap<FileId, Span> = HashMap::new();
+    let mut search_dirs = Vec::new();
     let root_mod_name = primary_ast
         .module_name
         .clone()
@@ -159,7 +163,6 @@ pub fn analyze_document(
                 .insert(key.clone(), (primary_fid.0, root_mod_name));
             load_state.active_stack.push(key);
         }
-        let mut search_dirs = Vec::new();
         search_dirs.push(base_dir.to_path_buf());
         for ep in &extra_paths {
             if !search_dirs.contains(ep) {
@@ -183,7 +186,19 @@ pub fn analyze_document(
             &mut file_uris,
             &mut file_texts,
             &mut file_line_indices,
+            None,
+            &mut import_anchors,
         );
+    } else {
+        for wr in workspace_roots {
+            if !search_dirs.contains(wr) {
+                search_dirs.push(wr.clone());
+            }
+        }
+    }
+
+    if let Some(ref ed) = manifest_edition {
+        check_manifest_edition(&primary_ast, ed, &mut bag);
     }
 
     // Run semantic & ownership analysis when lex/parse succeeded
@@ -196,7 +211,7 @@ pub fn analyze_document(
 
         // Enforce syla.toml [capabilities] allow/deny policies if a manifest exists
         if let Some(ref mcaps) = manifest_caps {
-            check_manifest_capabilities(&primary_ast, mcaps, &mut bag);
+            check_manifest_capabilities(&checked.program, mcaps, &mut bag);
         }
 
         checked_opt = Some(checked);
@@ -207,6 +222,7 @@ pub fn analyze_document(
         primary_fid,
         &bag,
         &primary_ast,
+        &import_anchors,
         &file_uris,
         &file_texts,
         &file_line_indices,
@@ -237,7 +253,71 @@ pub fn analyze_document(
         file_line_indices,
         manifest_dir,
         manifest_caps,
+        search_dirs,
         index,
+    }
+}
+
+fn check_manifest_edition(program: &Program, manifest_edition: &str, bag: &mut DiagnosticBag) {
+    for stmt in &program.statements {
+        if let StmtKind::EditionDecl(ed) = &stmt.kind
+            && ed != manifest_edition
+        {
+            bag.push(
+                Diagnostic::error(
+                    "E0160",
+                    "Edition mismatch",
+                    format!(
+                        "Source declares `Edition {}`, which mismatches `edition = {:?}` in `syla.toml`.",
+                        ed, manifest_edition
+                    ),
+                    stmt.span,
+                )
+                .with_help(format!(
+                    "Change the source declaration to `Edition {}.` or update `syla.toml`.",
+                    manifest_edition
+                )),
+            );
+        }
+    }
+}
+
+fn check_manifest_cap_allowed(
+    cap: Capability,
+    mcaps: &ManifestCaps,
+    explicit: bool,
+    span: Span,
+    bag: &mut DiagnosticBag,
+) {
+    if mcaps.deny.contains(&cap) {
+        bag.push(
+            Diagnostic::error(
+                "E0403",
+                "Capability denied by project manifest",
+                format!(
+                    "Capability `{}` is explicitly denied by `[capabilities].deny` in `syla.toml`.",
+                    cap.canonical_name()
+                ),
+                span,
+            )
+            .with_help("Remove this capability requirement or update `[capabilities]` in `syla.toml`."),
+        );
+    } else if let Some(ref allow) = mcaps.allow
+        && (explicit || cap != Capability::Console)
+        && !allow.contains(&cap)
+    {
+        bag.push(
+            Diagnostic::error(
+                "E0401",
+                "Capability not permitted by project manifest",
+                format!(
+                    "Capability `{}` is not listed in `[capabilities].allow` in `syla.toml`.",
+                    cap.canonical_name()
+                ),
+                span,
+            )
+            .with_help("Add this capability to `allow` in `syla.toml`."),
+        );
     }
 }
 
@@ -247,45 +327,203 @@ fn check_manifest_capabilities(
     bag: &mut DiagnosticBag,
 ) {
     for stmt in &program.statements {
-        if let StmtKind::RequireCapability { capabilities } = &stmt.kind {
+        check_stmt_manifest_caps(stmt, mcaps, bag);
+    }
+}
+
+fn check_stmt_manifest_caps(stmt: &Stmt, mcaps: &ManifestCaps, bag: &mut DiagnosticBag) {
+    match &stmt.kind {
+        StmtKind::RequireCapability { capabilities } => {
             for cap_name in capabilities {
                 if let Some(cap) = Capability::from_name(cap_name) {
-                    if mcaps.deny.contains(&cap) {
-                        bag.push(
-                            Diagnostic::error(
-                                "E0403",
-                                "Capability denied by project manifest",
-                                format!(
-                                    "Capability `{}` is explicitly denied by `[capabilities].deny` in `syla.toml`.",
-                                    cap.canonical_name()
-                                ),
-                                stmt.span,
-                            )
-                            .with_help("Remove this capability requirement or update `[capabilities]` in `syla.toml`."),
-                        );
-                    } else if let Some(ref allow) = mcaps.allow
-                        && !allow.contains(&cap) {
-                            bag.push(
-                                Diagnostic::error(
-                                    "E0401",
-                                    "Capability not permitted by project manifest",
-                                    format!(
-                                        "Capability `{}` is not listed in `[capabilities].allow` in `syla.toml`.",
-                                        cap.canonical_name()
-                                    ),
-                                    stmt.span,
-                                )
-                                .with_help("Add this capability to `allow` in `syla.toml`."),
-                            );
-                        }
+                    check_manifest_cap_allowed(cap, mcaps, true, stmt.span, bag);
                 }
             }
         }
+        StmtKind::ExternFn { .. } => {
+            check_manifest_cap_allowed(Capability::Ffi, mcaps, true, stmt.span, bag);
+        }
+        StmtKind::Yield(expr) => {
+            if mcaps.deny.contains(&Capability::Console) {
+                check_manifest_cap_allowed(Capability::Console, mcaps, true, stmt.span, bag);
+            }
+            check_expr_manifest_caps(expr, mcaps, bag);
+        }
+        StmtKind::ConstDecl { value, .. }
+        | StmtKind::VarDecl { value, .. }
+        | StmtKind::LetPattern { value, .. }
+        | StmtKind::Assign { value, .. }
+        | StmtKind::Expr(value)
+        | StmtKind::Return(Some(value))
+        | StmtKind::Assert { cond: value, .. } => check_expr_manifest_caps(value, mcaps, bag),
+        StmtKind::FnDecl(f) => {
+            for s in &f.body {
+                check_stmt_manifest_caps(s, mcaps, bag);
+            }
+        }
+        StmtKind::ImplBlock { methods, .. } => {
+            for m in methods {
+                for s in &m.body {
+                    check_stmt_manifest_caps(s, mcaps, bag);
+                }
+            }
+        }
+        StmtKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            check_expr_manifest_caps(cond, mcaps, bag);
+            for s in then_branch {
+                check_stmt_manifest_caps(s, mcaps, bag);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    check_stmt_manifest_caps(s, mcaps, bag);
+                }
+            }
+        }
+        StmtKind::While { cond, body } => {
+            check_expr_manifest_caps(cond, mcaps, bag);
+            for s in body {
+                check_stmt_manifest_caps(s, mcaps, bag);
+            }
+        }
+        StmtKind::Repeat { count, body } => {
+            check_expr_manifest_caps(count, mcaps, bag);
+            for s in body {
+                check_stmt_manifest_caps(s, mcaps, bag);
+            }
+        }
+        StmtKind::ForEach { iterable, body, .. }
+        | StmtKind::ForEachPattern { iterable, body, .. } => {
+            check_expr_manifest_caps(iterable, mcaps, bag);
+            for s in body {
+                check_stmt_manifest_caps(s, mcaps, bag);
+            }
+        }
+        StmtKind::ForRange {
+            start, end, body, ..
+        } => {
+            check_expr_manifest_caps(start, mcaps, bag);
+            check_expr_manifest_caps(end, mcaps, bag);
+            for s in body {
+                check_stmt_manifest_caps(s, mcaps, bag);
+            }
+        }
+        StmtKind::TestBlock { body, .. } => {
+            for s in body {
+                check_stmt_manifest_caps(s, mcaps, bag);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_expr_manifest_caps(expr: &Expr, mcaps: &ManifestCaps, bag: &mut DiagnosticBag) {
+    match &expr.kind {
+        ExprKind::Spawn(stmts) => {
+            check_manifest_cap_allowed(Capability::Concurrency, mcaps, true, expr.span, bag);
+            for s in stmts {
+                check_stmt_manifest_caps(s, mcaps, bag);
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            let is_conc = match &callee.kind {
+                ExprKind::Ident(n) => n == "channel",
+                ExprKind::Path(p) => matches!(
+                    p.join("::").as_str(),
+                    "Channel::new"
+                        | "Channel::bounded"
+                        | "TaskScope::run"
+                        | "TaskScope::run_limited"
+                        | "CancellationToken::new"
+                        | "Concurrency::active_tasks"
+                        | "Concurrency::max_tasks"
+                        | "Concurrency::max_channel_capacity"
+                ),
+                _ => false,
+            };
+            if is_conc {
+                check_manifest_cap_allowed(Capability::Concurrency, mcaps, true, expr.span, bag);
+            }
+            check_expr_manifest_caps(callee, mcaps, bag);
+            for a in args {
+                check_expr_manifest_caps(a, mcaps, bag);
+            }
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right, .. } => {
+            check_expr_manifest_caps(left, mcaps, bag);
+            check_expr_manifest_caps(right, mcaps, bag);
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Borrow { expr: e, .. }
+        | ExprKind::Move(e)
+        | ExprKind::Clone(e)
+        | ExprKind::Try(e)
+        | ExprKind::Await(e)
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::Lambda { body: e, .. }
+        | ExprKind::FieldAccess { object: e, .. } => check_expr_manifest_caps(e, mcaps, bag),
+        ExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            check_expr_manifest_caps(cond, mcaps, bag);
+            check_expr_manifest_caps(then_expr, mcaps, bag);
+            check_expr_manifest_caps(else_expr, mcaps, bag);
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            check_expr_manifest_caps(receiver, mcaps, bag);
+            for a in args {
+                check_expr_manifest_caps(a, mcaps, bag);
+            }
+        }
+        ExprKind::Index { object, index } => {
+            check_expr_manifest_caps(object, mcaps, bag);
+            check_expr_manifest_caps(index, mcaps, bag);
+        }
+        ExprKind::List(xs) | ExprKind::Tuple(xs) => {
+            for x in xs {
+                check_expr_manifest_caps(x, mcaps, bag);
+            }
+        }
+        ExprKind::Map(ps) => {
+            for (k, v) in ps {
+                check_expr_manifest_caps(k, mcaps, bag);
+                check_expr_manifest_caps(v, mcaps, bag);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                check_expr_manifest_caps(v, mcaps, bag);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            check_expr_manifest_caps(scrutinee, mcaps, bag);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    check_expr_manifest_caps(g, mcaps, bag);
+                }
+                check_expr_manifest_caps(&a.body, mcaps, bag);
+            }
+        }
+        ExprKind::Block { stmts, tail } => {
+            for s in stmts {
+                check_stmt_manifest_caps(s, mcaps, bag);
+            }
+            if let Some(t) = tail {
+                check_expr_manifest_caps(t, mcaps, bag);
+            }
+        }
+        _ => {}
     }
 }
 
 struct DiscoveredManifest {
     root_dir: PathBuf,
+    edition: Option<String>,
     module_paths: Vec<PathBuf>,
     caps: ManifestCaps,
 }
@@ -304,6 +542,7 @@ fn discover_manifest(start_dir: &Path) -> Option<DiscoveredManifest> {
 }
 
 fn parse_manifest_hints(root: &Path, content: &str) -> DiscoveredManifest {
+    let mut edition: Option<String> = None;
     let mut module_paths = vec![root.join("src")];
     let mut allow: Option<HashSet<Capability>> = None;
     let mut deny: HashSet<Capability> = HashSet::new();
@@ -341,6 +580,12 @@ fn parse_manifest_hints(root: &Path, content: &str) -> DiscoveredManifest {
         }
 
         match (section.as_str(), key.as_str()) {
+            ("package", "edition") => {
+                let ed = val.trim().trim_matches('"').trim_matches('\'').trim().to_string();
+                if !ed.is_empty() {
+                    edition = Some(ed);
+                }
+            }
             ("paths", "module_paths" | "paths" | "search_paths")
             | ("", "module_paths")
             | ("package", "module_paths") => {
@@ -373,6 +618,7 @@ fn parse_manifest_hints(root: &Path, content: &str) -> DiscoveredManifest {
 
     DiscoveredManifest {
         root_dir: root.to_path_buf(),
+        edition,
         module_paths,
         caps: ManifestCaps { allow, deny },
     }
@@ -490,6 +736,8 @@ fn resolve_modules_recursive(
     file_uris: &mut HashMap<FileId, String>,
     file_texts: &mut HashMap<FileId, String>,
     file_line_indices: &mut HashMap<FileId, LineIndex>,
+    root_anchor: Option<Span>,
+    import_anchors: &mut HashMap<FileId, Span>,
 ) {
     let mut merged = Vec::new();
     let mut imported_file_modules = std::collections::BTreeMap::new();
@@ -587,10 +835,21 @@ fn resolve_modules_recursive(
                         } else {
                             let content_res = find_open_doc_text(&canon, open_docs)
                                 .map(Ok)
-                                .unwrap_or_else(|| std::fs::read_to_string(&canon));
+                                .unwrap_or_else(|| {
+                                    std::fs::read(&canon).and_then(|bytes| {
+                                        String::from_utf8(bytes).map_err(|e| {
+                                            std::io::Error::new(
+                                                std::io::ErrorKind::InvalidData,
+                                                format!("Invalid UTF-8 in module: {}", e),
+                                            )
+                                        })
+                                    })
+                                });
                             match content_res {
                                 Ok(mod_src) => {
                                     let fid = sm.add_file(canon.display().to_string(), &mod_src);
+                                    let effective_anchor = root_anchor.unwrap_or(stmt.span);
+                                    import_anchors.insert(fid, effective_anchor);
                                     file_uris.insert(fid, mod_uri.clone());
                                     file_texts.insert(fid, mod_src.clone());
                                     file_line_indices.insert(fid, LineIndex::new(&mod_src));
@@ -624,6 +883,8 @@ fn resolve_modules_recursive(
                                         file_uris,
                                         file_texts,
                                         file_line_indices,
+                                        Some(effective_anchor),
+                                        import_anchors,
                                     );
                                     state.active_stack.pop();
                                     imported_file_modules.extend(parsed.program.file_modules);
@@ -738,7 +999,18 @@ fn find_open_doc_text(canon: &Path, open_docs: &HashMap<String, OpenDocument>) -
 fn is_builtin_std_module(name: &str) -> bool {
     matches!(
         name,
-        "math" | "text" | "collections" | "fs" | "json" | "time" | "sys" | "net" | "concurrency" | "py" | "path"
+        "math"
+            | "text"
+            | "collections"
+            | "fs"
+            | "json"
+            | "time"
+            | "sys"
+            | "net"
+            | "concurrency"
+            | "py"
+            | "path"
+            | "reactive"
     )
 }
 
@@ -746,6 +1018,7 @@ fn build_lsp_diagnostics(
     primary_fid: FileId,
     bag: &DiagnosticBag,
     primary_ast: &Program,
+    import_anchors: &HashMap<FileId, Span>,
     file_uris: &HashMap<FileId, String>,
     file_texts: &HashMap<FileId, String>,
     file_line_indices: &HashMap<FileId, LineIndex>,
@@ -762,7 +1035,11 @@ fn build_lsp_diagnostics(
             )
         } else {
             // Imported module diagnostic: anchor onto the matching `Use module` statement (or file start)
-            let anchor_span = find_import_anchor(primary_ast).unwrap_or(Span::new(primary_fid, 0, 0));
+            let anchor_span = import_anchors
+                .get(&diag.span.file_id)
+                .copied()
+                .or_else(|| find_import_anchor(primary_ast))
+                .unwrap_or(Span::new(primary_fid, 0, 0));
             let mod_uri = file_uris
                 .get(&diag.span.file_id)
                 .map(String::as_str)
@@ -865,6 +1142,8 @@ pub enum DeclKind {
     Choice,
     ChoiceVariant(String),
     RecordField(String),
+    Trait,
+    TraitMethod(String),
     Module,
 }
 
@@ -877,6 +1156,7 @@ pub struct DeclEntry {
     pub ty: Option<Type>,
     pub mutable: bool,
     pub is_const: bool,
+    pub visibility: Visibility,
     pub ownership: OwnershipMode,
     pub signature: Option<String>,
     pub required_caps: Vec<Capability>,
@@ -890,6 +1170,8 @@ pub struct SymbolIndex {
     pub fields_by_key: HashMap<(String, String), usize>,
     pub methods_by_key: HashMap<(String, String), usize>,
     pub variants_by_key: HashMap<(String, String), usize>,
+    pub trait_methods_by_key: HashMap<(String, String), usize>,
+    pub trait_impls: Vec<(String, String)>,
     pub modules_by_path: HashMap<String, String>,
     pub fn_caps: HashMap<String, Vec<Capability>>,
 }
@@ -910,6 +1192,8 @@ impl SymbolIndex {
             fields_by_key: HashMap::new(),
             methods_by_key: HashMap::new(),
             variants_by_key: HashMap::new(),
+            trait_methods_by_key: HashMap::new(),
+            trait_impls: Vec::new(),
             modules_by_path: HashMap::new(),
             fn_caps: HashMap::new(),
         };
@@ -974,6 +1258,7 @@ impl SymbolIndex {
                         ty: fn_ty,
                         mutable: false,
                         is_const: false,
+                        visibility: stmt.visibility,
                         ownership: OwnershipMode::Default,
                         signature: Some(sig_str),
                         required_caps: caps,
@@ -1010,6 +1295,7 @@ impl SymbolIndex {
                         ty: fn_ty,
                         mutable: false,
                         is_const: false,
+                        visibility: stmt.visibility,
                         ownership: OwnershipMode::Default,
                         signature: Some(sig_str),
                         required_caps: vec![Capability::Ffi],
@@ -1045,6 +1331,7 @@ impl SymbolIndex {
                         ty: rec_ty,
                         mutable: false,
                         is_const: false,
+                        visibility: stmt.visibility,
                         ownership: OwnershipMode::Default,
                         signature: Some(sig_str),
                         required_caps: vec![],
@@ -1069,6 +1356,7 @@ impl SymbolIndex {
                             ty: fty.clone(),
                             mutable: false,
                             is_const: false,
+                            visibility: Visibility::Public,
                             ownership: OwnershipMode::Default,
                             signature: Some(format!(
                                 "{}.{}: {}",
@@ -1107,6 +1395,7 @@ impl SymbolIndex {
                         ty: ch_ty.clone(),
                         mutable: false,
                         is_const: false,
+                        visibility: stmt.visibility,
                         ownership: OwnershipMode::Default,
                         signature: Some(sig_str),
                         required_caps: vec![],
@@ -1145,12 +1434,17 @@ impl SymbolIndex {
                             ty: v_ty,
                             mutable: false,
                             is_const: false,
+                            visibility: stmt.visibility,
                             ownership: OwnershipMode::Default,
                             signature: Some(format!("{}::{}{}", name, v.name, payload_str)),
                             required_caps: vec![],
                             aliases: vec![],
                         });
                         self.variants_by_key.insert((name.clone(), v.name.clone()), vid);
+                        for a in module_aliases {
+                            self.variants_by_key
+                                .insert((format!("{}::{}", a, name), v.name.clone()), vid);
+                        }
                     }
                 }
                 StmtKind::TraitDecl {
@@ -1169,12 +1463,13 @@ impl SymbolIndex {
                     let msig: Vec<String> = methods.iter().map(|m| m.name.clone()).collect();
                     let tid = self.push_decl(DeclEntry {
                         name: name.clone(),
-                        kind: DeclKind::Record,
+                        kind: DeclKind::Trait,
                         uri: uri.to_string(),
                         name_span,
                         ty: None,
                         mutable: false,
                         is_const: false,
+                        visibility: stmt.visibility,
                         ownership: OwnershipMode::Default,
                         signature: Some(format!("trait {}{} {{ {} }}", name, tp_str, msig.join(", "))),
                         required_caps: vec![],
@@ -1184,8 +1479,53 @@ impl SymbolIndex {
                     for a in module_aliases {
                         self.types_by_name.insert(format!("{}::{}", a, name), tid);
                     }
+                    for m in methods {
+                        let mspan = find_first_ident_span(tokens, m.span, &m.name).unwrap_or(m.span);
+                        let ps = format_ast_params(&m.params, m.return_type.as_ref());
+                        let m_ty = Type::Function {
+                            params: m
+                                .params
+                                .iter()
+                                .map(|p| {
+                                    p.ty.as_ref().map(type_expr_to_type).unwrap_or(Type::Any)
+                                })
+                                .collect(),
+                            ret: Box::new(
+                                m.return_type
+                                    .as_ref()
+                                    .map(type_expr_to_type)
+                                    .unwrap_or(Type::Unit),
+                            ),
+                        };
+                        let tmid = self.push_decl(DeclEntry {
+                            name: m.name.clone(),
+                            kind: DeclKind::TraitMethod(name.clone()),
+                            uri: uri.to_string(),
+                            name_span: mspan,
+                            ty: Some(m_ty),
+                            mutable: false,
+                            is_const: false,
+                            visibility: stmt.visibility,
+                            ownership: OwnershipMode::Default,
+                            signature: Some(format!("fn {}.{}({}", name, m.name, ps)),
+                            required_caps: vec![],
+                            aliases: vec![],
+                        });
+                        self.trait_methods_by_key
+                            .insert((name.clone(), m.name.clone()), tmid);
+                    }
                 }
-                StmtKind::ImplBlock { target, methods, .. } => {
+                StmtKind::ImplBlock {
+                    trait_name,
+                    target,
+                    methods,
+                } => {
+                    if let Some(tr) = trait_name {
+                        let pair = (tr.clone(), target.clone());
+                        if !self.trait_impls.contains(&pair) {
+                            self.trait_impls.push(pair);
+                        }
+                    }
                     for m in methods {
                         let mspan =
                             find_decl_name_span(tokens, m.span, &m.name, &["define", "function", "to", "fn"])
@@ -1224,6 +1564,7 @@ impl SymbolIndex {
                             }),
                             mutable: false,
                             is_const: false,
+                            visibility: stmt.visibility,
                             ownership: OwnershipMode::Default,
                             signature: Some(sig_str),
                             required_caps: caps,
@@ -1246,6 +1587,7 @@ impl SymbolIndex {
                         ty: resolved_ty,
                         mutable: false,
                         is_const: true,
+                        visibility: stmt.visibility,
                         ownership: OwnershipMode::Default,
                         signature: None,
                         required_caps: vec![],
@@ -1277,6 +1619,7 @@ impl SymbolIndex {
                         ty: resolved_ty,
                         mutable: *mutable,
                         is_const: false,
+                        visibility: stmt.visibility,
                         ownership: OwnershipMode::Default,
                         signature: None,
                         required_caps: vec![],
@@ -2026,6 +2369,18 @@ impl<'a> ResolveCtx<'a> {
                     return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
                 }
                 for m in methods {
+                    let mspan =
+                        find_first_ident_span(&self.analysis.primary_tokens, m.span, &m.name)
+                            .unwrap_or(m.span);
+                    if span_contains(mspan, self.cursor_pos)
+                        && let Some(&id) = self
+                            .analysis
+                            .index
+                            .trait_methods_by_key
+                            .get(&(name.clone(), m.name.clone()))
+                    {
+                        return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
+                    }
                     for p in &m.params {
                         if let Some(pty) = &p.ty
                             && let Some(hit) = self.resolve_type_expr(pty)
@@ -2559,6 +2914,7 @@ impl<'a> ResolveCtx<'a> {
                 self.fallback_expr_target(expr)
             }
             ExprKind::RecordLit { name, fields } => {
+                let bare_rec = name.rsplit("::").next().unwrap_or(name);
                 for (fname, fval) in fields {
                     if let Some(hit) = self.resolve_expr(fval, limit) {
                         return Some(hit);
@@ -2575,6 +2931,12 @@ impl<'a> ResolveCtx<'a> {
                                 .index
                                 .fields_by_key
                                 .get(&(name.clone(), fname.clone()))
+                                .or_else(|| {
+                                    self.analysis
+                                        .index
+                                        .fields_by_key
+                                        .get(&(bare_rec.to_string(), fname.clone()))
+                                })
                             {
                                 return Some(ResolvedTarget::Decl(
                                     self.analysis.index.decls[id].clone(),
@@ -2582,9 +2944,15 @@ impl<'a> ResolveCtx<'a> {
                             }
                 }
                 if let Some(rspan) =
-                    find_first_ident_span(&self.analysis.primary_tokens, expr.span, name)
+                    find_first_ident_span(&self.analysis.primary_tokens, expr.span, bare_rec)
                     && span_contains(rspan, self.cursor_pos)
-                        && let Some(&id) = self.analysis.index.types_by_name.get(name) {
+                        && let Some(&id) = self
+                            .analysis
+                            .index
+                            .types_by_name
+                            .get(name)
+                            .or_else(|| self.analysis.index.types_by_name.get(bare_rec))
+                        {
                             return Some(ResolvedTarget::Decl(
                                 self.analysis.index.decls[id].clone(),
                             ));
@@ -2745,7 +3113,9 @@ impl<'a> ResolveCtx<'a> {
                 span,
             } => {
                 let var_name = path.last().cloned().unwrap_or_default();
-                let choice_name = if path.len() >= 2 {
+                let choice_name = if path.len() >= 3 {
+                    path[path.len() - 2].clone()
+                } else if path.len() == 2 {
                     path[0].clone()
                 } else {
                     match scrutinee_ty {
@@ -2754,6 +3124,11 @@ impl<'a> ResolveCtx<'a> {
                         Type::Result(_, _) => "Result".to_string(),
                         _ => String::new(),
                     }
+                };
+                let qual_choice = if path.len() >= 3 {
+                    format!("{}::{}", path[0], path[1])
+                } else {
+                    choice_name.clone()
                 };
                 let payloads = self
                     .analysis
@@ -2775,16 +3150,28 @@ impl<'a> ResolveCtx<'a> {
                         .analysis
                         .index
                         .variants_by_key
-                        .get(&(choice_name.clone(), var_name.clone()))
+                        .get(&(qual_choice.clone(), var_name.clone()))
+                        .or_else(|| {
+                            self.analysis
+                                .index
+                                .variants_by_key
+                                .get(&(choice_name.clone(), var_name.clone()))
+                        })
                     {
                         return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
                     }
                     if path.len() >= 2
-                        && let Some(&id) = self.analysis.index.types_by_name.get(&choice_name) {
-                            return Some(ResolvedTarget::Decl(
-                                self.analysis.index.decls[id].clone(),
-                            ));
-                        }
+                        && let Some(&id) = self
+                            .analysis
+                            .index
+                            .types_by_name
+                            .get(&qual_choice)
+                            .or_else(|| self.analysis.index.types_by_name.get(&choice_name))
+                    {
+                        return Some(ResolvedTarget::Decl(
+                            self.analysis.index.decls[id].clone(),
+                        ));
+                    }
                 }
                 None
             }
@@ -2896,6 +3283,32 @@ impl<'a> ResolveCtx<'a> {
         let joined = segments.join("::");
         if let Some(&id) = self.analysis.index.top_level_by_name.get(&joined) {
             return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
+        }
+        if let Some(&id) = self.analysis.index.types_by_name.get(&joined) {
+            return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
+        }
+        if segments.len() == 3 {
+            let qual_choice = format!("{}::{}", segments[0], segments[1]);
+            if let Some(tok) = self.cursor_tok
+                && matches!(&tok.kind, TokenKind::Ident(s) if s == &segments[1])
+                && let Some(&id) = self.analysis.index.types_by_name.get(&qual_choice)
+            {
+                return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
+            }
+            if let Some(&id) = self
+                .analysis
+                .index
+                .variants_by_key
+                .get(&(qual_choice, segments[2].clone()))
+                .or_else(|| {
+                    self.analysis
+                        .index
+                        .variants_by_key
+                        .get(&(segments[1].clone(), segments[2].clone()))
+                })
+            {
+                return Some(ResolvedTarget::Decl(self.analysis.index.decls[id].clone()));
+            }
         }
         if segments.len() == 2 {
             // Check if cursor is on the Choice name segment (`Shape` in `Shape::Circle`)
@@ -3162,6 +3575,9 @@ fn find_method_ident_span(
 }
 
 fn find_path_end(tokens: &[Token], start: usize, seg_count: usize) -> Option<usize> {
+    if seg_count == 0 {
+        return None;
+    }
     let mut non_nl = 0usize;
     let target_tokens = seg_count * 2 - 1;
     for t in tokens {
@@ -3233,7 +3649,7 @@ fn type_has_erased_param(ty: &Type) -> bool {
     }
 }
 
-fn type_expr_to_type(ty: &TypeExpr) -> Type {
+pub(crate) fn type_expr_to_type(ty: &TypeExpr) -> Type {
     match ty {
         TypeExpr::Unit(_) => Type::Unit,
         TypeExpr::Reference { mutable, inner, .. } => Type::Reference {
@@ -3252,7 +3668,9 @@ fn type_expr_to_type(ty: &TypeExpr) -> Type {
             "Float" => Type::Float,
             "Boolean" => Type::Boolean,
             "Character" => Type::Character,
-            "String" => Type::String,
+            "String" | "Text" => Type::String,
+            "Bytes" => Type::Bytes,
+            "Handle" => Type::Handle,
             "Unit" => Type::Unit,
             "Any" => Type::Any,
             "List" => Type::List(Box::new(
@@ -3276,6 +3694,9 @@ fn type_expr_to_type(ty: &TypeExpr) -> Type {
                 generics.first().map(type_expr_to_type).unwrap_or(Type::Any),
             )),
             "Channel" => Type::Channel(Box::new(
+                generics.first().map(type_expr_to_type).unwrap_or(Type::Any),
+            )),
+            "Signal" => Type::Signal(Box::new(
                 generics.first().map(type_expr_to_type).unwrap_or(Type::Any),
             )),
             "TaskScope" => Type::TaskScope,

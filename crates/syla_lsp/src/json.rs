@@ -156,12 +156,15 @@ pub fn write_json_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
+const MAX_JSON_DEPTH: usize = 256;
+
 /// Parses a JSON document string according to RFC 8259.
 pub fn parse_json(src: &str) -> Result<JsonValue, String> {
     let mut parser = Parser {
         src,
         bytes: src.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     parser.skip_ws();
     let val = parser.parse_value()?;
@@ -176,6 +179,7 @@ struct Parser<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -194,20 +198,33 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_value(&mut self) -> Result<JsonValue, String> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err("JSON nesting depth limit exceeded".to_string());
+        }
         self.skip_ws();
         match self.peek() {
             Some(b'"') => self.parse_string().map(JsonValue::String),
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
-            Some(b't') if self.src[self.pos..].starts_with("true") => {
+            Some(b'{') => {
+                self.depth += 1;
+                let res = self.parse_object();
+                self.depth -= 1;
+                res
+            }
+            Some(b'[') => {
+                self.depth += 1;
+                let res = self.parse_array();
+                self.depth -= 1;
+                res
+            }
+            Some(b't') if self.src.get(self.pos..).is_some_and(|s| s.starts_with("true")) => {
                 self.pos += 4;
                 Ok(JsonValue::Bool(true))
             }
-            Some(b'f') if self.src[self.pos..].starts_with("false") => {
+            Some(b'f') if self.src.get(self.pos..).is_some_and(|s| s.starts_with("false")) => {
                 self.pos += 5;
                 Ok(JsonValue::Bool(false))
             }
-            Some(b'n') if self.src[self.pos..].starts_with("null") => {
+            Some(b'n') if self.src.get(self.pos..).is_some_and(|s| s.starts_with("null")) => {
                 self.pos += 4;
                 Ok(JsonValue::Null)
             }
@@ -221,7 +238,9 @@ impl<'a> Parser<'a> {
         self.pos += 1; // opening quote
         let mut out = String::new();
         while self.pos < self.bytes.len() {
-            let ch = self.src[self.pos..].chars().next().unwrap();
+            let Some(ch) = self.src.get(self.pos..).and_then(|s| s.chars().next()) else {
+                return Err("Invalid UTF-8 offset in JSON string".to_string());
+            };
             match ch {
                 '"' => {
                     self.pos += 1;
@@ -229,18 +248,22 @@ impl<'a> Parser<'a> {
                 }
                 '\\' => {
                     self.pos += 1;
-                    let esc = self.peek().ok_or("Unterminated escape in JSON string")?;
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\x08'),
-                        b'f' => out.push('\x0c'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
+                    let esc_ch = self
+                        .src
+                        .get(self.pos..)
+                        .and_then(|s| s.chars().next())
+                        .ok_or("Unterminated escape in JSON string")?;
+                    self.pos += esc_ch.len_utf8();
+                    match esc_ch {
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        '/' => out.push('/'),
+                        'b' => out.push('\x08'),
+                        'f' => out.push('\x0c'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        'u' => {
                             let code = self.parse_hex4()?;
                             if (0xD800..=0xDBFF).contains(&code) {
                                 // High surrogate must be followed by \uXXXX low surrogate
@@ -266,7 +289,7 @@ impl<'a> Parser<'a> {
                             }
                         }
                         other => {
-                            return Err(format!("Invalid JSON escape `\\{}`", other as char));
+                            return Err(format!("Invalid JSON escape `\\{}`", other));
                         }
                     }
                 }
@@ -283,10 +306,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, String> {
-        if self.pos + 4 > self.bytes.len() {
+        let Some(raw) = self.bytes.get(self.pos..self.pos + 4) else {
             return Err("Incomplete \\uXXXX escape in JSON".to_string());
+        };
+        if !raw.iter().all(u8::is_ascii_hexdigit) {
+            return Err("Invalid hex digits in \\uXXXX escape".to_string());
         }
-        let hex = &self.src[self.pos..self.pos + 4];
+        let hex = std::str::from_utf8(raw).map_err(|_| "Invalid hex digits".to_string())?;
         let val = u16::from_str_radix(hex, 16)
             .map_err(|_| format!("Invalid hex digits `{}` in \\uXXXX escape", hex))?;
         self.pos += 4;

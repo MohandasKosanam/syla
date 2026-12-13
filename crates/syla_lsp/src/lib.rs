@@ -42,6 +42,26 @@ impl LspServerState {
     }
 }
 
+/// Maximum allowed byte length of a single LSP header line (16 KiB).
+pub const MAX_LSP_HEADER_BYTES: usize = 16 * 1024;
+/// Maximum allowed number of headers on a single LSP message.
+pub const MAX_LSP_HEADERS: usize = 64;
+/// Maximum allowed Content-Length payload for a single LSP message (16 MiB).
+pub const MAX_LSP_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Processes a raw LSP payload byte slice, returning a JSON-RPC `-32700` parse error on
+/// invalid UTF-8 rather than panicking or silently dropping malformed input.
+pub fn handle_message_bytes(state: &mut LspServerState, raw_bytes: &[u8]) -> Vec<String> {
+    match std::str::from_utf8(raw_bytes) {
+        Ok(json_msg) => handle_message(state, json_msg),
+        Err(err) => vec![json_rpc_error(
+            JsonValue::Null,
+            -32700,
+            &format!("Parse error: invalid UTF-8 payload ({})", err),
+        )],
+    }
+}
+
 /// Processes a single JSON-RPC 2.0 message string and returns zero or more JSON-RPC
 /// response/notification strings to send back to the client.
 pub fn handle_message(state: &mut LspServerState, json_msg: &str) -> Vec<String> {
@@ -178,7 +198,9 @@ pub fn handle_message(state: &mut LspServerState, json_msg: &str) -> Vec<String>
             let analysis = analyze_document(uri, &text, &state.documents, &state.workspace_roots);
             let notif = publish_diagnostics_notification(uri, version, &analysis.lsp_diagnostics);
             state.analyses.insert(uri.to_string(), analysis);
-            vec![notif]
+            let mut out = vec![notif];
+            out.extend(reanalyze_open_dependents(state, uri));
+            out
         }
 
         "textDocument/didChange" => {
@@ -212,7 +234,9 @@ pub fn handle_message(state: &mut LspServerState, json_msg: &str) -> Vec<String>
                 analyze_document(uri, &new_text, &state.documents, &state.workspace_roots);
             let notif = publish_diagnostics_notification(uri, version, &analysis.lsp_diagnostics);
             state.analyses.insert(uri.to_string(), analysis);
-            vec![notif]
+            let mut out = vec![notif];
+            out.extend(reanalyze_open_dependents(state, uri));
+            out
         }
 
         "textDocument/didClose" => {
@@ -224,7 +248,9 @@ pub fn handle_message(state: &mut LspServerState, json_msg: &str) -> Vec<String>
             };
             state.documents.remove(uri);
             state.analyses.remove(uri);
-            vec![publish_diagnostics_notification(uri, None, &[])]
+            let mut out = vec![publish_diagnostics_notification(uri, None, &[])];
+            out.extend(reanalyze_open_dependents(state, uri));
+            out
         }
 
         "textDocument/hover" => {
@@ -301,9 +327,9 @@ pub fn run_stdio() {
     let mut state = LspServerState::new();
 
     loop {
-        match read_lsp_message(&mut reader) {
-            Ok(Some(msg)) => {
-                let responses = handle_message(&mut state, &msg);
+        match read_lsp_message_bytes(&mut reader) {
+            Ok(Some(raw)) => {
+                let responses = handle_message_bytes(&mut state, &raw);
                 for resp in responses {
                     if write_lsp_message(&mut writer, &resp).is_err() {
                         return;
@@ -322,15 +348,49 @@ pub fn run_stdio() {
     }
 }
 
-/// Reads a single Content-Length framed LSP message from `reader`.
-pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
+fn read_header_line_bounded<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return if line.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(line))
+            };
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if line.len().saturating_add(take) > MAX_LSP_HEADER_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "LSP header line exceeds maximum length",
+                ));
+            }
+            line.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            return Ok(Some(line));
+        }
+        if line.len().saturating_add(buf.len()) > MAX_LSP_HEADER_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "LSP header line exceeds maximum length",
+            ));
+        }
+        let n = buf.len();
+        line.extend_from_slice(buf);
+        reader.consume(n);
+    }
+}
+
+/// Reads a bounded Content-Length framed LSP payload as raw bytes from `reader`.
+pub fn read_lsp_message_bytes<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
     let mut content_length: Option<usize> = None;
     let mut saw_header = false;
+    let mut header_count = 0usize;
 
     loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
+        let Some(raw_line) = read_header_line_bounded(reader)? else {
             if !saw_header {
                 return Ok(None);
             }
@@ -338,19 +398,34 @@ pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>
                 io::ErrorKind::UnexpectedEof,
                 "Unexpected EOF while reading LSP headers",
             ));
-        }
+        };
         saw_header = true;
+        header_count += 1;
+        if header_count > MAX_LSP_HEADERS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Too many LSP header lines",
+            ));
+        }
+        let line = String::from_utf8_lossy(&raw_line);
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
         }
         if let Some((name, value)) = trimmed.split_once(':')
-            && name.trim().eq_ignore_ascii_case("Content-Length") {
-                let len = value.trim().parse::<usize>().map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "Invalid Content-Length header")
-                })?;
-                content_length = Some(len);
+            && name.trim().eq_ignore_ascii_case("Content-Length")
+        {
+            let len = value.trim().parse::<usize>().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "Invalid Content-Length header")
+            })?;
+            if len > MAX_LSP_MESSAGE_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Content-Length exceeds maximum allowed LSP message size",
+                ));
             }
+            content_length = Some(len);
+        }
     }
 
     let len = content_length.ok_or_else(|| {
@@ -358,9 +433,77 @@ pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>
     })?;
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf)?;
+    Ok(Some(buf))
+}
+
+/// Reads a single Content-Length framed UTF-8 LSP message from `reader`.
+pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
+    let Some(buf) = read_lsp_message_bytes(reader)? else {
+        return Ok(None);
+    };
     String::from_utf8(buf)
         .map(Some)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn same_doc_uri(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (uri_to_path(a), uri_to_path(b)) {
+        (Some(pa), Some(pb)) => {
+            crate::position::normalize_path_key(&pa) == crate::position::normalize_path_key(&pb)
+        }
+        _ => false,
+    }
+}
+
+fn reanalyze_open_dependents(state: &mut LspServerState, changed_uri: &str) -> Vec<String> {
+    let changed_stem = uri_to_path(changed_uri)
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()));
+
+    let mut targets: Vec<(String, OpenDocument)> = state
+        .documents
+        .iter()
+        .filter(|(other_uri, doc)| {
+            if same_doc_uri(other_uri, changed_uri) {
+                return false;
+            }
+            let references_module = state
+                .analyses
+                .get(*other_uri)
+                .map(|a| {
+                    a.module_units
+                        .iter()
+                        .any(|m| same_doc_uri(&m.uri, changed_uri))
+                })
+                .unwrap_or(false);
+            let text_mentions_stem = changed_stem.as_deref().is_some_and(|stem| {
+                (doc.text.contains("Use module") || doc.text.contains("import"))
+                    && doc.text.contains(stem)
+            });
+            references_module || text_mentions_stem
+        })
+        .map(|(u, d)| (u.clone(), d.clone()))
+        .collect();
+    targets.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut out = Vec::with_capacity(targets.len());
+    for (dep_uri, dep_doc) in targets {
+        let dep_analysis = analyze_document(
+            &dep_uri,
+            &dep_doc.text,
+            &state.documents,
+            &state.workspace_roots,
+        );
+        out.push(publish_diagnostics_notification(
+            &dep_uri,
+            dep_doc.version,
+            &dep_analysis.lsp_diagnostics,
+        ));
+        state.analyses.insert(dep_uri, dep_analysis);
+    }
+    out
 }
 
 /// Writes a single Content-Length framed LSP message to `writer` and flushes.
@@ -1920,6 +2063,555 @@ let tok = CancellationToken::new().
                 signature
             );
         }
+    }
+
+    #[test]
+    fn lsp_polish_completions_workspace_sync_and_malformed_resilience() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "syla_lsp_polish_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        std::fs::write(
+            dir.join("syla.toml"),
+            "[package]\nname = \"polish_ws\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        )
+        .unwrap();
+
+        let helper_path = dir.join("helper.syla");
+        let main_path = dir.join("main.syla");
+        let helper_src = "\
+Edition 2026.
+Module helper.
+public record Widget {
+    count: Integer,
+    label: String,
+}
+public choice Status {
+    Ready,
+    Busy(Integer),
+}
+public trait Describable {
+    fn describe(self) -> String.
+}
+impl Describable for Widget {
+    public fn describe(self) -> String {
+        return self.label.
+    }
+}
+public fn make_widget() -> Widget {
+    return Widget { count: 7, label: \"ok\" }.
+}
+private fn hidden_helper() -> Integer {
+    return 1.
+}
+";
+        let main_src = "\
+Edition 2026.
+Use module helper as h.
+Define function alpha(local_arg: Integer) returning Integer:
+    Let scoped_x be local_arg + 1.
+    Let w be h::make_widget().
+    Return w.count.
+End.
+Define function beta(other_only: Integer) returning Integer:
+    Return other_only.
+End.
+";
+        std::fs::write(&helper_path, helper_src).unwrap();
+        std::fs::write(&main_path, main_src).unwrap();
+
+        let helper_uri = crate::position::path_to_uri(&helper_path);
+        let main_uri = crate::position::path_to_uri(&main_path);
+        let root_uri = crate::position::path_to_uri(&dir);
+
+        let mut state = LspServerState::new();
+        handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("id", JsonValue::Int(1)),
+                ("method", JsonValue::String("initialize".into())),
+                (
+                    "params",
+                    JsonValue::object([("rootUri", JsonValue::String(root_uri))]),
+                ),
+            ])
+            .to_json_string(),
+        );
+
+        let open_main = handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("method", JsonValue::String("textDocument/didOpen".into())),
+                (
+                    "params",
+                    JsonValue::object([(
+                        "textDocument",
+                        JsonValue::object([
+                            ("uri", JsonValue::String(main_uri.clone())),
+                            ("version", JsonValue::Int(1)),
+                            ("text", JsonValue::String(main_src.into())),
+                        ]),
+                    )]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        assert_eq!(open_main.len(), 1);
+        let open_main_json = parse_json(&open_main[0]).unwrap();
+        assert!(
+            open_main_json
+                .get("params")
+                .unwrap()
+                .get("diagnostics")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "unexpected diagnostics on clean main.syla: {:?}",
+            open_main[0]
+        );
+
+        // 1. Scope-aware local completion inside `alpha`: sees `local_arg`, `scoped_x`, NOT `other_only`.
+        let mut cursor_main = main_src.replace("Return w.count.", "Return ");
+        handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("method", JsonValue::String("textDocument/didChange".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([
+                                ("uri", JsonValue::String(main_uri.clone())),
+                                ("version", JsonValue::Int(2)),
+                            ]),
+                        ),
+                        (
+                            "contentChanges",
+                            JsonValue::Array(vec![JsonValue::object([(
+                                "text",
+                                JsonValue::String(cursor_main.clone()),
+                            )])]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let comp_local = handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("id", JsonValue::Int(2)),
+                ("method", JsonValue::String("textDocument/completion".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([("uri", JsonValue::String(main_uri.clone()))]),
+                        ),
+                        (
+                            "position",
+                            JsonValue::object([
+                                ("line", JsonValue::Int(5)),
+                                ("character", JsonValue::Int(11)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let local_labels: Vec<String> = parse_json(&comp_local[0])
+            .unwrap()
+            .get("result")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.get("label").and_then(JsonValue::as_str).map(String::from))
+            .collect();
+        assert!(local_labels.iter().any(|l| l == "local_arg"), "{:?}", local_labels);
+        assert!(local_labels.iter().any(|l| l == "scoped_x"), "{:?}", local_labels);
+        assert!(
+            !local_labels.iter().any(|l| l == "other_only"),
+            "other function's parameter leaked into alpha scope: {:?}",
+            local_labels
+        );
+
+        // 2. Imported alias completion `h::` (exported symbols only)
+        cursor_main = main_src.replace("Return w.count.", "Return h::");
+        handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("method", JsonValue::String("textDocument/didChange".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([
+                                ("uri", JsonValue::String(main_uri.clone())),
+                                ("version", JsonValue::Int(3)),
+                            ]),
+                        ),
+                        (
+                            "contentChanges",
+                            JsonValue::Array(vec![JsonValue::object([(
+                                "text",
+                                JsonValue::String(cursor_main.clone()),
+                            )])]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let comp_mod = handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("id", JsonValue::Int(3)),
+                ("method", JsonValue::String("textDocument/completion".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([("uri", JsonValue::String(main_uri.clone()))]),
+                        ),
+                        (
+                            "position",
+                            JsonValue::object([
+                                ("line", JsonValue::Int(5)),
+                                ("character", JsonValue::Int(14)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let mod_labels: Vec<String> = parse_json(&comp_mod[0])
+            .unwrap()
+            .get("result")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.get("label").and_then(JsonValue::as_str).map(String::from))
+            .collect();
+        assert!(mod_labels.iter().any(|l| l == "make_widget"), "{:?}", mod_labels);
+        assert!(mod_labels.iter().any(|l| l == "Widget"), "{:?}", mod_labels);
+        assert!(mod_labels.iter().any(|l| l == "Status"), "{:?}", mod_labels);
+        assert!(mod_labels.iter().any(|l| l == "Describable"), "{:?}", mod_labels);
+        assert!(
+            !mod_labels.iter().any(|l| l == "hidden_helper"),
+            "non-exported function leaked in `h::` completion: {:?}",
+            mod_labels
+        );
+
+        // 3. Record fields + trait method completion on `w.` and `h::Status::`
+        cursor_main = main_src.replace("Return w.count.", "Let x be w.\n    Return 0.");
+        handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("method", JsonValue::String("textDocument/didChange".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([
+                                ("uri", JsonValue::String(main_uri.clone())),
+                                ("version", JsonValue::Int(4)),
+                            ]),
+                        ),
+                        (
+                            "contentChanges",
+                            JsonValue::Array(vec![JsonValue::object([(
+                                "text",
+                                JsonValue::String(cursor_main.clone()),
+                            )])]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let comp_member = handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("id", JsonValue::Int(4)),
+                ("method", JsonValue::String("textDocument/completion".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([("uri", JsonValue::String(main_uri.clone()))]),
+                        ),
+                        (
+                            "position",
+                            JsonValue::object([
+                                ("line", JsonValue::Int(5)),
+                                ("character", JsonValue::Int(15)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let member_labels: Vec<String> = parse_json(&comp_member[0])
+            .unwrap()
+            .get("result")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.get("label").and_then(JsonValue::as_str).map(String::from))
+            .collect();
+        assert!(member_labels.iter().any(|l| l == "count"), "{:?}", member_labels);
+        assert!(member_labels.iter().any(|l| l == "label"), "{:?}", member_labels);
+        assert!(member_labels.iter().any(|l| l == "describe"), "{:?}", member_labels);
+
+        cursor_main = main_src.replace("Return w.count.", "Let s be h::Status::");
+        handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("method", JsonValue::String("textDocument/didChange".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([
+                                ("uri", JsonValue::String(main_uri.clone())),
+                                ("version", JsonValue::Int(5)),
+                            ]),
+                        ),
+                        (
+                            "contentChanges",
+                            JsonValue::Array(vec![JsonValue::object([(
+                                "text",
+                                JsonValue::String(cursor_main),
+                            )])]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let comp_choice = handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("id", JsonValue::Int(5)),
+                ("method", JsonValue::String("textDocument/completion".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([("uri", JsonValue::String(main_uri.clone()))]),
+                        ),
+                        (
+                            "position",
+                            JsonValue::object([
+                                ("line", JsonValue::Int(5)),
+                                ("character", JsonValue::Int(24)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let choice_labels: Vec<String> = parse_json(&comp_choice[0])
+            .unwrap()
+            .get("result")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.get("label").and_then(JsonValue::as_str).map(String::from))
+            .collect();
+        assert!(choice_labels.iter().any(|l| l == "Ready"), "{:?}", choice_labels);
+        assert!(choice_labels.iter().any(|l| l == "Busy"), "{:?}", choice_labels);
+
+        // 4. Restore valid `main.syla`, open `helper.syla`, and break `make_widget` -> main receives diagnostic.
+        handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("method", JsonValue::String("textDocument/didChange".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([
+                                ("uri", JsonValue::String(main_uri.clone())),
+                                ("version", JsonValue::Int(6)),
+                            ]),
+                        ),
+                        (
+                            "contentChanges",
+                            JsonValue::Array(vec![JsonValue::object([(
+                                "text",
+                                JsonValue::String(main_src.to_string()),
+                            )])]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let open_helper = handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("method", JsonValue::String("textDocument/didOpen".into())),
+                (
+                    "params",
+                    JsonValue::object([(
+                        "textDocument",
+                        JsonValue::object([
+                            ("uri", JsonValue::String(helper_uri.clone())),
+                            ("version", JsonValue::Int(1)),
+                            (
+                                "text",
+                                JsonValue::String(helper_src.replace("make_widget", "make_other")),
+                            ),
+                        ]),
+                    )]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        assert!(
+            open_helper.len() >= 2,
+            "editing/opening helper should trigger dependent main diagnostics: {:?}",
+            open_helper
+        );
+        let dep_notif = open_helper
+            .iter()
+            .filter_map(|r| parse_json(r).ok())
+            .find(|v| {
+                v.get("params")
+                    .and_then(|p| p.get("uri"))
+                    .and_then(JsonValue::as_str)
+                    == Some(main_uri.as_str())
+            })
+            .expect("missing main.syla dependent notification");
+        assert!(
+            !dep_notif
+                .get("params")
+                .unwrap()
+                .get("diagnostics")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "main.syla should report error after helper removed exported symbol"
+        );
+
+        // 5. Edition mismatch E0160 against workspace `syla.toml`
+        let bad_ed = main_src.replace("Edition 2026.", "Edition 2025.");
+        let ed_resps = handle_message(
+            &mut state,
+            &JsonValue::object([
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("method", JsonValue::String("textDocument/didChange".into())),
+                (
+                    "params",
+                    JsonValue::object([
+                        (
+                            "textDocument",
+                            JsonValue::object([
+                                ("uri", JsonValue::String(main_uri.clone())),
+                                ("version", JsonValue::Int(7)),
+                            ]),
+                        ),
+                        (
+                            "contentChanges",
+                            JsonValue::Array(vec![JsonValue::object([(
+                                "text",
+                                JsonValue::String(bad_ed),
+                            )])]),
+                        ),
+                    ]),
+                ),
+            ])
+            .to_json_string(),
+        );
+        let ed_diag = parse_json(&ed_resps[0]).unwrap();
+        assert!(
+            ed_diag
+                .get("params")
+                .unwrap()
+                .get("diagnostics")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d.get("code").and_then(JsonValue::as_str) == Some("E0160")),
+            "expected E0160 for Edition 2025 vs 2026: {:?}",
+            ed_resps[0]
+        );
+
+        // 6. Malformed UTF-8 payload, `\u12🦀` escape, oversized Content-Length, and truncated frame resilience.
+        let bad_utf8 = handle_message_bytes(&mut state, b"{\"method\":\xff\xfe}");
+        assert_eq!(bad_utf8.len(), 1);
+        assert_eq!(
+            parse_json(&bad_utf8[0])
+                .unwrap()
+                .get("error")
+                .unwrap()
+                .get("code")
+                .unwrap()
+                .as_i64(),
+            Some(-32700)
+        );
+
+        let bad_escape = handle_message(&mut state, "{\"text\":\"\\u12\u{1F980}\"}");
+        assert_eq!(bad_escape.len(), 1);
+        assert_eq!(
+            parse_json(&bad_escape[0])
+                .unwrap()
+                .get("error")
+                .unwrap()
+                .get("code")
+                .unwrap()
+                .as_i64(),
+            Some(-32700)
+        );
+
+        let mut oversized = Cursor::new(b"Content-Length: 99999999999\r\n\r\n{}".to_vec());
+        let oversized_err = read_lsp_message(&mut oversized).unwrap_err();
+        assert_eq!(oversized_err.kind(), io::ErrorKind::InvalidData);
+
+        let mut truncated = Cursor::new(b"Content-Length: 50\r\n\r\n{\"jsonrpc\":\"2.0\"".to_vec());
+        let trunc_err = read_lsp_message(&mut truncated).unwrap_err();
+        assert_eq!(trunc_err.kind(), io::ErrorKind::UnexpectedEof);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

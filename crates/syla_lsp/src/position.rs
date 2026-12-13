@@ -55,6 +55,22 @@ pub struct LineIndex {
     len: usize,
 }
 
+/// Clamps a byte offset to a valid UTF-8 character boundary within `text`.
+pub fn clamp_char_boundary(text: &str, offset: usize) -> usize {
+    let mut idx = offset.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// Safely slices `text` between two byte offsets, clamping to UTF-8 boundaries and ordering.
+pub fn safe_slice(text: &str, start: usize, end: usize) -> &str {
+    let s = clamp_char_boundary(text, start.min(end));
+    let e = clamp_char_boundary(text, start.max(end));
+    &text[s..e]
+}
+
 impl LineIndex {
     pub fn new(text: &str) -> Self {
         let mut line_starts = vec![0usize];
@@ -70,15 +86,12 @@ impl LineIndex {
     }
 
     pub fn offset_to_position(&self, text: &str, offset: usize) -> LspPosition {
-        let mut clamped = offset.min(self.len).min(text.len());
-        while clamped > 0 && !text.is_char_boundary(clamped) {
-            clamped -= 1;
-        }
+        let clamped = clamp_char_boundary(text, offset.min(self.len));
         let line_idx = match self.line_starts.binary_search(&clamped) {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
         };
-        let line_start = self.line_starts[line_idx];
+        let line_start = clamp_char_boundary(text, self.line_starts[line_idx]).min(clamped);
         let slice = &text[line_start..clamped];
         let character: u32 = slice.chars().map(|c| c.len_utf16() as u32).sum();
         LspPosition {
@@ -92,12 +105,13 @@ impl LineIndex {
         if line_idx >= self.line_starts.len() {
             return text.len();
         }
-        let line_start = self.line_starts[line_idx];
-        let line_end = if line_idx + 1 < self.line_starts.len() {
+        let line_start = clamp_char_boundary(text, self.line_starts[line_idx]);
+        let raw_end = if line_idx + 1 < self.line_starts.len() {
             self.line_starts[line_idx + 1]
         } else {
             text.len()
         };
+        let line_end = clamp_char_boundary(text, raw_end).max(line_start);
         let line_slice = text[line_start..line_end].trim_end_matches(['\r', '\n']);
         let mut utf16_col = 0u32;
         for (byte_idx, ch) in line_slice.char_indices() {
@@ -129,8 +143,8 @@ pub fn apply_content_changes(current: &str, changes: &[JsonValue]) -> String {
         if let Some(range_val) = change.get("range")
             && let Some(range) = LspRange::from_json(range_val) {
                 let index = LineIndex::new(&text);
-                let start = index.position_to_offset(&text, range.start);
-                let end = index.position_to_offset(&text, range.end);
+                let start = clamp_char_boundary(&text, index.position_to_offset(&text, range.start));
+                let end = clamp_char_boundary(&text, index.position_to_offset(&text, range.end));
                 let (s, e) = (start.min(end), start.max(end));
                 text.replace_range(s..e, new_text);
                 continue;

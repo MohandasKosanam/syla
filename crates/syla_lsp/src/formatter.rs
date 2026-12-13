@@ -47,10 +47,8 @@ pub fn format_program_with_indent_preserving_comments(
     flatten_stmt_spans(&reparsed.program.statements, &mut fmt_spans);
 
     let line_of = |offset: usize| -> usize {
-        base[..offset.min(base.len())]
-            .bytes()
-            .filter(|b| *b == b'\n')
-            .count()
+        let end = crate::position::clamp_char_boundary(&base, offset);
+        base[..end].bytes().filter(|b| *b == b'\n').count()
     };
 
     let usable = lex_diags.is_empty()

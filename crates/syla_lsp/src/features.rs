@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use syla_ast::{ExprKind, Stmt, StmtKind};
+use syla_ast::{Expr, ExprKind, Literal, Pattern, Stmt, StmtKind, Visibility};
 use syla_diagnostics::Diagnostic;
 use syla_lexer::{Token, TokenKind, tokenize};
 use syla_parser::parse;
@@ -13,9 +13,10 @@ use syla_types::{Capability, Type};
 
 use crate::analysis::{
     DeclKind, DocumentAnalysis, OpenDocument, compute_definition, find_token_at_offset,
+    type_expr_to_type,
 };
 use crate::json::JsonValue;
-use crate::position::{LineIndex, LspPosition, LspRange, path_to_uri};
+use crate::position::{LineIndex, LspPosition, LspRange, clamp_char_boundary, path_to_uri, safe_slice};
 
 const CAPABILITY_INFO: &[(&str, &str)] = &[
     ("Console", "Standard output via `Yield` (default allowed)"),
@@ -24,6 +25,7 @@ const CAPABILITY_INFO: &[(&str, &str)] = &[
     ("Network", "Network requests (`net::http_get`)"),
     ("SystemEnv", "Environment variables and CLI arguments (`sys::env`, `sys::args`)"),
     ("Process", "Spawning external OS processes (`sys::exec`)"),
+    ("PythonHost", "Host Python JSON bridge (`py::eval_json`, `py::call`; distinct from `Process`)"),
     ("Time", "Wall-clock time and sleep (`time::now_millis`, `time::sleep_ms`)"),
     ("Concurrency", "Concurrent tasks and channels (`spawn`, `Channel::new`)"),
     ("Ffi", "Foreign Function Interface (`extern \"C\" fn ...`)"),
@@ -40,6 +42,7 @@ const STDLIB_NAMESPACES: &[(&str, &str)] = &[
     ("sys::", "System & environment (`platform`, `env`, `args`, `exec`)"),
     ("net::", "Capability-gated HTTP (`http_get`)"),
     ("py::", "Capability-gated Python JSON bridge (`eval_json`, `call`)"),
+    ("reactive::", "Reactive dataflow signals (`cell`, `get`, `set`, `derive`, `computed`, `dispose`)"),
 ];
 
 fn stdlib_namespace_items(ns: &str) -> Vec<(&'static str, &'static str, &'static str)> {
@@ -149,6 +152,14 @@ fn stdlib_namespace_items(ns: &str) -> Vec<(&'static str, &'static str, &'static
             ("Ok", "Ok(value)", "Success Result variant"),
             ("Err", "Err(error)", "Error Result variant"),
         ],
+        "reactive" => vec![
+            ("cell", "fn(T) -> Signal<T>", "Create reactive source cell"),
+            ("get", "fn(&Signal<T>) -> T", "Read reactive signal value"),
+            ("set", "fn(&mut Signal<T>, T) -> Unit", "Update reactive signal and propagate"),
+            ("derive", "fn(&Signal<T>, fn(T) -> U) -> Signal<U>", "Create derived signal"),
+            ("computed", "fn(fn() -> T) -> Signal<T>", "Create dynamically tracked computed signal"),
+            ("dispose", "fn(&mut Signal<T>) -> Unit", "Dispose reactive signal"),
+        ],
         _ => Vec::new(),
     }
 }
@@ -176,10 +187,8 @@ fn completion_item(
 
 /// Computes context-aware `textDocument/completion` items at `pos`.
 pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<JsonValue> {
-    let offset = analysis
-        .line_index
-        .position_to_offset(&analysis.text, pos)
-        .min(analysis.text.len());
+    let raw_offset = analysis.line_index.position_to_offset(&analysis.text, pos);
+    let offset = clamp_char_boundary(&analysis.text, raw_offset);
     let before_cursor = &analysis.text[..offset];
     let line_start = before_cursor.rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line_prefix = &before_cursor[line_start..];
@@ -199,17 +208,60 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
         return items;
     }
 
-    // 2. Namespace / Choice path completion (`ns::prefix`)
+    // 1b. Module import completion after `Use module ...`
+    if lower_line.starts_with("use module ") || lower_line.starts_with("import ") {
+        let after_kw = trimmed_line
+            .split_whitespace()
+            .last()
+            .filter(|_| !trimmed_line.ends_with(char::is_whitespace))
+            .unwrap_or("");
+        for std_mod in [
+            "std::math",
+            "std::text",
+            "std::collections",
+            "std::fs",
+            "std::json",
+            "std::time",
+            "std::sys",
+            "std::net",
+            "std::concurrency",
+            "std::path",
+            "std::reactive",
+            "std::py",
+        ] {
+            if std_mod.starts_with(after_kw) && seen.insert(std_mod.to_string()) {
+                items.push(completion_item(std_mod, 9, "Built-in SYLA module", None, false));
+            }
+        }
+        for dir in &analysis.search_dirs {
+            if let Ok(read) = std::fs::read_dir(dir) {
+                for entry in read.filter_map(Result::ok) {
+                    let p = entry.path();
+                    if p.is_file()
+                        && syla_diagnostics::is_canonical_source_path(&p)
+                        && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                        && stem.starts_with(after_kw)
+                        && seen.insert(stem.to_string())
+                    {
+                        items.push(completion_item(stem, 9, "Workspace SYLA module", None, false));
+                    }
+                }
+            }
+        }
+        if !items.is_empty() {
+            return items;
+        }
+    }
+
+    // 2. Namespace / Imported Module / Choice path completion (`ns::prefix` or `mod::Choice::prefix`)
     if let Some(colon_pos) = line_prefix.rfind("::") {
         let head = &line_prefix[..colon_pos];
-        let ns: String = head
-            .chars()
-            .rev()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
+        let full_ns_chain = extract_path_chain_tail(head);
+        let ns = full_ns_chain
+            .rsplit("::")
+            .next()
+            .unwrap_or("")
+            .to_string();
         let typed_suffix = &line_prefix[colon_pos + 2..];
         let mut matched_ns = false;
 
@@ -226,20 +278,53 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
             }
         }
 
-        // User-defined Choice variants & Record methods
+        // Imported module symbols (functions, externs, constants, records, choices, traits)
+        if !ns.is_empty() {
+            for entry in &analysis.index.decls {
+                if entry.visibility == Visibility::Private && entry.uri != analysis.uri {
+                    continue;
+                }
+                if entry.aliases.iter().any(|a| a == &ns)
+                    && entry.name.starts_with(typed_suffix)
+                    && seen.insert(entry.name.clone())
+                {
+                    matched_ns = true;
+                    let kind_num = decl_completion_kind(&entry.kind);
+                    let detail = entry
+                        .signature
+                        .clone()
+                        .or_else(|| entry.ty.as_ref().map(|t| t.to_string()))
+                        .unwrap_or_else(|| format!("Symbol from `{}`", ns));
+                    items.push(completion_item(&entry.name, kind_num, &detail, None, false));
+                }
+            }
+        }
+
+        // User-defined Choice variants (`Choice::Var` and `mod::Choice::Var`) & Record methods
+        let choice_qual = full_ns_chain.rsplit("::").next().unwrap_or(&ns);
         for entry in &analysis.index.decls {
+            if entry.visibility == Visibility::Private && entry.uri != analysis.uri {
+                continue;
+            }
             match &entry.kind {
-                DeclKind::ChoiceVariant(ch) if ch == &ns => {
+                DeclKind::ChoiceVariant(ch) if ch == &ns || ch == choice_qual => {
                     matched_ns = true;
                     if entry.name.starts_with(typed_suffix) && seen.insert(entry.name.clone()) {
                         let sig = entry.signature.as_deref().unwrap_or("Choice variant");
                         items.push(completion_item(&entry.name, 20, sig, None, false));
                     }
                 }
-                DeclKind::Method(rec) if rec == &ns => {
+                DeclKind::Method(rec) if rec == &ns || rec == choice_qual => {
                     matched_ns = true;
                     if entry.name.starts_with(typed_suffix) && seen.insert(entry.name.clone()) {
                         let sig = entry.signature.as_deref().unwrap_or("Record method");
+                        items.push(completion_item(&entry.name, 2, sig, None, false));
+                    }
+                }
+                DeclKind::TraitMethod(tr) if tr == &ns || tr == choice_qual => {
+                    matched_ns = true;
+                    if entry.name.starts_with(typed_suffix) && seen.insert(entry.name.clone()) {
+                        let sig = entry.signature.as_deref().unwrap_or("Trait method");
                         items.push(completion_item(&entry.name, 2, sig, None, false));
                     }
                 }
@@ -251,20 +336,13 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
         }
     }
 
-    // 3. Member completion after `.` (`receiver.prefix`)
+    // 3. Member completion after `.` (`receiver.prefix`, including chained `a.b.` & `self.`)
     if let Some(dot_pos) = line_prefix.rfind('.') {
         let after_dot = &line_prefix[dot_pos + 1..];
         let before_dot = line_prefix[..dot_pos].trim_end();
-        let recv_name: String = before_dot
-            .chars()
-            .rev()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        if !recv_name.is_empty() && after_dot.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            let recv_ty = infer_receiver_type(analysis, &recv_name);
+        if !before_dot.is_empty() && after_dot.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            let scoped_locals = collect_scoped_local_map(analysis, offset);
+            let recv_ty = infer_receiver_chain_type(analysis, before_dot, offset, &scoped_locals);
             push_member_completions(analysis, recv_ty.as_ref(), after_dot, &mut seen, &mut items);
             if !items.is_empty() {
                 return items;
@@ -292,6 +370,7 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
         ("Define function", "Controlled English function declaration", "Define function ${1:name}(${2:x: Integer}) returning ${3:Integer}:\n    Return ${4:x}.\nEnd."),
         ("Define record", "Controlled English record type", "Define record ${1:Name} with\n    ${2:field}: ${3:Integer}\nEnd."),
         ("Define choice", "Controlled English choice (sum) type", "Define choice ${1:Name} with\n    ${2:Variant}\nEnd."),
+        ("Define trait", "Controlled English trait definition", "Define trait ${1:Name} with\n    Define function ${2:method}(self) returning ${3:Unit}.\nEnd."),
         ("To given", "Natural-language function declaration", "To ${1:name} given ${2:x: Integer} returning ${3:Integer}:\n    Return ${4:x}.\nEnd."),
         ("If then", "Controlled English conditional block", "If ${1:cond} then:\n    ${2}\nEnd."),
         ("For from to inclusive", "Controlled English inclusive range loop", "For ${1:i} from ${2:1} to ${3:10} inclusive do:\n    ${4}\nEnd."),
@@ -313,7 +392,8 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
 
     for kw in [
         "fn", "let", "mut", "mutable", "if", "else", "while", "for", "match", "case", "return",
-        "impl", "spawn", "await", "Test", "Assert", "Edition", "true", "false", "nothing",
+        "impl", "trait", "record", "choice", "spawn", "await", "Test", "Assert", "Edition",
+        "true", "false", "nothing",
     ] {
         if (word_prefix.is_empty() || kw.to_ascii_lowercase().starts_with(&lower_prefix))
             && seen.insert(kw.to_string())
@@ -327,6 +407,22 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
             && seen.insert((*ns).to_string())
         {
             items.push(completion_item(ns, 9, doc, None, false));
+        }
+    }
+
+    // Imported module aliases (`alias::`)
+    for mod_alias in analysis.index.modules_by_path.keys() {
+        let ns_label = format!("{}::", mod_alias);
+        if (word_prefix.is_empty() || ns_label.to_ascii_lowercase().starts_with(&lower_prefix))
+            && seen.insert(ns_label.clone())
+        {
+            items.push(completion_item(
+                &ns_label,
+                9,
+                &format!("Imported module `{}`", mod_alias),
+                None,
+                false,
+            ));
         }
     }
 
@@ -376,23 +472,36 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
         }
     }
 
-    // All declared symbols from SymbolIndex
+    // If cursor is inside an `impl <Trait> for <Type>` block, surface that trait's methods
+    if let Some(enclosing_trait) = find_enclosing_impl_trait(&analysis.primary_ast.statements, offset) {
+        for entry in &analysis.index.decls {
+            if let DeclKind::TraitMethod(tr) = &entry.kind
+                && tr == &enclosing_trait
+                && (word_prefix.is_empty() || entry.name.to_ascii_lowercase().starts_with(&lower_prefix))
+                && seen.insert(entry.name.clone())
+            {
+                let det = entry.signature.as_deref().unwrap_or("Trait method");
+                items.push(completion_item(&entry.name, 2, det, None, false));
+            }
+        }
+    }
+
+    // All accessible declared symbols from SymbolIndex (excluding private cross-module items)
     for entry in &analysis.index.decls {
-        if matches!(entry.kind, DeclKind::RecordField(_) | DeclKind::Method(_)) {
+        if matches!(
+            entry.kind,
+            DeclKind::RecordField(_) | DeclKind::Method(_) | DeclKind::TraitMethod(_)
+        ) {
+            continue;
+        }
+        if entry.visibility == Visibility::Private && entry.uri != analysis.uri {
             continue;
         }
         if !word_prefix.is_empty() && !entry.name.to_ascii_lowercase().starts_with(&lower_prefix) {
             continue;
         }
         if seen.insert(entry.name.clone()) {
-            let kind_num = match entry.kind {
-                DeclKind::Function | DeclKind::ExternFn => 3,
-                DeclKind::Record => 22,
-                DeclKind::Choice => 13,
-                DeclKind::ChoiceVariant(_) => 20,
-                DeclKind::Constant => 21,
-                _ => 6,
-            };
+            let kind_num = decl_completion_kind(&entry.kind);
             let detail = entry
                 .signature
                 .clone()
@@ -402,31 +511,175 @@ pub fn compute_completion(analysis: &DocumentAnalysis, pos: LspPosition) -> Vec<
         }
     }
 
-    // Also include local bindings declared in AST functions
-    collect_ast_local_completions(&analysis.primary_ast.statements, &lower_prefix, &mut seen, &mut items);
+    // Scope-aware in-scope local bindings & parameters at cursor offset
+    let scoped = collect_scoped_local_map(analysis, offset);
+    let mut local_entries: Vec<(&String, &(Type, &'static str))> = scoped.iter().collect();
+    local_entries.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, (ty, role)) in local_entries {
+        if (word_prefix.is_empty() || name.to_ascii_lowercase().starts_with(&lower_prefix))
+            && seen.insert(name.clone())
+        {
+            let detail = if *ty == Type::Any {
+                (*role).to_string()
+            } else {
+                format!("{}: {}", role, ty)
+            };
+            items.push(completion_item(name, 6, &detail, None, false));
+        }
+    }
 
     items
 }
 
-fn infer_receiver_type(analysis: &DocumentAnalysis, recv_name: &str) -> Option<Type> {
-    if let Some(&id) = analysis.index.top_level_by_name.get(recv_name)
-        && let Some(ty) = analysis.index.decls[id].ty.clone() {
-            return Some(ty);
+fn decl_completion_kind(kind: &DeclKind) -> i64 {
+    match kind {
+        DeclKind::Function | DeclKind::ExternFn => 3,
+        DeclKind::Method(_) | DeclKind::TraitMethod(_) => 2,
+        DeclKind::Record => 22,
+        DeclKind::Choice => 13,
+        DeclKind::Trait => 8,
+        DeclKind::ChoiceVariant(_) => 20,
+        DeclKind::RecordField(_) => 5,
+        DeclKind::Constant => 21,
+        DeclKind::Module => 9,
+        DeclKind::Variable | DeclKind::Parameter => 6,
+    }
+}
+
+fn extract_path_chain_tail(head: &str) -> String {
+    let trimmed = head.trim_end();
+    let bytes = trimmed.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 {
+        let b = bytes[i - 1];
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b':' {
+            i -= 1;
+        } else {
+            break;
         }
+    }
+    trimmed[i..].to_string()
+}
+
+fn find_enclosing_impl_trait(stmts: &[Stmt], offset: usize) -> Option<String> {
+    for stmt in stmts {
+        if let StmtKind::ImplBlock {
+            trait_name: Some(tr),
+            ..
+        } = &stmt.kind
+            && offset >= stmt.span.start
+            && offset <= stmt.span.end
+        {
+            return Some(tr.clone());
+        }
+    }
+    None
+}
+
+fn infer_receiver_chain_type(
+    analysis: &DocumentAnalysis,
+    before_dot: &str,
+    offset: usize,
+    scoped_locals: &HashMap<String, (Type, &'static str)>,
+) -> Option<Type> {
+    // Handle chained member path such as `user.profile` or `r` or `func()`
+    let trimmed = before_dot.trim_end();
+    if let Some(call_start) = trimmed.strip_suffix("()") {
+        let callee = extract_path_chain_tail(call_start);
+        if let Some(&id) = analysis.index.top_level_by_name.get(&callee)
+            && let Some(Type::Function { ret, .. }) = analysis.index.decls[id].ty.as_ref()
+        {
+            return Some((**ret).clone());
+        }
+        if let Some(sig) = syla_sema::lookup_builtin_function(&callee) {
+            return Some(sig.ret.clone());
+        }
+    }
+
+    // Collect contiguous `a.b.c` chain ending right before `.`
+    let chain_start = trimmed
+        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.' && c != ':')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let chain = trimmed[chain_start..].trim();
+    if chain.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = chain.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+
+    let mut cur_ty = infer_single_ident_type(analysis, parts[0], offset, scoped_locals)?;
+    for field in &parts[1..] {
+        let bare_name = match &cur_ty {
+            Type::Reference { inner, .. } => match inner.as_ref() {
+                Type::Record { name, .. } => name.as_str(),
+                _ => return None,
+            },
+            Type::Record { name, .. } => name.as_str(),
+            _ => return None,
+        };
+        cur_ty = lookup_record_field_type(analysis, bare_name, field)?;
+    }
+    Some(cur_ty)
+}
+
+fn infer_single_ident_type(
+    analysis: &DocumentAnalysis,
+    recv_name: &str,
+    _offset: usize,
+    scoped_locals: &HashMap<String, (Type, &'static str)>,
+) -> Option<Type> {
+    if let Some((ty, _)) = scoped_locals.get(recv_name)
+        && *ty != Type::Any
+    {
+        return Some(ty.clone());
+    }
+    if let Some(&id) = analysis.index.top_level_by_name.get(recv_name)
+        && let Some(ty) = analysis.index.decls[id].ty.clone()
+    {
+        return Some(ty);
+    }
     if let Some(checked) = &analysis.checked {
         for tok in &analysis.primary_tokens {
             if let TokenKind::Ident(ref id_name) = tok.kind
                 && id_name == recv_name
-                    && let Some(ty) = checked.expr_types.get(&(tok.span.start, tok.span.end)) {
-                        return Some(ty.clone());
-                    }
+                && let Some(ty) = checked.expr_types.get(&(tok.span.start, tok.span.end))
+            {
+                return Some(ty.clone());
+            }
         }
     }
     for entry in &analysis.index.decls {
         if entry.name == recv_name
-            && let Some(ref ty) = entry.ty {
-                return Some(ty.clone());
-            }
+            && let Some(ref ty) = entry.ty
+        {
+            return Some(ty.clone());
+        }
+    }
+    None
+}
+
+fn lookup_record_field_type(
+    analysis: &DocumentAnalysis,
+    rec_name: &str,
+    field: &str,
+) -> Option<Type> {
+    let bare = rec_name.rsplit("::").next().unwrap_or(rec_name);
+    if let Some(checked) = &analysis.checked
+        && let Some(rec) = checked.records.get(bare)
+        && let Some((_, fty)) = rec.fields.iter().find(|(n, _)| n == field)
+    {
+        return Some(fty.clone());
+    }
+    if let Some(&id) = analysis
+        .index
+        .fields_by_key
+        .get(&(bare.to_string(), field.to_string()))
+        && let Some(ty) = analysis.index.decls[id].ty.clone()
+    {
+        return Some(ty);
     }
     None
 }
@@ -459,33 +712,77 @@ fn push_member_completions(
         return;
     }
 
-    if let Some(Type::Record { name, .. }) = bare {
+    if let Some(Type::Record { name, .. } | Type::Choice { name, .. }) = bare {
+        let short_name = name.rsplit("::").next().unwrap_or(name);
         if let Some(checked) = &analysis.checked
-            && let Some(rec) = checked.records.get(name) {
-                for (fname, fty) in &rec.fields {
-                    if fname.starts_with(prefix) && seen.insert(fname.clone()) {
-                        items.push(completion_item(fname, 5, &format!("{}: {}", fname, fty), None, false));
-                    }
+            && let Some(rec) = checked.records.get(short_name)
+        {
+            for (fname, fty) in &rec.fields {
+                if fname.starts_with(prefix) && seen.insert(fname.clone()) {
+                    items.push(completion_item(
+                        fname,
+                        5,
+                        &format!("{}: {}", fname, fty),
+                        None,
+                        false,
+                    ));
                 }
             }
+        }
+        let impl_traits: Vec<String> = analysis
+            .index
+            .trait_impls
+            .iter()
+            .filter(|(_, tgt)| tgt == short_name || tgt == name)
+            .map(|(tr, _)| tr.clone())
+            .collect();
         for entry in &analysis.index.decls {
             match &entry.kind {
-                DeclKind::RecordField(rec) if rec == name => {
-                    if entry.name.starts_with(prefix) && seen.insert(entry.name.clone()) {
-                        let det = entry
-                            .ty
-                            .as_ref()
-                            .map(|t| format!("{}: {}", entry.name, t))
-                            .unwrap_or_else(|| "Record field".to_string());
-                        items.push(completion_item(&entry.name, 5, &det, None, false));
-                    }
+                DeclKind::RecordField(rec)
+                    if (rec == short_name || rec == name)
+                        && entry.name.starts_with(prefix)
+                        && seen.insert(entry.name.clone()) =>
+                {
+                    let det = entry
+                        .ty
+                        .as_ref()
+                        .map(|t| format!("{}: {}", entry.name, t))
+                        .unwrap_or_else(|| "Record field".to_string());
+                    items.push(completion_item(&entry.name, 5, &det, None, false));
                 }
-                DeclKind::Method(rec) if rec == name
-                    && entry.name.starts_with(prefix) && seen.insert(entry.name.clone()) => {
-                        let det = entry.signature.as_deref().unwrap_or("Record method");
-                        items.push(completion_item(&entry.name, 2, det, None, false));
-                    }
+                DeclKind::Method(rec)
+                    if (rec == short_name || rec == name)
+                        && entry.name.starts_with(prefix)
+                        && seen.insert(entry.name.clone()) =>
+                {
+                    let det = entry.signature.as_deref().unwrap_or("Method");
+                    items.push(completion_item(&entry.name, 2, det, None, false));
+                }
+                DeclKind::TraitMethod(tr)
+                    if impl_traits.iter().any(|t| t == tr)
+                        && entry.name.starts_with(prefix)
+                        && seen.insert(entry.name.clone()) =>
+                {
+                    let det = entry.signature.as_deref().unwrap_or("Trait method");
+                    items.push(completion_item(&entry.name, 2, det, None, false));
+                }
                 _ => {}
+            }
+        }
+        return;
+    }
+
+    if let Some(Type::Tuple(elems)) = bare {
+        for (idx, ety) in elems.iter().enumerate() {
+            let lbl = idx.to_string();
+            if lbl.starts_with(prefix) && seen.insert(lbl.clone()) {
+                items.push(completion_item(
+                    &lbl,
+                    5,
+                    &format!("tuple.{}: {}", idx, ety),
+                    None,
+                    false,
+                ));
             }
         }
         return;
@@ -508,6 +805,15 @@ fn push_member_completions(
             ("lines", "fn(&self) -> List<String>"),
             ("index_of", "fn(&self, sub: &String) -> Option<Integer>"),
             ("split_once", "fn(&self, sep: &String) -> Option<(String, String)>"),
+        ],
+        Some(Type::Bytes) => &[
+            ("len", "fn(&self) -> Integer"),
+            ("is_empty", "fn(&self) -> Boolean"),
+            ("get", "fn(&self, idx: Integer) -> Option<Integer>"),
+            ("slice", "fn(&self, start: Integer, end: Integer) -> Result<Bytes, String>"),
+            ("concat", "fn(&self, other: Bytes) -> Bytes"),
+            ("to_text", "fn(&self) -> Result<String, String>"),
+            ("hex", "fn(&self) -> String"),
         ],
         Some(Type::List(_)) => &[
             ("push", "fn(&mut self, item: T) -> Unit"),
@@ -636,57 +942,325 @@ fn push_member_completions(
     }
 }
 
-fn collect_ast_local_completions(
+fn infer_ast_expr_type(
+    analysis: &DocumentAnalysis,
+    expr: &Expr,
+    locals: &HashMap<String, (Type, &'static str)>,
+) -> Option<Type> {
+    if let Some(checked) = &analysis.checked
+        && let Some(t) = checked.expr_types.get(&(expr.span.start, expr.span.end))
+    {
+        return Some(t.clone());
+    }
+    match &expr.kind {
+        ExprKind::Literal(lit) => Some(match lit {
+            Literal::Int(_) => Type::Integer,
+            Literal::Float(_) => Type::Float,
+            Literal::String(_) => Type::String,
+            Literal::Char(_) => Type::Character,
+            Literal::Bool(_) => Type::Boolean,
+            Literal::Nothing => Type::Unit,
+        }),
+        ExprKind::Ident(n) => locals
+            .get(n)
+            .map(|(t, _)| t.clone())
+            .or_else(|| {
+                analysis
+                    .index
+                    .top_level_by_name
+                    .get(n)
+                    .and_then(|&id| analysis.index.decls[id].ty.clone())
+            }),
+        ExprKind::RecordLit { name, .. } => Some(Type::Record {
+            name: name.clone(),
+            type_args: vec![],
+        }),
+        ExprKind::List(_) => Some(Type::List(Box::new(Type::Any))),
+        ExprKind::Map(_) => Some(Type::Map(Box::new(Type::Any), Box::new(Type::Any))),
+        ExprKind::Tuple(xs) => Some(Type::Tuple(
+            xs.iter()
+                .map(|x| infer_ast_expr_type(analysis, x, locals).unwrap_or(Type::Any))
+                .collect(),
+        )),
+        ExprKind::FieldAccess { object, field } => {
+            let obj_ty = infer_ast_expr_type(analysis, object, locals)?;
+            let bare = match &obj_ty {
+                Type::Reference { inner, .. } => match inner.as_ref() {
+                    Type::Record { name, .. } => name.as_str(),
+                    _ => return None,
+                },
+                Type::Record { name, .. } => name.as_str(),
+                _ => return None,
+            };
+            lookup_record_field_type(analysis, bare, field)
+        }
+        ExprKind::Call { callee, .. } => {
+            let cname = match &callee.kind {
+                ExprKind::Ident(n) => n.clone(),
+                ExprKind::Path(p) => p.join("::"),
+                _ => return None,
+            };
+            match cname.as_str() {
+                "Set::new" | "collections::set_new" => return Some(Type::Set(Box::new(Type::Any))),
+                "Some" => return Some(Type::Option(Box::new(Type::Any))),
+                "Ok" | "Err" => return Some(Type::Result(Box::new(Type::Any), Box::new(Type::String))),
+                "Channel::new" | "Channel::bounded" | "channel" => {
+                    return Some(Type::Channel(Box::new(Type::Any)))
+                }
+                "CancellationToken::new" => return Some(Type::CancellationToken),
+                _ => {}
+            }
+            if let Some(&id) = analysis.index.top_level_by_name.get(&cname)
+                && let Some(Type::Function { ret, .. }) = analysis.index.decls[id].ty.as_ref()
+            {
+                return Some((**ret).clone());
+            }
+            syla_sema::lookup_builtin_function(&cname).map(|sig| sig.ret.clone())
+        }
+        ExprKind::Borrow { expr: inner, mutable } => infer_ast_expr_type(analysis, inner, locals).map(|t| {
+            Type::Reference {
+                mutable: *mutable,
+                inner: Box::new(t),
+            }
+        }),
+        ExprKind::Move(inner) | ExprKind::Clone(inner) => infer_ast_expr_type(analysis, inner, locals),
+        _ => None,
+    }
+}
+
+fn bind_ast_pattern_locals(
+    pat: &Pattern,
+    ty: &Type,
+    out: &mut HashMap<String, (Type, &'static str)>,
+) {
+    match pat {
+        Pattern::Ident(n, _) => {
+            out.insert(n.clone(), (ty.clone(), "pattern binding"));
+        }
+        Pattern::Tuple(elems, _) => {
+            let elem_tys = match ty {
+                Type::Tuple(ts) => ts.as_slice(),
+                _ => &[],
+            };
+            for (i, sub) in elems.iter().enumerate() {
+                let sub_ty = elem_tys.get(i).cloned().unwrap_or(Type::Any);
+                bind_ast_pattern_locals(sub, &sub_ty, out);
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for (_, sub) in fields {
+                bind_ast_pattern_locals(sub, &Type::Any, out);
+            }
+        }
+        Pattern::Variant { bindings, .. } => {
+            for sub in bindings {
+                bind_ast_pattern_locals(sub, &Type::Any, out);
+            }
+        }
+        Pattern::Wildcard(_) | Pattern::Literal(_, _) => {}
+    }
+}
+
+fn collect_scoped_local_map(
+    analysis: &DocumentAnalysis,
+    offset: usize,
+) -> HashMap<String, (Type, &'static str)> {
+    let mut out = HashMap::new();
+    collect_scoped_locals_in_stmts(analysis, &analysis.primary_ast.statements, offset, None, &mut out);
+    out
+}
+
+fn collect_scoped_locals_in_stmts(
+    analysis: &DocumentAnalysis,
     stmts: &[Stmt],
-    lower_prefix: &str,
-    seen: &mut HashSet<String>,
-    items: &mut Vec<JsonValue>,
+    offset: usize,
+    enclosing_self: Option<&str>,
+    out: &mut HashMap<String, (Type, &'static str)>,
 ) {
     for stmt in stmts {
+        if stmt.span.start > offset {
+            break;
+        }
         match &stmt.kind {
-            StmtKind::VarDecl { name, mutable, .. } => {
-                if (lower_prefix.is_empty() || name.to_ascii_lowercase().starts_with(lower_prefix))
-                    && seen.insert(name.clone())
-                {
-                    let det = if *mutable { "mutable variable" } else { "variable" };
-                    items.push(completion_item(name, 6, det, None, false));
+            StmtKind::VarDecl {
+                name,
+                mutable,
+                ty,
+                value,
+                ..
+            } => {
+                let inferred = ty
+                    .as_ref()
+                    .map(type_expr_to_type)
+                    .or_else(|| infer_ast_expr_type(analysis, value, out))
+                    .unwrap_or(Type::Any);
+                let role = if *mutable { "mutable variable" } else { "variable" };
+                out.insert(name.clone(), (inferred, role));
+                if offset >= value.span.start && offset <= value.span.end {
+                    collect_scoped_locals_in_expr(analysis, value, offset, enclosing_self, out);
+                    return;
                 }
             }
-            StmtKind::FnDecl(f) => {
+            StmtKind::ConstDecl { name, ty, value } => {
+                let inferred = ty
+                    .as_ref()
+                    .map(type_expr_to_type)
+                    .or_else(|| infer_ast_expr_type(analysis, value, out))
+                    .unwrap_or(Type::Any);
+                out.insert(name.clone(), (inferred, "constant"));
+            }
+            StmtKind::LetPattern { pattern, ty, value } => {
+                let inferred = ty
+                    .as_ref()
+                    .map(type_expr_to_type)
+                    .or_else(|| infer_ast_expr_type(analysis, value, out))
+                    .unwrap_or(Type::Any);
+                bind_ast_pattern_locals(pattern, &inferred, out);
+            }
+            StmtKind::FnDecl(f) if offset >= f.span.start && offset <= f.span.end => {
                 for p in &f.params {
-                    if (lower_prefix.is_empty() || p.name.to_ascii_lowercase().starts_with(lower_prefix))
-                        && seen.insert(p.name.clone())
-                    {
-                        items.push(completion_item(&p.name, 6, "parameter", None, false));
-                    }
+                    let pty = if p.name == "self" && p.ty.is_none() {
+                        enclosing_self
+                            .map(|n| Type::Record {
+                                name: n.to_string(),
+                                type_args: vec![],
+                            })
+                            .unwrap_or(Type::Any)
+                    } else {
+                        p.ty.as_ref().map(type_expr_to_type).unwrap_or(Type::Any)
+                    };
+                    out.insert(p.name.clone(), (pty, "parameter"));
                 }
-                collect_ast_local_completions(&f.body, lower_prefix, seen, items);
+                collect_scoped_locals_in_stmts(analysis, &f.body, offset, enclosing_self, out);
+                return;
             }
-            StmtKind::ImplBlock { methods, .. } => {
+            StmtKind::ImplBlock { target, methods, .. }
+                if offset >= stmt.span.start && offset <= stmt.span.end =>
+            {
                 for m in methods {
-                    collect_ast_local_completions(&m.body, lower_prefix, seen, items);
+                    if offset >= m.span.start && offset <= m.span.end {
+                        for p in &m.params {
+                            let pty = if p.name == "self" && p.ty.is_none() {
+                                Type::Record {
+                                    name: target.clone(),
+                                    type_args: vec![],
+                                }
+                            } else {
+                                p.ty.as_ref().map(type_expr_to_type).unwrap_or(Type::Any)
+                            };
+                            out.insert(p.name.clone(), (pty, "parameter"));
+                        }
+                        collect_scoped_locals_in_stmts(analysis, &m.body, offset, Some(target), out);
+                        return;
+                    }
                 }
             }
             StmtKind::If {
+                cond,
                 then_branch,
                 else_branch,
-                ..
-            } => {
-                collect_ast_local_completions(then_branch, lower_prefix, seen, items);
+            } if offset >= stmt.span.start && offset <= stmt.span.end => {
+                collect_scoped_locals_in_expr(analysis, cond, offset, enclosing_self, out);
+                collect_scoped_locals_in_stmts(analysis, then_branch, offset, enclosing_self, out);
                 if let Some(eb) = else_branch {
-                    collect_ast_local_completions(eb, lower_prefix, seen, items);
+                    collect_scoped_locals_in_stmts(analysis, eb, offset, enclosing_self, out);
                 }
+                return;
             }
             StmtKind::While { body, .. }
             | StmtKind::Repeat { body, .. }
-            | StmtKind::ForEach { body, .. }
-            | StmtKind::ForEachPattern { body, .. }
-            | StmtKind::ForRange { body, .. }
-            | StmtKind::TestBlock { body, .. } => {
-                collect_ast_local_completions(body, lower_prefix, seen, items);
+            | StmtKind::TestBlock { body, .. }
+                if offset >= stmt.span.start && offset <= stmt.span.end =>
+            {
+                collect_scoped_locals_in_stmts(analysis, body, offset, enclosing_self, out);
+                return;
+            }
+            StmtKind::ForEach { var, iterable, body }
+                if offset >= stmt.span.start && offset <= stmt.span.end =>
+            {
+                let elem_ty = match infer_ast_expr_type(analysis, iterable, out) {
+                    Some(Type::List(t)) | Some(Type::Set(t)) => *t,
+                    Some(Type::Map(k, v)) => Type::Tuple(vec![*k, *v]),
+                    Some(Type::String) => Type::Character,
+                    _ => Type::Any,
+                };
+                out.insert(var.clone(), (elem_ty, "loop variable"));
+                collect_scoped_locals_in_stmts(analysis, body, offset, enclosing_self, out);
+                return;
+            }
+            StmtKind::ForEachPattern {
+                pattern,
+                iterable,
+                body,
+            } if offset >= stmt.span.start && offset <= stmt.span.end => {
+                let elem_ty = match infer_ast_expr_type(analysis, iterable, out) {
+                    Some(Type::List(t)) | Some(Type::Set(t)) => *t,
+                    Some(Type::Map(k, v)) => Type::Tuple(vec![*k, *v]),
+                    Some(Type::String) => Type::Character,
+                    _ => Type::Any,
+                };
+                bind_ast_pattern_locals(pattern, &elem_ty, out);
+                collect_scoped_locals_in_stmts(analysis, body, offset, enclosing_self, out);
+                return;
+            }
+            StmtKind::ForRange { var, body, .. }
+                if offset >= stmt.span.start && offset <= stmt.span.end =>
+            {
+                out.insert(var.clone(), (Type::Integer, "loop variable"));
+                collect_scoped_locals_in_stmts(analysis, body, offset, enclosing_self, out);
+                return;
+            }
+            StmtKind::Yield(e) | StmtKind::Return(Some(e)) | StmtKind::Expr(e)
+                if offset >= e.span.start && offset <= e.span.end =>
+            {
+                collect_scoped_locals_in_expr(analysis, e, offset, enclosing_self, out);
             }
             _ => {}
         }
+    }
+}
+
+fn collect_scoped_locals_in_expr(
+    analysis: &DocumentAnalysis,
+    expr: &Expr,
+    offset: usize,
+    enclosing_self: Option<&str>,
+    out: &mut HashMap<String, (Type, &'static str)>,
+) {
+    match &expr.kind {
+        ExprKind::Lambda { params, body, .. }
+            if offset >= expr.span.start && offset <= expr.span.end =>
+        {
+            for p in params {
+                let pty = p.ty.as_ref().map(type_expr_to_type).unwrap_or(Type::Any);
+                out.insert(p.name.clone(), (pty, "lambda parameter"));
+            }
+            collect_scoped_locals_in_expr(analysis, body, offset, enclosing_self, out);
+        }
+        ExprKind::Match { scrutinee, arms }
+            if offset >= expr.span.start && offset <= expr.span.end =>
+        {
+            let scr_ty = infer_ast_expr_type(analysis, scrutinee, out).unwrap_or(Type::Any);
+            for arm in arms {
+                if offset >= arm.span.start && offset <= arm.span.end.max(arm.body.span.end) {
+                    bind_ast_pattern_locals(&arm.pattern, &scr_ty, out);
+                    collect_scoped_locals_in_expr(analysis, &arm.body, offset, enclosing_self, out);
+                    break;
+                }
+            }
+        }
+        ExprKind::Block { stmts, tail }
+            if offset >= expr.span.start && offset <= expr.span.end =>
+        {
+            collect_scoped_locals_in_stmts(analysis, stmts, offset, enclosing_self, out);
+            if let Some(t) = tail {
+                collect_scoped_locals_in_expr(analysis, t, offset, enclosing_self, out);
+            }
+        }
+        ExprKind::Spawn(stmts) if offset >= expr.span.start && offset <= expr.span.end => {
+            collect_scoped_locals_in_stmts(analysis, stmts, offset, enclosing_self, out);
+        }
+        _ => {}
     }
 }
 
@@ -954,7 +1528,7 @@ fn build_actions_for_diag(
                         None,
                         &analysis.uri,
                         diag_range,
-                        &analysis.text[diag.span.start.min(analysis.text.len())..diag.span.end.min(analysis.text.len())],
+                        safe_slice(&analysis.text, diag.span.start, diag.span.end),
                     ));
                 }
         }

@@ -2,15 +2,19 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use crate::cache::{
+    self, BuildCache, CacheCompileReport, CachedIrArtifact, compute_policy_hash, emit_ir_trace,
+    emit_summary_trace, load_or_parse_module, sha256_hex,
+};
 use crate::manifest::SylaManifest;
 use crate::pkg;
 use crate::timing::{PhaseTimings, Timer};
 use syla_ast::*;
-use syla_diagnostics::{Diagnostic, DiagnosticBag, SourceMap};
+use syla_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap};
 use syla_ir::{IrModule, lower};
-use syla_lexer::{Token, tokenize, tokenize_with_comments};
+use syla_lexer::{Token, tokenize_with_comments};
 use syla_opt::{OptLevel, optimize};
-use syla_parser::{parse, parse_with_comments};
+use syla_parser::parse_with_comments;
 use syla_safety::verify;
 use syla_sema::analyze;
 use syla_types::Capability;
@@ -24,6 +28,9 @@ pub struct CompilationUnit {
     /// Per-phase wall-clock durations for this compilation. Always recorded;
     /// reported only when `SYLA_TIMINGS` is set (see `crate::timing`).
     pub timings: PhaseTimings,
+    /// Per-module incremental cache hit/miss telemetry for this compilation.
+    #[allow(dead_code)]
+    pub cache_report: CacheCompileReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +41,7 @@ pub enum FormatStyle {
 }
 
 pub fn compile_source(name: &str, source: &str, opt: OptLevel) -> CompilationUnit {
-    compile_with_base(name, source, None, None, opt)
+    compile_with_base(name, source, None, None, None, opt)
 }
 
 pub fn compile_source_in_dir(
@@ -43,7 +50,7 @@ pub fn compile_source_in_dir(
     base_dir: Option<&Path>,
     opt: OptLevel,
 ) -> CompilationUnit {
-    compile_with_base(name, source, base_dir, None, opt)
+    compile_with_base(name, source, base_dir, None, None, opt)
 }
 
 pub fn compile_file(path: &Path, opt: OptLevel) -> Result<CompilationUnit, String> {
@@ -58,14 +65,62 @@ pub fn compile_file_with_manifest(
 ) -> Result<CompilationUnit, String> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read `{}`: {}", path.display(), e))?;
-    let base_dir = path.parent().map(|p| p.to_path_buf());
+    let base_dir = Some(
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf(),
+    );
+    let cache = if BuildCache::disabled_by_env() {
+        None
+    } else {
+        BuildCache::for_entry(path, manifest)
+    };
     Ok(compile_with_base(
         &path.display().to_string(),
         &content,
         base_dir.as_deref(),
         manifest,
+        cache.as_ref(),
         opt,
     ))
+}
+
+fn remap_span_file_id(span: &mut syla_diagnostics::Span, fid: FileId) {
+    span.file_id = fid;
+}
+
+fn remap_tokens_file_id(tokens: &mut [Token], fid: FileId) {
+    for t in tokens {
+        remap_span_file_id(&mut t.span, fid);
+    }
+}
+
+fn remap_comments_file_id(comments: &mut [syla_lexer::Comment], fid: FileId) {
+    for c in comments {
+        remap_span_file_id(&mut c.span, fid);
+    }
+}
+
+fn remap_diags_file_id(diags: &mut [Diagnostic], fid: FileId) {
+    for d in diags {
+        remap_span_file_id(&mut d.span, fid);
+        for lbl in &mut d.labels {
+            remap_span_file_id(&mut lbl.span, fid);
+        }
+    }
+}
+
+fn normalize_module_key(cache: Option<&BuildCache>, path: &Path, fallback_name: &str) -> String {
+    if let Some(c) = cache
+        && let Ok(canon) = std::fs::canonicalize(path)
+    {
+        return canon
+            .strip_prefix(c.root())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| canon.to_string_lossy().replace('\\', "/"));
+    }
+    fallback_name.replace('\\', "/")
 }
 
 fn compile_with_base(
@@ -73,10 +128,15 @@ fn compile_with_base(
     source: &str,
     base_dir: Option<&Path>,
     manifest: Option<&SylaManifest>,
+    cache: Option<&BuildCache>,
     opt: OptLevel,
 ) -> CompilationUnit {
     let total_timer = Timer::start();
     let mut timings = PhaseTimings::default();
+    let mut cache_report = CacheCompileReport {
+        enabled: cache.is_some(),
+        ..Default::default()
+    };
     let mut sm = SourceMap::new();
     let mut bag = DiagnosticBag::new();
     let fid = sm.add_file(name, source);
@@ -86,7 +146,7 @@ fn compile_with_base(
                 "W0001",
                 "Deprecated `.syl` source file extension",
                 format!(
-                    "File `{}` uses legacy extension `.syl`; `.syla` is the canonical extension.",
+                    "File `{}` uses legacy extension `.syl`; `.syla` is canonical.",
                     name
                 ),
                 syla_diagnostics::Span::new(fid, 0, 0),
@@ -94,8 +154,31 @@ fn compile_with_base(
             .with_help("Rename the file extension from `.syl` to `.syla`."),
         );
     }
+    let root_key = normalize_module_key(cache, Path::new(name), name);
+    let root_sha = sha256_hex(source.as_bytes());
+
     let lex_timer = Timer::start();
-    let (toks, lex_diags, comments) = tokenize_with_comments(fid, source);
+    let (mut toks, mut lex_diags, mut comments) = if cache.is_some() {
+        let (cached_mod, hit) =
+            load_or_parse_module(cache, &root_key, &root_sha, source, true, true);
+        if hit {
+            cache_report.parsed_hits += 1;
+            cache_report.hit_modules.push(root_key.clone());
+        } else {
+            cache_report.parsed_misses += 1;
+            cache_report.missed_modules.push(root_key.clone());
+        }
+        (
+            cached_mod.tokens,
+            cached_mod.lex_diagnostics,
+            cached_mod.comments,
+        )
+    } else {
+        tokenize_with_comments(fid, source)
+    };
+    remap_tokens_file_id(&mut toks, fid);
+    remap_comments_file_id(&mut comments, fid);
+    remap_diags_file_id(&mut lex_diags, fid);
     timings.lex = lex_timer.stop();
     bag.extend(lex_diags);
     let parse_timer = Timer::start();
@@ -176,6 +259,8 @@ fn compile_with_base(
             search_paths: &search_paths,
             dep_roots: &dep_roots,
             dep_entries: &dep_entries,
+            cache,
+            cache_report: &mut cache_report,
         };
         resolve_local_modules(
             &mut program,
@@ -194,6 +279,9 @@ fn compile_with_base(
 
     if bag.has_errors() {
         timings.total = total_timer.stop();
+        if cache.is_some() {
+            emit_summary_trace(&cache_report);
+        }
         return CompilationUnit {
             source_map: sm,
             tokens: toks,
@@ -201,18 +289,67 @@ fn compile_with_base(
             ir: None,
             diagnostics: bag,
             timings,
+            cache_report,
         };
+    }
+
+    let ir_cache_keys = if let Some(c) = cache {
+        cache::resolve_transitive_dep_graph(Path::new(name), manifest, Some(c), false, false)
+            .ok()
+            .map(|graph| {
+                let edition = program
+                    .edition
+                    .as_deref()
+                    .or_else(|| manifest.map(|m| m.package.edition.as_str()))
+                    .unwrap_or("2026")
+                    .to_string();
+                let policy_hash = compute_policy_hash(c.root(), manifest);
+                let slot = BuildCache::ir_slot_key(&graph.entry_key, opt);
+                (c, slot, graph.entry_key, graph.transitive_hash, edition, policy_hash)
+            })
+    } else {
+        None
+    };
+
+    if let Some((c, ref slot, ref entry_key, ref trans_hash, ref edition, ref policy_hash)) =
+        ir_cache_keys
+        && let Some(cached_ir) =
+            c.load_ir_artifact(slot, entry_key, trans_hash, edition, policy_hash, opt)
+    {
+        cache_report.ir_hits += 1;
+        emit_ir_trace(true, entry_key, &format!("hash={}", &trans_hash[..12]));
+        emit_summary_trace(&cache_report);
+        bag.extend(cached_ir.warnings);
+        timings.total = total_timer.stop();
+        return CompilationUnit {
+            source_map: sm,
+            tokens: toks,
+            program,
+            ir: Some(cached_ir.ir),
+            diagnostics: bag,
+            timings,
+            cache_report,
+        };
+    }
+
+    if let Some((_, _, ref entry_key, ref trans_hash, _, _)) = ir_cache_keys {
+        cache_report.ir_misses += 1;
+        emit_ir_trace(false, entry_key, &format!("hash={}", &trans_hash[..12]));
     }
 
     let sema_timer = Timer::start();
     let checked = analyze(&program);
     timings.sema = sema_timer.stop();
+    let pre_sema_diag_count = bag.items().len();
     bag.extend(checked.diagnostics.clone());
     if let Some(m) = manifest {
         enforce_manifest_capabilities(&checked.program, m, &mut bag);
     }
     if bag.has_errors() {
         timings.total = total_timer.stop();
+        if cache.is_some() {
+            emit_summary_trace(&cache_report);
+        }
         return CompilationUnit {
             source_map: sm,
             tokens: toks,
@@ -220,6 +357,7 @@ fn compile_with_base(
             ir: None,
             diagnostics: bag,
             timings,
+            cache_report,
         };
     }
 
@@ -229,6 +367,9 @@ fn compile_with_base(
     bag.extend(safety.diagnostics);
     if bag.has_errors() {
         timings.total = total_timer.stop();
+        if cache.is_some() {
+            emit_summary_trace(&cache_report);
+        }
         return CompilationUnit {
             source_map: sm,
             tokens: toks,
@@ -236,6 +377,7 @@ fn compile_with_base(
             ir: None,
             diagnostics: bag,
             timings,
+            cache_report,
         };
     }
 
@@ -268,6 +410,9 @@ fn compile_with_base(
             );
         }
         timings.total = total_timer.stop();
+        if cache.is_some() {
+            emit_summary_trace(&cache_report);
+        }
         return CompilationUnit {
             source_map: sm,
             tokens: toks,
@@ -275,9 +420,29 @@ fn compile_with_base(
             ir: None,
             diagnostics: bag,
             timings,
+            cache_report,
         };
     }
 
+    if let Some((c, ref slot, ref entry_key, ref trans_hash, ref edition, ref policy_hash)) =
+        ir_cache_keys
+    {
+        let post_warnings = bag.items()[pre_sema_diag_count..].to_vec();
+        let artifact = CachedIrArtifact {
+            entry_key: entry_key.clone(),
+            transitive_hash: trans_hash.clone(),
+            edition: edition.clone(),
+            policy_hash: policy_hash.clone(),
+            opt_level: opt,
+            warnings: post_warnings,
+            ir: ir.clone(),
+        };
+        let _ = c.store_ir_artifact(slot, &artifact);
+    }
+
+    if cache.is_some() {
+        emit_summary_trace(&cache_report);
+    }
     timings.total = total_timer.stop();
 
     CompilationUnit {
@@ -287,6 +452,7 @@ fn compile_with_base(
         ir: Some(ir),
         diagnostics: bag,
         timings,
+        cache_report,
     }
 }
 
@@ -541,6 +707,8 @@ struct ModuleSearchCtx<'a> {
     search_paths: &'a [PathBuf],
     dep_roots: &'a BTreeMap<String, PathBuf>,
     dep_entries: &'a BTreeMap<String, PathBuf>,
+    cache: Option<&'a BuildCache>,
+    cache_report: &'a mut CacheCompileReport,
 }
 
 #[derive(Default)]
@@ -767,9 +935,41 @@ fn resolve_local_modules(
                             match std::fs::read_to_string(&canon) {
                                 Ok(mod_src) => {
                                     let fid = sm.add_file(canon.display().to_string(), &mod_src);
-                                    let (toks, ldiags) = tokenize(fid, &mod_src);
+                                    let mod_key = normalize_module_key(
+                                        ctx.cache,
+                                        &canon,
+                                        &canon.display().to_string(),
+                                    );
+                                    let mod_sha = sha256_hex(mod_src.as_bytes());
+                                    let (mut toks, mut ldiags, mut mod_comments) = if ctx.cache.is_some() {
+                                        let (cached_mod, hit) = load_or_parse_module(
+                                            ctx.cache,
+                                            &mod_key,
+                                            &mod_sha,
+                                            &mod_src,
+                                            true,
+                                            true,
+                                        );
+                                        if hit {
+                                            ctx.cache_report.parsed_hits += 1;
+                                            ctx.cache_report.hit_modules.push(mod_key);
+                                        } else {
+                                            ctx.cache_report.parsed_misses += 1;
+                                            ctx.cache_report.missed_modules.push(mod_key);
+                                        }
+                                        (
+                                            cached_mod.tokens,
+                                            cached_mod.lex_diagnostics,
+                                            cached_mod.comments,
+                                        )
+                                    } else {
+                                        tokenize_with_comments(fid, &mod_src)
+                                    };
+                                    remap_tokens_file_id(&mut toks, fid);
+                                    remap_comments_file_id(&mut mod_comments, fid);
+                                    remap_diags_file_id(&mut ldiags, fid);
                                     bag.extend(ldiags);
-                                    let mut parsed = parse(&toks);
+                                    let mut parsed = parse_with_comments(&toks, mod_comments);
                                     bag.extend(parsed.diagnostics);
                                     let mod_name = parsed.program.module_name.clone().unwrap_or_else(|| {
                                         canon
@@ -852,7 +1052,7 @@ fn module_path_is_permitted(
     syla_diagnostics::module_path_is_confined(candidate, &roots)
 }
 
-fn is_builtin_std_module(name: &str) -> bool {
+pub(crate) fn is_builtin_std_module(name: &str) -> bool {
     matches!(
         name,
         "math" | "text" | "collections" | "fs" | "json" | "time" | "sys" | "net" | "concurrency" | "py" | "path" | "reactive"
@@ -1448,5 +1648,100 @@ Yield r.map(|x| x + 1).map_err(|e| \"E\" + to_string(e)).unwrap_or(-1).
                 "-1",
             ]
         );
+    }
+
+    #[test]
+    fn incremental_per_module_cache_hits_misses_and_invalidation() {
+        let base = std::env::temp_dir().join(format!(
+            "syla_pipeline_inc_cache_unit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(
+            base.join("syla.toml"),
+            "[package]\nname = \"inc_unit\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"a.syla\"\n\n[paths]\nmodule_paths = [\".\"]\n\n[capabilities]\nallow = [\"Console\"]\ndeny = []\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("d.syla"),
+            "Edition 2026.\npublic fn val_d() -> Integer { return 10. }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("b.syla"),
+            "Edition 2026.\nUse module d.\npublic fn val_b() -> Integer { return val_d() + 5. }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("c.syla"),
+            "Edition 2026.\npublic fn val_c() -> Integer { return 100. }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("a.syla"),
+            "Edition 2026.\nUse module b.\nUse module c.\nYield val_b() + val_c().\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("sibling.syla"),
+            "Edition 2026.\nYield 999.\n",
+        )
+        .unwrap();
+
+        let a_path = base.join("a.syla");
+        let sib_path = base.join("sibling.syla");
+
+        // 1. Cold compile of A -> 4 parsed misses (a, b, d, c), 1 IR miss
+        let u1 = compile_file(&a_path, OptLevel::Standard).unwrap();
+        assert!(!u1.diagnostics.has_errors());
+        assert_eq!(u1.cache_report.parsed_hits, 0);
+        assert_eq!(u1.cache_report.parsed_misses, 4);
+        assert_eq!(u1.cache_report.ir_hits, 0);
+        assert_eq!(u1.cache_report.ir_misses, 1);
+
+        // Cold compile of independent sibling -> 1 parsed miss, 1 IR miss
+        let s1 = compile_file(&sib_path, OptLevel::Standard).unwrap();
+        assert_eq!(s1.cache_report.parsed_misses, 1);
+        assert_eq!(s1.cache_report.ir_misses, 1);
+
+        // 2. Warm compile of A -> 4 parsed hits, 1 IR hit
+        let u2 = compile_file(&a_path, OptLevel::Standard).unwrap();
+        assert!(!u2.diagnostics.has_errors());
+        assert_eq!(u2.cache_report.parsed_hits, 4);
+        assert_eq!(u2.cache_report.parsed_misses, 0);
+        assert_eq!(u2.cache_report.ir_hits, 1);
+        assert_eq!(u2.cache_report.ir_misses, 0);
+        let ds = cache::detailed_stats(&base);
+        assert_eq!(ds.parsed_entries, 5);
+        assert_eq!(ds.ir_entries, 2);
+
+        // 3. Edit transitive leaf D -> D misses parsed (1), A/B/C hit parsed (3), A misses IR (1)
+        std::fs::write(
+            base.join("d.syla"),
+            "Edition 2026.\npublic fn val_d() -> Integer { return 25. }\n",
+        )
+        .unwrap();
+        let u3 = compile_file(&a_path, OptLevel::Standard).unwrap();
+        assert!(!u3.diagnostics.has_errors());
+        assert_eq!(u3.cache_report.parsed_hits, 3);
+        assert_eq!(u3.cache_report.parsed_misses, 1);
+        assert_eq!(u3.cache_report.missed_modules, vec!["d.syla".to_string()]);
+        assert_eq!(u3.cache_report.ir_hits, 0);
+        assert_eq!(u3.cache_report.ir_misses, 1);
+        let res3 = syla_vm::execute(u3.ir.as_ref().unwrap(), Default::default(), false).unwrap();
+        assert_eq!(res3.yielded, vec!["130"]);
+
+        // Sibling remains a full parsed + IR hit!
+        let s2 = compile_file(&sib_path, OptLevel::Standard).unwrap();
+        assert_eq!(s2.cache_report.parsed_hits, 1);
+        assert_eq!(s2.cache_report.parsed_misses, 0);
+        assert_eq!(s2.cache_report.ir_hits, 1);
+        assert_eq!(s2.cache_report.ir_misses, 0);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

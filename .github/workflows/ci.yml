@@ -38,22 +38,24 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Verify cargo check with locked dependencies
+        run: cargo check --workspace --locked
+
       - name: Run Clippy with zero warnings
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run full workspace test suite
-        run: cargo test --workspace
-
-      - name: Verify C99 native backend execution when C compiler present
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Linux" ] || [ "${{ runner.os }}" = "macOS" ]; then
             cc --version
-            SYLA_REQUIRE_CC=1 cargo test -p syla_cli --test c99_backend -- --nocapture
+            SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast
+          else
+            cargo test --workspace --locked --no-fail-fast
           fi
 
       - name: Build release CLI binary
-        run: cargo build --release --bin syla
+        run: cargo build --release --locked --bin syla
 
       - name: Run SYLA conformance test suite
         shell: bash
@@ -65,3 +67,44 @@ jobs:
           node --check playground/app.js
           node --check scripts/package-vscode.js
           ./target/release/syla playground --export-static dist/playground
+
+  selfhost-bootstrap:
+    name: Self-Host Bootstrap (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    env:
+      SYLA_REQUIRE_CC: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify host C99 compiler
+        shell: bash
+        run: cc --version
+
+      - name: Build Stage 0 compiler binary
+        run: cargo build --release --locked --bin syla
+
+      - name: Run Stage 0 -> 1 -> 2 -> 3 bootstrap and verify fixed point
+        shell: bash
+        run: |
+          bash scripts/bootstrap.sh all
+          cmp -s build/bootstrap/stage2.c build/bootstrap/stage3.c
+
+      - name: Run Stage 2 and Stage 3 corpus conformance suites
+        shell: bash
+        run: |
+          bash scripts/bootstrap.sh conformance stage2
+          bash scripts/bootstrap.sh conformance stage3
+          bash scripts/bootstrap.sh hashes
+
+      - name: Run self-host bootstrap integration test suites
+        shell: bash
+        run: SYLA_BOOTSTRAP=1 SYLA_REQUIRE_CC=1 cargo test -p syla_cli --locked --no-fail-fast --test bootstrap_selfhost --test selfhost_bootstrap --test c99_backend
