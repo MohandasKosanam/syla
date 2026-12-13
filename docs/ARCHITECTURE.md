@@ -29,8 +29,10 @@
        │               (folding, algebraic IDs, DCE, CFG prune)
        │
        ├──▶ syla_vm       (Deterministic multi-threaded VM & `Test` runner)
-       ├──▶ syla_codegen  (Native Rust-source emitter + `rustc` invocation)
+       ├──▶ syla_codegen  (Native Rust-source emitter + `rustc` invocation, `RUST_MIN_STACK=256 MB`)
        ├──▶ syla_codegen  (Portable ISO C99 emitter + optional host `cc`/`clang`/`gcc`/`cl`)
+       ├──▶ syla_codegen  (Direct x86-64 PE32+/ELF64/COFF emitter, verified core subset)
+       ├──▶ syla_vm       (Validated `.sylabc` bytecode writer and bytecode VM)
        ├──▶ syla_codegen  (Direct WebAssembly 1.0 `.wasm` binary & `.wat` text emitter)
        └──▶ syla_codegen  (C ABI `.h` header for external FFI interoperability)
 ```
@@ -77,7 +79,43 @@ SYLA includes a pure-`.syla` modular **compiler frontend** under `selfhost/` usi
 - `selfhost/ir.syla`: Normalized Register/CFG IR generator emitting `; capabilities: [...]`, `fn ... [regs=...]`, `bb*`, IR instructions, and scope-exit `Drop`s.
 - `selfhost/main.syla`: CLI entrypoint reading a target `.syla` file via `sys::args()` + `fs::read_file()` and emitting canonical SYLA Common IR to stdout across both `syla run` (VM) and `syla build --target native`.
 
-> **Important architectural boundary**: The full compiler pipeline (`syla_sema`, `syla_safety`, `syla_opt`, `syla_codegen`) remains implemented in Rust. SYLA cannot yet self-compile its full compiler end-to-end; `selfhost/` verifies deterministic frontend execution and structural IR parity against `syla emit ir`, forming a concrete bootstrap stepping stone toward implementing static checking and WASM/C99 emission in SYLA.
+## Self-Hosted Compiler (`selfhost/syla0/compiler.syla`)
+
+`selfhost/syla0/compiler.syla` is the self-hosted compiler used by
+`scripts/bootstrap.sh`. It contains its own lexer, parser, semantic checker,
+ownership and capability analysis, typed CFG IR, optimizer and backends
+(C99, WAT/WASM, bytecode), plus a SYLA/0 corpus of 81 cases (positive programs
+and negative diagnostics).
+
+Bootstrap chain and verified result (2026-12-13):
+
+- Stage 0 (Rust `syla`) compiles `compiler.syla` to a native binary through
+  generated Rust (`--target native`).
+- Stage 1 (27,664,896 bytes) compiles its own source to C99.
+- Stage 2 and Stage 3 both compile the source to byte-identical C
+  (`3,409,799` bytes, `sha256 a05adb45...`); a Stage 4 built from that C also
+  reproduces the same C.
+- Conformance is 81/81 on Stage 1, Stage 2 and Stage 3.
+
+The Rust compiler remains the trusted bootstrap and differential reference. It
+is not delegated to from any later stage.
+
+> **Architectural boundary**: SYLA/0 does not yet implement generic traits and
+generic implementations (rejected as `E1008`), async/reactive programs, or the
+direct x64 target; those are Rust-compiler features with explicit diagnostics in
+SYLA/0, never silent approximations.
+
+## Execution and Runtime Model
+
+- `syla_vm` executes verified IR with a register/CFG interpreter, a bounded
+task scheduler, channels, structured task scopes and reactive signals.
+- Async: `async fn`, `async { ... }`, `await`, `Future<T>`, `FutureExecutor`,
+  `Waker`, explicit suspension and resumption.
+- Reactive: generic `Signal<T>` values track derived dependencies and recompute
+  on change; the runtime detects cycles and disposes signals.
+- The C99 runtime emits threads where the program needs real overlap; the WASM
+  runtime runs concurrency inline under the explicit single-threaded profile;
+  the x64 backend refuses `Spawn`/`Await` explicitly.
 
 ## Live Interoperability & Package Lockfiles (Stage 4A)
 
