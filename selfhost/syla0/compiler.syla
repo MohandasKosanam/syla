@@ -151,6 +151,9 @@ Define record P with
     invokes: List<String>,
     fnrefs: List<String>,
     infer_ret: String,
+    cur_fn_ret: String,
+    run_tests: Integer,
+    stop_times: Integer,
     lam_seq: Integer,
     lam_eids: List<Integer>,
     lam_fns: List<String>,
@@ -376,6 +379,9 @@ fn new_p() -> P {
         invokes: no_strs(),
         fnrefs: no_strs(),
         infer_ret: "",
+        cur_fn_ret: "",
+        run_tests: 0,
+        stop_times: 0,
         lam_seq: 0,
         lam_eids: no_ints(),
         lam_fns: no_strs(),
@@ -920,23 +926,106 @@ fn parse_type(&mut p: P) -> String {
 // ---------------------------------------------------------------- expressions
 
 fn bin_prec(op: String) -> Integer {
-    if op == "||" {
+    if op == "||" || op == "or" {
         return 1.
     }
-    if op == "&&" {
+    if op == "&&" || op == "and" {
         return 2.
     }
-    if op == "==" || op == "!=" {
+    if op == "==" || op == "!=" || op == "equals" {
         return 3.
     }
     if op == "<" || op == "<=" || op == ">" || op == ">=" {
         return 4.
     }
-    if op == "+" || op == "-" {
+    if op == "+" || op == "-" || op == "plus" || op == "minus" {
         return 5.
     }
-    if op == "*" || op == "/" || op == "%" {
+    if op == "*" || op == "/" || op == "%" || op == "times" || op == "modulo" {
         return 6.
+    }
+    return 0.
+}
+
+fn tok_lower_at(&mut p: P, offset: Integer) -> String {
+    let idx = p.pos + offset.
+    if idx >= len(p.toks) {
+        return "".
+    }
+    if Clone p.toks[idx].kind != "id" {
+        return "".
+    }
+    return text::lower(Clone p.toks[idx].text).
+}
+
+fn eng_bin_norm(&mut p: P) -> String {
+    if pkind(p) != "id" {
+        return "".
+    }
+    let w0 = tok_lower_at(p, 0).
+    if w0 == "or" { return "||". }
+    if w0 == "and" { return "&&". }
+    if w0 == "equals" { return "==". }
+    if w0 == "plus" { return "+". }
+    if w0 == "minus" { return "-". }
+    if w0 == "times" {
+        if p.stop_times != 0 { return "". }
+        return "*".
+    }
+    if w0 == "modulo" { return "%". }
+    let w1 = tok_lower_at(p, 1).
+    if w0 == "multiplied" && w1 == "by" { return "*". }
+    if w0 == "divided" && w1 == "by" { return "/". }
+    if w0 == "is" {
+        let w2 = tok_lower_at(p, 2).
+        let w3 = tok_lower_at(p, 3).
+        let w4 = tok_lower_at(p, 4).
+        let w5 = tok_lower_at(p, 5).
+        if w1 == "greater" && w2 == "than" && w3 == "or" && w4 == "equal" && w5 == "to" { return ">=". }
+        if w1 == "less" && w2 == "than" && w3 == "or" && w4 == "equal" && w5 == "to" { return "<=". }
+        if w1 == "greater" && w2 == "than" { return ">". }
+        if w1 == "less" && w2 == "than" { return "<". }
+        if w1 == "at" && w2 == "least" { return ">=". }
+        if w1 == "at" && w2 == "most" { return "<=". }
+        if w1 == "equal" && w2 == "to" { return "==". }
+        if w1 == "not" && w2 == "equal" && w3 == "to" { return "!=". }
+        if w1 == "not" { return "!=". }
+    }
+    return "".
+}
+
+fn eng_bin_len(&mut p: P) -> Integer {
+    if pkind(p) != "id" {
+        return 0.
+    }
+    let w0 = tok_lower_at(p, 0).
+    if w0 == "or" || w0 == "and" || w0 == "equals" || w0 == "plus" || w0 == "minus" || w0 == "modulo" {
+        return 1.
+    }
+    if w0 == "times" && p.stop_times == 0 {
+        return 1.
+    }
+    let w1 = tok_lower_at(p, 1).
+    if (w0 == "multiplied" || w0 == "divided") && w1 == "by" {
+        return 2.
+    }
+    if w0 == "is" {
+        let w2 = tok_lower_at(p, 2).
+        let w3 = tok_lower_at(p, 3).
+        let w4 = tok_lower_at(p, 4).
+        let w5 = tok_lower_at(p, 5).
+        if (w1 == "greater" || w1 == "less") && w2 == "than" && w3 == "or" && w4 == "equal" && w5 == "to" {
+            return 6.
+        }
+        if (w1 == "greater" && w2 == "than") || (w1 == "less" && w2 == "than") || (w1 == "at" && w2 == "least") || (w1 == "at" && w2 == "most") || (w1 == "equal" && w2 == "to") {
+            return 3.
+        }
+        if w1 == "not" && w2 == "equal" && w3 == "to" {
+            return 4.
+        }
+        if w1 == "not" {
+            return 2.
+        }
     }
     return 0.
 }
@@ -1156,6 +1245,30 @@ fn parse_primary(&mut p: P) -> Integer {
         p_expect(p, "]").
         return add_expr(p, Expr { tag: "list", sval: "", ty: "", ival: 0, kids: kids, names: no_strs() }).
     }
+    if p_is(p, "{") {
+        p_adv(p).
+        Let mutable mkids: List<Integer> be [].
+        if !p_is(p, "}") {
+            Let mutable mgo be true.
+            while mgo {
+                let mk = parse_expr(p, 0).
+                p_expect(p, ":").
+                let mv = parse_expr(p, 0).
+                mkids.push(mk).
+                mkids.push(mv).
+                if p_is(p, ",") {
+                    p_adv(p).
+                    if p_is(p, "}") {
+                        mgo = false.
+                    }
+                } else {
+                    mgo = false.
+                }
+            }
+        }
+        p_expect(p, "}").
+        return add_expr(p, Expr { tag: "map", sval: "", ty: "", ival: 0, kids: mkids, names: no_strs() }).
+    }
     let kind = pkind(p).
     if kind == "int" {
         let digits = ptext(p).
@@ -1353,6 +1466,9 @@ fn parse_postfix(&mut p: P) -> Integer {
                 kids.push(a).
             End.
             e = add_expr(p, Expr { tag: "apply_expr", sval: "", ty: "", ival: 0, kids: kids, names: no_strs() }).
+        } else if p_is(p, "?") {
+            p_adv(p).
+            e = add_expr(p, Expr { tag: "try", sval: "", ty: "", ival: 0, kids: [e], names: no_strs() }).
         } else {
             go = false.
         }
@@ -1422,12 +1538,27 @@ fn parse_expr(&mut p: P, min_prec: Integer) -> Integer {
     Let mutable left be parse_unary(p).
     Let mutable go be true.
     while go {
-        let op = ptext(p).
+        Let mutable op be ptext(p).
+        Let mutable adv_n be 1.
+        if pkind(p) == "id" {
+            let nop = eng_bin_norm(p).
+            if nop == "" {
+                op = "".
+                adv_n = 0.
+            } else {
+                op = nop.
+                adv_n = eng_bin_len(p).
+            }
+        }
         let prec = bin_prec(Clone op).
-        if prec == 0 || prec < min_prec {
+        if prec == 0 || !(prec >= min_prec) {
             go = false.
         } else {
-            p_adv(p).
+            Let mutable ai be 0.
+            while ai != adv_n {
+                p_adv(p).
+                ai = ai + 1.
+            }
             let right = parse_expr(p, prec + 1).
             let kids: List<Integer> = [left, right].
             left = add_expr(p, Expr { tag: "bin", sval: op, ty: "", ival: 0, kids: kids, names: no_strs() }).
@@ -1525,30 +1656,91 @@ fn parse_yield(&mut p: P) -> Integer {
     return add_stmt(p, Stmt { tag: "yield", sval: "", sval2: "", ty: "", ival: 0, kids: kids, body: no_ints(), body2: no_ints() }).
 }
 
-fn parse_if(&mut p: P) -> Integer {
+fn parse_stmts_eng_if(&mut p: P) -> List<Integer> {
+    Let mutable body: List<Integer> be [].
+    Let mutable go be true.
+    while go {
+        if p_at_end(p) || p_is(p, "else") || (p_is(p, "end") && p_term_ahead(p)) {
+            go = false.
+        } else {
+            body.push(parse_stmt(p)).
+        }
+    }
+    return body.
+}
+
+fn parse_loop_body_m3(&mut p: P) -> List<Integer> {
+    if p_is(p, "{") {
+        return parse_block(p).
+    }
+    p_accept(p, "do").
+    p_accept(p, ":").
+    let body = parse_stmts_until(p, "end").
+    p_expect(p, "end").
+    p_term(p).
+    return body.
+}
+
+fn parse_if_inner(&mut p: P, expect_end: Boolean) -> Integer {
     p_adv(p).
     let cond = parse_expr(p, 0).
-    let body = parse_block(p).
+    Let mutable body: List<Integer> be [].
     Let mutable elsid be -1.
     Let mutable els: List<Integer> be [].
-    if p_is(p, "else") {
-        p_adv(p).
-        if p_is(p, "if") {
-            elsid = parse_if(p).
-        } else {
-            els = parse_block(p).
+    if p_is(p, "{") {
+        body = parse_block(p).
+        if p_is(p, "else") {
+            p_adv(p).
+            if p_is(p, "if") {
+                elsid = parse_if_inner(p, false).
+            } else {
+                els = parse_block(p).
+            }
+        }
+    } else {
+        p_accept(p, "then").
+        p_accept(p, ":").
+        body = parse_stmts_eng_if(p).
+        if p_is(p, "else") {
+            p_adv(p).
+            if p_is(p, "if") {
+                elsid = parse_if_inner(p, false).
+            } else {
+                p_accept(p, ":").
+                els = parse_stmts_eng_if(p).
+            }
+        }
+        if expect_end {
+            p_expect(p, "end").
+            p_term(p).
         }
     }
     let kids: List<Integer> = [cond].
     return add_stmt(p, Stmt { tag: "if", sval: "", sval2: "", ty: "", ival: elsid, kids: kids, body: body, body2: els }).
 }
 
+fn parse_if(&mut p: P) -> Integer {
+    return parse_if_inner(p, true).
+}
+
 fn parse_while(&mut p: P) -> Integer {
     p_adv(p).
     let cond = parse_expr(p, 0).
-    let body = parse_block(p).
+    let body = parse_loop_body_m3(p).
     let kids: List<Integer> = [cond].
     return add_stmt(p, Stmt { tag: "while", sval: "", sval2: "", ty: "", ival: 0, kids: kids, body: body, body2: no_ints() }).
+}
+
+fn parse_repeat(&mut p: P) -> Integer {
+    p_adv(p).
+    let prev_st = p.stop_times.
+    p.stop_times = 1.
+    let count = parse_expr(p, 0).
+    p.stop_times = prev_st.
+    let _ut = p_accept(p, "times").
+    let body = parse_loop_body_m3(p).
+    let kids: List<Integer> = [count].
+    return add_stmt(p, Stmt { tag: "repeat", sval: "", sval2: "", ty: "", ival: 0, kids: kids, body: body, body2: no_ints() }).
 }
 
 fn parse_for(&mut p: P) -> Integer {
@@ -1558,25 +1750,88 @@ fn parse_for(&mut p: P) -> Integer {
         let pat = parse_pattern(p).
         p_expect(p, "in").
         let src = parse_expr(p, 0).
-        p_accept(p, "do").
-        p_accept(p, ":").
-        let body = parse_stmts_until(p, "end").
-        p_expect(p, "end").
-        p_term(p).
+        let body = parse_loop_body_m3(p).
         let kids: List<Integer> = [src].
         return add_stmt(p, Stmt { tag: "for_pat", sval: "", sval2: "", ty: "", ival: pat, kids: kids, body: body, body2: no_ints() }).
     }
     let var = ptext(p).
     p_adv(p).
+    if p_is(p, "from") {
+        p_adv(p).
+        let rstart = parse_expr(p, 0).
+        p_expect(p, "to").
+        let rend = parse_expr(p, 0).
+        Let mutable inc be 0.
+        if p_accept(p, "inclusive") {
+            inc = 1.
+        }
+        let body_r = parse_loop_body_m3(p).
+        let kids_r: List<Integer> = [rstart, rend].
+        return add_stmt(p, Stmt { tag: "for_range", sval: var, sval2: "", ty: "", ival: inc, kids: kids_r, body: body_r, body2: no_ints() }).
+    }
     p_expect(p, "in").
     let src = parse_expr(p, 0).
-    p_accept(p, "do").
-    p_accept(p, ":").
-    let body = parse_stmts_until(p, "end").
-    p_expect(p, "end").
-    p_term(p).
+    let body = parse_loop_body_m3(p).
     let kids: List<Integer> = [src].
     return add_stmt(p, Stmt { tag: "for", sval: var, sval2: "", ty: "", ival: 0, kids: kids, body: body, body2: no_ints() }).
+}
+
+fn parse_calculate(&mut p: P) -> Integer {
+    p_adv(p).
+    let name = ptext(p).
+    if is_reserved(Clone name) {
+        diag(p, "E1009", "reserved word '" + Clone name + "' cannot be used as a variable name", pline(p), pcol(p)).
+    }
+    p_adv(p).
+    Let mutable ty be "".
+    if p_is(p, ":") {
+        p_adv(p).
+        ty = parse_type(p).
+    }
+    if p_is(p, "as") || p_is(p, "=") || p_is(p, "be") {
+        p_adv(p).
+    } else {
+        diag(p, "E1007", "expected 'as' or '=' in calculation", pline(p), pcol(p)).
+    }
+    let init = parse_expr(p, 0).
+    p_term(p).
+    let kids: List<Integer> = [init].
+    return add_stmt(p, Stmt { tag: "let", sval: name, sval2: ty, ty: "", ival: 0, kids: kids, body: no_ints(), body2: no_ints() }).
+}
+
+fn parse_set_stmt(&mut p: P) -> Integer {
+    p_adv(p).
+    let target = parse_expr(p, 0).
+    if p_is(p, "to") || p_is(p, "=") {
+        p_adv(p).
+    } else {
+        diag(p, "E1007", "expected 'to' or '=' in 'Set' statement", pline(p), pcol(p)).
+    }
+    let val = parse_expr(p, 0).
+    p_term(p).
+    let kids: List<Integer> = [target, val].
+    return add_stmt(p, Stmt { tag: "assign", sval: "=", sval2: "", ty: "", ival: 0, kids: kids, body: no_ints(), body2: no_ints() }).
+}
+
+fn parse_test_block(&mut p: P) -> Integer {
+    p_adv(p).
+    Let mutable tname be "test".
+    if pkind(p) == "str" {
+        tname = ptext(p).
+        p_adv(p).
+    } else {
+        diag(p, "E1008", "expected test name string literal after 'Test'", pline(p), pcol(p)).
+    }
+    Let mutable tbody: List<Integer> be [].
+    if p_is(p, "{") {
+        tbody = parse_block(p).
+    } else {
+        p_accept(p, ":").
+        tbody = parse_stmts_until(p, "end").
+        p_expect(p, "end").
+        p_term(p).
+    }
+    return add_stmt(p, Stmt { tag: "test_block", sval: tname, sval2: "", ty: "", ival: 0, kids: no_ints(), body: tbody, body2: no_ints() }).
 }
 
 fn parse_break(&mut p: P, tag: String) -> Integer {
@@ -1769,10 +2024,16 @@ fn parse_stmt(&mut p: P) -> Integer {
     if p_is(p, "let") {
         return parse_let(p).
     }
+    if p_is(p, "calculate") || p_is(p, "compute") {
+        return parse_calculate(p).
+    }
+    if p_is(p, "set") && !(pkind_next(p) == "op" && (ptext_next(p) == "::" || ptext_next(p) == "(" || ptext_next(p) == "=" || ptext_next(p) == "+=" || ptext_next(p) == "-=" || ptext_next(p) == ".")) {
+        return parse_set_stmt(p).
+    }
     if p_is(p, "return") {
         return parse_return(p).
     }
-    if p_is(p, "yield") || p_is(p, "print") || p_is(p, "output") || p_is(p, "say") {
+    if p_is(p, "yield") || p_is(p, "print") || p_is(p, "output") || p_is(p, "say") || p_is(p, "display") || p_is(p, "show") {
         return parse_yield(p).
     }
     if p_is(p, "if") {
@@ -1781,8 +2042,14 @@ fn parse_stmt(&mut p: P) -> Integer {
     if p_is(p, "while") {
         return parse_while(p).
     }
+    if p_is(p, "repeat") {
+        return parse_repeat(p).
+    }
     if p_is(p, "for") {
         return parse_for(p).
+    }
+    if p_is(p, "test") {
+        return parse_test_block(p).
     }
     if p_is(p, "break") {
         return parse_break(p, "break").
@@ -1951,19 +2218,19 @@ fn parse_fn(&mut p: P) {
     }
     p_expect(p, ")").
     Let mutable pret be "Unit".
-    if p_is(p, "->") {
+    if p_is(p, "->") || p_is(p, "returning") {
         p_adv(p).
         pret = parse_type(p).
     }
     if p_is(p, "where") {
         p_adv(p).
         Let mutable wgo be true.
-        while wgo && !p_at_end(p) && !p_is(p, "{") {
+        while wgo && !p_at_end(p) && !p_is(p, "{") && !p_is(p, ":") {
             let wn = ptext(p).
             p_adv(p).
             if p_is(p, ":") {
                 p_adv(p).
-                let stops: List<String> = [",", "{"].
+                let stops: List<String> = [",", "{", ":"].
                 let wb = parse_bound_list(p, stops).
                 Let mutable wi be 0.
                 while wi < len(tparams) {
@@ -1977,7 +2244,16 @@ fn parse_fn(&mut p: P) {
             else { wgo = false. }
         }
     }
-    let body = parse_block(p).
+    Let mutable body: List<Integer> be [].
+    if p_is(p, "{") {
+        body = parse_block(p).
+    } else {
+        p_accept(p, "do").
+        p_accept(p, ":").
+        body = parse_stmts_until(p, "end").
+        p_expect(p, "end").
+        p_term(p).
+    }
     let cname = qualify_name(Clone p.cur_mod, Clone name).
     p.fns.push(FnDef { name: cname, tparams: Clone tparams, orig_tparams: Clone tparams, targs: no_strs(), pnames: pnames, ptypes: ptypes, pmodes: pmodes, pret: pret, body: body, mod: Clone p.cur_mod, vis: Clone p.cur_vis, bounds: bounds, kind: "fn", captures: no_strs(), capture_types: no_strs() }).
     p.cur_vis = "public".
@@ -2408,8 +2684,10 @@ fn parse_prog(&mut p: P) {
                 parse_record(p).
             } else if p_is(p, "choice") {
                 parse_choice(p).
+            } else if p_is(p, "function") {
+                parse_fn(p).
             } else {
-                diag(p, "E1008", "only 'Define record' or 'Define choice' is supported in SYLA/0", pline(p), pcol(p)).
+                diag(p, "E1008", "only 'Define record', 'Define choice' or 'Define function' is supported in SYLA/0", pline(p), pcol(p)).
                 p_adv(p).
             }
         } else {
@@ -4699,13 +4977,14 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
             diag(p, "E2022", "method 'unwrap_or' expects 1 argument", pline(p), pcol(p)).
             return "Error".
         }
-        if recv == "Result<String,String>" {
-            let at = chk_expr(p, env, ekid(p, eid, 1), "String").
-            if at != "String" {
-                diag(p, "E2023", "unwrap_or on Result<String,String> expects String, found '" + Clone at + "'", pline(p), pcol(p)).
+        if recv == "Result<String,String>" || recv == "Result<Integer,String>" || is_result_type(Clone recv) {
+            let ok_tr = result_ok(Clone recv).
+            let at_r = chk_expr(p, env, ekid(p, eid, 1), Clone ok_tr).
+            if at_r != ok_tr && at_r != "Error" {
+                diag(p, "E2023", "unwrap_or on '" + Clone recv + "' expects '" + Clone ok_tr + "', found '" + Clone at_r + "'", pline(p), pcol(p)).
                 return "Error".
             }
-            return "String".
+            return Clone ok_tr.
         }
         if is_option_type(Clone recv) {
             let vt = option_elem(Clone recv).
@@ -4716,16 +4995,22 @@ fn chk_method(&mut p: P, &mut env: Env, eid: Integer) -> String {
             }
             return Clone vt.
         }
-        if recv == "Result<Integer,String>" {
-            let at = chk_expr(p, env, ekid(p, eid, 1), "Integer").
-            if at != "Integer" {
-                diag(p, "E2023", "unwrap_or on '" + Clone recv + "' expects Integer, found '" + Clone at + "'", pline(p), pcol(p)).
-                return "Error".
-            }
-            return "Integer".
-        }
         diag(p, "E2024", "unwrap_or is not available for '" + Clone recv + "'", pline(p), pcol(p)).
         return "Error".
+    }
+    if (mname == "is_some" || mname == "is_none") && is_option_type(Clone recv) {
+        if nargs != 0 {
+            diag(p, "E2022", "method '" + Clone mname + "' takes no arguments", pline(p), pcol(p)).
+            return "Error".
+        }
+        return "Boolean".
+    }
+    if (mname == "is_ok" || mname == "is_err") && is_result_type(Clone recv) {
+        if nargs != 0 {
+            diag(p, "E2022", "method '" + Clone mname + "' takes no arguments", pline(p), pcol(p)).
+            return "Error".
+        }
+        return "Boolean".
     }
     if is_set_type(Clone recv) {
         let et = set_elem(Clone recv).
@@ -4968,8 +5253,12 @@ fn collect_captures_stmt(&mut p: P, sid: Integer, params: List<String>, &mut env
         collect_captures_block(p, Clone p.stmts[sid].body, Clone params, env, captures, capture_types).
         return.
     }
-    if tag == "for" {
-        collect_captures_expr(p, stkid(p, sid, 0), copy_strs(params), env, captures, capture_types).
+    if tag == "for" || tag == "for_range" {
+        Let mutable ke be 0.
+        while ke != len(p.stmts[sid].kids) {
+            collect_captures_expr(p, p.stmts[sid].kids[ke], copy_strs(params), env, captures, capture_types).
+            ke = ke + 1.
+        }
         Let mutable fparams be copy_strs(params).
         fparams.push(stsval(p, sid)).
         collect_captures_block(p, Clone p.stmts[sid].body, copy_strs(fparams), env, captures, capture_types).
@@ -5154,6 +5443,61 @@ fn chk_expr(&mut p: P, &mut env: Env, eid: Integer, expected: String) -> String 
                     ty = "Error".
                 }
             }
+        }
+    } else if tag == "try" {
+        let it = chk_expr(p, env, ekid(p, eid, 0), "").
+        let fnr = Clone p.cur_fn_ret.
+        if it == "Error" {
+            ty = "Error".
+        } else if is_option_type(Clone it) {
+            if fnr == "" || !is_option_type(Clone fnr) {
+                diag(p, "E2060", "'?' on Option requires enclosing function returning Option, found '" + Clone fnr + "'", pline(p), pcol(p)).
+                ty = "Error".
+            } else {
+                p.exprs[eid].sval = "option".
+                ty = option_elem(Clone it).
+            }
+        } else if is_result_type(Clone it) {
+            let err_t = result_err(Clone it).
+            if fnr == "" || !is_result_type(Clone fnr) || result_err(Clone fnr) != err_t {
+                diag(p, "E2060", "'?' on Result expects enclosing function returning Result with error '" + Clone err_t + "', found '" + Clone fnr + "'", pline(p), pcol(p)).
+                ty = "Error".
+            } else {
+                p.exprs[eid].sval = "result".
+                ty = result_ok(Clone it).
+            }
+        } else {
+            diag(p, "E2060", "'?' operator requires Option or Result, found '" + Clone it + "'", pline(p), pcol(p)).
+            ty = "Error".
+        }
+    } else if tag == "map" {
+        let nk_m = ekid_count(p, eid).
+        Let mutable kt_m be "".
+        Let mutable vt_m be "".
+        if is_map_type(Clone expected) {
+            kt_m = map_key(Clone expected).
+            vt_m = map_value(Clone expected).
+        }
+        if (kt_m == "" || vt_m == "") && !(nk_m <= 1) {
+            kt_m = chk_expr(p, env, ekid(p, eid, 0), "").
+            vt_m = chk_expr(p, env, ekid(p, eid, 1), "").
+        }
+        if kt_m == "" || vt_m == "" {
+            diag(p, "E2033", "cannot infer key/value types of an empty map literal; add a type annotation", pline(p), pcol(p)).
+        } else {
+            Let mutable mi_k be 0.
+            while mi_k != nk_m {
+                let ak = chk_expr(p, env, ekid(p, eid, mi_k), Clone kt_m).
+                let av = chk_expr(p, env, ekid(p, eid, mi_k + 1), Clone vt_m).
+                if ak != kt_m && ak != "Error" {
+                    diag(p, "E2034", "map key expects '" + Clone kt_m + "', found '" + Clone ak + "'", pline(p), pcol(p)).
+                }
+                if av != vt_m && av != "Error" {
+                    diag(p, "E2034", "map value expects '" + Clone vt_m + "', found '" + Clone av + "'", pline(p), pcol(p)).
+                }
+                mi_k = mi_k + 2.
+            }
+            ty = "Map<" + kt_m + "," + vt_m + ">".
         }
     } else if tag == "method" {
         ty = chk_method(p, env, eid).
@@ -5794,6 +6138,26 @@ fn chk_stmt(&mut p: P, &mut env: Env, sid: Integer, ret: String) {
             chk_stmt(p, env, inner, Clone ret).
         End.
         env_release(env, mark).
+    } else if tag == "repeat" {
+        let ct_r = chk_expr(p, env, stkid(p, sid, 0), "Integer").
+        if ct_r != "Integer" {
+            diag(p, "E2046", "Repeat count must be Integer, found '" + Clone ct_r + "'", pline(p), pcol(p)).
+        }
+        chk_block(p, env, Clone p.stmts[sid].body, Clone ret).
+    } else if tag == "for_range" {
+        let st_r = chk_expr(p, env, stkid(p, sid, 0), "Integer").
+        let et_r = chk_expr(p, env, stkid(p, sid, 1), "Integer").
+        if st_r != "Integer" || et_r != "Integer" {
+            diag(p, "E2047", "For range bounds must be Integer", pline(p), pcol(p)).
+        }
+        let mark_r = env_mark(env).
+        env_add(env, stsval(p, sid), "Integer").
+        for each inner_r in Clone p.stmts[sid].body do:
+            chk_stmt(p, env, inner_r, Clone ret).
+        End.
+        env_release(env, mark_r).
+    } else if tag == "test_block" {
+        chk_block(p, env, Clone p.stmts[sid].body, "Unit").
     } else if tag == "for" {
         let st = chk_expr(p, env, stkid(p, sid, 0), "").
         let et = elem_type(Clone st).
@@ -5838,9 +6202,12 @@ fn chk_fn_body(&mut p: P, idx: Integer) {
         j = j + 1.
     }
     let ret = Clone p.fns[idx].pret.
+    let prev_fr = Clone p.cur_fn_ret.
+    p.cur_fn_ret = Clone ret.
     for each sid in Clone p.fns[idx].body do:
         chk_stmt(p, env, sid, Clone ret).
     End.
+    p.cur_fn_ret = prev_fr.
 }
 
 fn check_impls(&mut p: P) {
@@ -6390,7 +6757,7 @@ fn own_expr_mentions(&mut p: P, eid: Integer, vname: String) -> Boolean {
 
 fn own_stmt_mentions(&mut p: P, sid: Integer, vname: String) -> Boolean {
     let tag = sttag(p, sid).
-    if tag == "for" && stsval(p, sid) == vname {
+    if (tag == "for" || tag == "for_range") && stsval(p, sid) == vname {
         return true.
     }
     Let mutable i be 0.
@@ -6566,7 +6933,7 @@ fn own_check_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer, is_move: 
         own_check_expr(p, ctx, ekid(p, eid, 1), false).
         return.
     }
-    if tag == "un" || tag == "index" {
+    if tag == "un" || tag == "index" || tag == "try" {
         Let mutable i be 0.
         while i < ekid_count(p, eid) {
             own_check_expr(p, ctx, ekid(p, eid, i), false).
@@ -6587,7 +6954,7 @@ fn own_check_expr(&mut p: P, mutably borrow ctx: OwnCtx, eid: Integer, is_move: 
         own_check_expr(p, ctx, ekid(p, eid, 0), false).
         return.
     }
-    if tag == "list" || tag == "tuple" || tag == "rec" {
+    if tag == "list" || tag == "tuple" || tag == "rec" || tag == "map" {
         Let mutable i be 0.
         while i < ekid_count(p, eid) {
             own_check_expr(p, ctx, ekid(p, eid, i), true).
@@ -7077,6 +7444,25 @@ fn own_stmt(&mut p: P, mutably borrow ctx: OwnCtx, sid: Integer) {
     if tag == "while" {
         own_check_expr(p, ctx, stkid(p, sid, 0), false).
         own_check_loop(p, ctx, Clone p.stmts[sid].body, "", "", -1).
+        return.
+    }
+    if tag == "for_range" {
+        own_check_expr(p, ctx, stkid(p, sid, 0), false).
+        own_check_expr(p, ctx, stkid(p, sid, 1), false).
+        own_check_loop(p, ctx, Clone p.stmts[sid].body, stsval(p, sid), "Integer", -1).
+        return.
+    }
+    if tag == "repeat" {
+        own_check_expr(p, ctx, stkid(p, sid, 0), false).
+        own_check_loop(p, ctx, Clone p.stmts[sid].body, "", "", -1).
+        return.
+    }
+    if tag == "test_block" {
+        let prev_tdiv = ctx.diverged.
+        ctx.depth = ctx.depth + 1.
+        own_block(p, ctx, Clone p.stmts[sid].body).
+        own_pop_scope(ctx).
+        ctx.diverged = prev_tdiv.
         return.
     }
     if tag == "for" {
@@ -7877,6 +8263,82 @@ fn lower_expr(&mut p: P, &mut ir: IrMod, &mut ctx: IrCtx, eid: Integer) -> Integ
         let dst_ix = ir_new_reg(ir, fi, Clone ty).
         return ir_emit_op(ir, ctx.cur_bid, IrOp { op: "IndexGet", dst: dst_ix, ty: Clone ty, sval: et, sval2: obj_t, ival: 0, args: iargs, arg_tys: iatys, line: 0, col: 0 }).
     }
+    if tag == "try" {
+        let inner_r = lower_expr(p, ir, ctx, ekid(p, eid, 0)).
+        let inner_ty = Clone ir.fns[fi].reg_tys[inner_r].
+        let fn_ret_t = Clone ir.fns[fi].ret_ty.
+        let tkind = esval(p, eid).
+        Let mutable ok_tag be "Some".
+        if tkind == "result" {
+            ok_tag = "Ok".
+        }
+        let cond_r = ir_new_reg(ir, fi, "Boolean").
+        Let mutable margs be no_ints().
+        margs.push(inner_r).
+        Let mutable matys be no_strs().
+        matys.push(Clone inner_ty).
+        let u_mt = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "MatchTag", dst: cond_r, ty: "Boolean", sval: ok_tag, sval2: Clone inner_ty, ival: 0, args: margs, arg_tys: matys, line: 0, col: 0 }).
+        let ok_bid = ir_new_block(ir, fi, "try_ok", 0).
+        let err_bid = ir_new_block(ir, fi, "try_err", 0).
+        Let mutable tbs be no_ints().
+        tbs.push(ok_bid).
+        tbs.push(err_bid).
+        ir_set_term(ir, ctx.cur_bid, "Branch", cond_r, -1, "Boolean", tbs).
+
+        ctx.cur_bid = err_bid.
+        if tkind == "option" {
+            let nr = ir_new_reg(ir, fi, Clone fn_ret_t).
+            let u_nr = ir_emit_op(ir, err_bid, IrOp { op: "ConstVariant", dst: nr, ty: Clone fn_ret_t, sval: "None", sval2: Clone fn_ret_t, ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+            ir_set_term(ir, err_bid, "Return", -1, nr, Clone fn_ret_t, no_ints()).
+        } else {
+            let err_p = result_err(Clone inner_ty).
+            let ep_r = ir_new_reg(ir, fi, Clone err_p).
+            Let mutable epa be no_ints().
+            epa.push(inner_r).
+            Let mutable epat be no_strs().
+            epat.push(Clone inner_ty).
+            let u_ep = ir_emit_op(ir, err_bid, IrOp { op: "ChoiceField", dst: ep_r, ty: Clone err_p, sval: Clone err_p, sval2: Clone inner_ty, ival: 0, args: epa, arg_tys: epat, line: 0, col: 0 }).
+            let er_r = ir_new_reg(ir, fi, Clone fn_ret_t).
+            Let mutable era be no_ints().
+            era.push(ep_r).
+            Let mutable erat be no_strs().
+            erat.push(Clone err_p).
+            let u_er = ir_emit_op(ir, err_bid, IrOp { op: "CallVariant", dst: er_r, ty: Clone fn_ret_t, sval: "Err", sval2: err_p, ival: 0, args: era, arg_tys: erat, line: 0, col: 0 }).
+            ir_set_term(ir, err_bid, "Return", -1, er_r, Clone fn_ret_t, no_ints()).
+        }
+
+        ctx.cur_bid = ok_bid.
+        let dst_ok = ir_new_reg(ir, fi, Clone ty).
+        Let mutable oka be no_ints().
+        oka.push(inner_r).
+        Let mutable okat be no_strs().
+        okat.push(Clone inner_ty).
+        return ir_emit_op(ir, ok_bid, IrOp { op: "ChoiceField", dst: dst_ok, ty: Clone ty, sval: Clone ty, sval2: inner_ty, ival: 0, args: oka, arg_tys: okat, line: 0, col: 0 }).
+    }
+    if tag == "map" {
+        let m_r = ir_new_reg(ir, fi, Clone ty).
+        let u_mn = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "CallBuiltin", dst: m_r, ty: Clone ty, sval: "Map::new", sval2: "", ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+        Let mutable mk_i be 0.
+        let n_mkids = ekid_count(p, eid).
+        while mk_i != n_mkids {
+            let kr = lower_expr(p, ir, ctx, ekid(p, eid, mk_i)).
+            let kt_i = Clone ir.fns[fi].reg_tys[kr].
+            let vr = lower_expr(p, ir, ctx, ekid(p, eid, mk_i + 1)).
+            let vt_i = Clone ir.fns[fi].reg_tys[vr].
+            let u_r = ir_new_reg(ir, fi, "Unit").
+            Let mutable iargs be no_ints().
+            iargs.push(m_r).
+            iargs.push(kr).
+            iargs.push(vr).
+            Let mutable iatys be no_strs().
+            iatys.push(Clone ty).
+            iatys.push(kt_i).
+            iatys.push(vt_i).
+            let u_ins = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "MethodBuiltin", dst: u_r, ty: "Unit", sval: "insert", sval2: Clone ty, ival: 0, args: iargs, arg_tys: iatys, line: 0, col: 0 }).
+            mk_i = mk_i + 2.
+        }
+        return m_r.
+    }
     Let mutable args be no_ints().
     Let mutable atys be no_strs().
     Let mutable k be 0.
@@ -8237,6 +8699,126 @@ fn lower_stmts(&mut p: P, &mut ir: IrMod, &mut ctx: IrCtx, body: List<Integer>) 
             ctx.brk_bids.pop().
             ctx.cont_bids.pop().
             ctx.cur_bid = after_bid.
+        } else if tag == "repeat" || tag == "for_range" {
+            let is_rep = (tag == "repeat").
+            Let mutable cur_r be -1.
+            Let mutable end_r be -1.
+            if is_rep {
+                let zr = ir_new_reg(ir, fi, "Integer").
+                let u_zr = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "ConstInt", dst: zr, ty: "Integer", sval: "", sval2: "", ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+                cur_r = zr.
+                end_r = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
+            } else {
+                cur_r = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
+                end_r = lower_expr(p, ir, ctx, stkid(p, sid, 1)).
+            }
+            let ridx_sl = ir_alloc_slot(ir, fi, "_rng_idx", "Integer").
+            Let mutable ri_a be no_ints().
+            ri_a.push(cur_r).
+            Let mutable ri_at be no_strs().
+            ri_at.push("Integer").
+            let u_ri = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "StoreSlot", dst: -1, ty: "Integer", sval: "_rng_idx", sval2: "", ival: ridx_sl, args: ri_a, arg_tys: ri_at, line: 0, col: 0 }).
+            let rend_sl = ir_alloc_slot(ir, fi, "_rng_end", "Integer").
+            Let mutable re_a be no_ints().
+            re_a.push(end_r).
+            Let mutable re_at be no_strs().
+            re_at.push("Integer").
+            let u_re = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "StoreSlot", dst: -1, ty: "Integer", sval: "_rng_end", sval2: "", ival: rend_sl, args: re_a, arg_tys: re_at, line: 0, col: 0 }).
+
+            let cond_bid_r = ir_new_block(ir, fi, "rng_cond", 0).
+            let body_bid_r = ir_new_block(ir, fi, "rng_body", 0).
+            let step_bid_r = ir_new_block(ir, fi, "rng_step", 0).
+            let after_bid_r = ir_new_block(ir, fi, "rng_after", 0).
+            Let mutable rjs be no_ints().
+            rjs.push(cond_bid_r).
+            ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", rjs).
+
+            ctx.cur_bid = cond_bid_r.
+            let ci_r = ir_new_reg(ir, fi, "Integer").
+            let u_cir = ir_emit_op(ir, cond_bid_r, IrOp { op: "LoadSlot", dst: ci_r, ty: "Integer", sval: "_rng_idx", sval2: "", ival: ridx_sl, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+            let ce_r = ir_new_reg(ir, fi, "Integer").
+            let u_cer = ir_emit_op(ir, cond_bid_r, IrOp { op: "LoadSlot", dst: ce_r, ty: "Integer", sval: "_rng_end", sval2: "", ival: rend_sl, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+            Let mutable cmp_sym be "<".
+            if !is_rep && p.stmts[sid].ival == 1 {
+                cmp_sym = "<=".
+            }
+            let rhas = ir_new_reg(ir, fi, "Boolean").
+            Let mutable rca be no_ints().
+            rca.push(ci_r).
+            rca.push(ce_r).
+            Let mutable rcat be no_strs().
+            rcat.push("Integer").
+            rcat.push("Integer").
+            let u_rcmp = ir_emit_op(ir, cond_bid_r, IrOp { op: "BinOp", dst: rhas, ty: "Boolean", sval: cmp_sym, sval2: "", ival: 0, args: rca, arg_tys: rcat, line: 0, col: 0 }).
+            Let mutable rbs be no_ints().
+            rbs.push(body_bid_r).
+            rbs.push(after_bid_r).
+            ir_set_term(ir, cond_bid_r, "Branch", rhas, -1, "Boolean", rbs).
+
+            ctx.brk_bids.push(after_bid_r).
+            ctx.cont_bids.push(step_bid_r).
+            let save_rng = len(ctx.var_names).
+            ctx.cur_bid = body_bid_r.
+            if !is_rep {
+                let vn_r = stsval(p, sid).
+                let lval_r = ir_new_reg(ir, fi, "Integer").
+                let u_lvr = ir_emit_op(ir, body_bid_r, IrOp { op: "LoadSlot", dst: lval_r, ty: "Integer", sval: "_rng_idx", sval2: "", ival: ridx_sl, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+                let v_sl_r = ir_bind_slot(ir, ctx, Clone vn_r, "Integer").
+                Let mutable vsa be no_ints().
+                vsa.push(lval_r).
+                Let mutable vsat be no_strs().
+                vsat.push("Integer").
+                let u_vsr = ir_emit_op(ir, body_bid_r, IrOp { op: "StoreSlot", dst: -1, ty: "Integer", sval: vn_r, sval2: "", ival: v_sl_r, args: vsa, arg_tys: vsat, line: 0, col: 0 }).
+            }
+            let rbody_term = lower_stmts(p, ir, ctx, copy_ints(p.stmts[sid].body)).
+            ir_pop_scope(ctx, save_rng).
+            if !rbody_term {
+                Let mutable to_rs be no_ints().
+                to_rs.push(step_bid_r).
+                ir_set_term(ir, ctx.cur_bid, "Jump", -1, -1, "", to_rs).
+            }
+
+            ctx.cur_bid = step_bid_r.
+            let sri = ir_new_reg(ir, fi, "Integer").
+            let u_sri = ir_emit_op(ir, step_bid_r, IrOp { op: "LoadSlot", dst: sri, ty: "Integer", sval: "_rng_idx", sval2: "", ival: ridx_sl, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+            let r1 = ir_new_reg(ir, fi, "Integer").
+            let u_r1 = ir_emit_op(ir, step_bid_r, IrOp { op: "ConstInt", dst: r1, ty: "Integer", sval: "", sval2: "", ival: 1, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+            let rni = ir_new_reg(ir, fi, "Integer").
+            Let mutable ria be no_ints().
+            ria.push(sri).
+            ria.push(r1).
+            Let mutable riat be no_strs().
+            riat.push("Integer").
+            riat.push("Integer").
+            let u_rni = ir_emit_op(ir, step_bid_r, IrOp { op: "BinOp", dst: rni, ty: "Integer", sval: "+", sval2: "", ival: 0, args: ria, arg_tys: riat, line: 0, col: 0 }).
+            Let mutable rsta be no_ints().
+            rsta.push(rni).
+            Let mutable rstat be no_strs().
+            rstat.push("Integer").
+            let u_rsti = ir_emit_op(ir, step_bid_r, IrOp { op: "StoreSlot", dst: -1, ty: "Integer", sval: "_rng_idx", sval2: "", ival: ridx_sl, args: rsta, arg_tys: rstat, line: 0, col: 0 }).
+            Let mutable rback be no_ints().
+            rback.push(cond_bid_r).
+            ir_set_term(ir, step_bid_r, "Jump", -1, -1, "", rback).
+
+            ctx.brk_bids.pop().
+            ctx.cont_bids.pop().
+            ctx.cur_bid = after_bid_r.
+        } else if tag == "test_block" {
+            if p.run_tests != 0 {
+                let tname = stsval(p, sid).
+                let save_tb = len(ctx.var_names).
+                let tb_term = lower_stmts(p, ir, ctx, copy_ints(p.stmts[sid].body)).
+                ir_pop_scope(ctx, save_tb).
+                if !tb_term {
+                    let msg_r = ir_new_reg(ir, fi, "String").
+                    let u_msg = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "ConstStr", dst: msg_r, ty: "String", sval: "PASS: " + tname, sval2: "", ival: 0, args: no_ints(), arg_tys: no_strs(), line: 0, col: 0 }).
+                    Let mutable tya be no_ints().
+                    tya.push(msg_r).
+                    Let mutable tyat be no_strs().
+                    tyat.push("String").
+                    let u_ty = ir_emit_op(ir, ctx.cur_bid, IrOp { op: "Yield", dst: -1, ty: "String", sval: "", sval2: "", ival: 0, args: tya, arg_tys: tyat, line: 0, col: 0 }).
+                }
+            }
         } else if tag == "for" || tag == "for_pat" {
             let list_r = lower_expr(p, ir, ctx, stkid(p, sid, 0)).
             let src_t = Clone ir.fns[fi].reg_tys[list_r].
@@ -9589,6 +10171,12 @@ fn c_type(&mut p: P, ty0: String) -> String {
     if ty == "Map<String,Integer>" {
         return "SylaMapStrInt*".
     }
+    if is_map_type(Clone ty) {
+        return "SylaGenMap*".
+    }
+    if is_set_type(Clone ty) {
+        return "SylaGenSet*".
+    }
     if is_option_type(Clone ty) || is_result_type(Clone ty) {
         return "SylaChoice*".
     }
@@ -9785,6 +10373,23 @@ fn ir_c_arg_list(borrow args: List<Integer>) -> String {
     return s.
 }
 
+fn ir_gen_kind(ty0: String) -> String {
+    if ty0 == "String" { return "1". }
+    if ty0 == "Float" { return "2". }
+    if ty0 == "Integer" || ty0 == "Boolean" || ty0 == "Character" { return "0". }
+    return "3".
+}
+
+fn ir_c_box(c_expr: String, ty0: String) -> String {
+    if ty0 == "Integer" || ty0 == "Boolean" || ty0 == "Character" {
+        return "syla_box_int((long long)(" + c_expr + "))".
+    }
+    if ty0 == "Float" {
+        return "syla_box_f64(" + c_expr + ")".
+    }
+    return "(void*)(" + c_expr + ")".
+}
+
 fn ir_emit_c_builtin(&mut p: P, &mut ir: IrMod, oid: Integer) -> String {
     let name = Clone ir.ops[oid].sval.
     let res_ty = Clone ir.ops[oid].ty.
@@ -9837,13 +10442,19 @@ fn ir_emit_c_builtin(&mut p: P, &mut ir: IrMod, oid: Integer) -> String {
     if name == "fs::write_bytes" { return "syla_write_bytes(" + cargs + ")". }
     if name == "parse_int" { return "syla_parse_int(" + cargs + ")". }
     if name == "Set::new" || name == "collections::set_new" {
+        if res_ty == "Set<String>" {
+            return "syla_set_str_new()".
+        }
         if res_ty == "Set<Integer>" || res_ty == "Set<Character>" || res_ty == "Set<Boolean>" {
             return "syla_set_int_new()".
         }
-        return "syla_set_str_new()".
+        return "syla_genset_new(" + ir_gen_kind(set_elem(Clone res_ty)) + ")".
     }
     if name == "Map::new" || name == "collections::map_new" {
-        return "syla_map_strint_new()".
+        if res_ty == "Map<String,Integer>" {
+            return "syla_map_strint_new()".
+        }
+        return "syla_genmap_new(" + ir_gen_kind(map_key(Clone res_ty)) + ")".
     }
     return "0 /*unknown builtin*/".
 }
@@ -9856,51 +10467,89 @@ fn ir_emit_c_method(&mut p: P, &mut ir: IrMod, oid: Integer) -> String {
     if is_set_type(Clone recv_t) {
         let et = set_elem(Clone recv_t).
         let intset = (et == "Integer" || et == "Character" || et == "Boolean").
+        let strset = (et == "String").
         if mname == "len" {
+            if strset { return "syla_set_str_len(" + r + ")". }
             if intset { return "syla_set_int_len(" + r + ")". }
-            return "syla_set_str_len(" + r + ")".
+            return "syla_genset_len(" + r + ")".
         }
         if mname == "is_empty" {
+            if strset { return "syla_set_str_is_empty(" + r + ")". }
             if intset { return "syla_set_int_is_empty(" + r + ")". }
-            return "syla_set_str_is_empty(" + r + ")".
+            return "syla_genset_is_empty(" + r + ")".
         }
         if mname == "to_list" {
+            if strset { return "syla_set_str_to_list(" + r + ")". }
             if intset { return "syla_set_int_to_list(" + r + ")". }
-            return "syla_set_str_to_list(" + r + ")".
+            return "syla_genset_to_list(" + r + ")".
         }
         let a1 = "_r" + to_string(args[1]).
         if mname == "contains" {
+            if strset { return "syla_set_str_contains(" + r + ", " + a1 + ")". }
             if intset { return "syla_set_int_contains(" + r + ", " + a1 + ")". }
-            return "syla_set_str_contains(" + r + ", " + a1 + ")".
+            return "syla_genset_contains(" + r + ", " + ir_c_box(a1, Clone et) + ")".
         }
         if mname == "insert" {
+            if strset { return "syla_set_str_insert(" + r + ", " + a1 + ")". }
             if intset { return "syla_set_int_insert(" + r + ", " + a1 + ")". }
-            return "syla_set_str_insert(" + r + ", " + a1 + ")".
+            return "syla_genset_insert(" + r + ", " + ir_c_box(a1, Clone et) + ")".
         }
         if mname == "remove" {
+            if strset { return "syla_set_str_remove(" + r + ", " + a1 + ")". }
             if intset { return "syla_set_int_remove(" + r + ", " + a1 + ")". }
-            return "syla_set_str_remove(" + r + ", " + a1 + ")".
+            return "syla_genset_remove(" + r + ", " + ir_c_box(a1, Clone et) + ")".
         }
     }
-    if recv_t == "Map<String,Integer>" {
-        if mname == "len" { return "syla_map_strint_len(" + r + ")". }
-        if mname == "is_empty" { return "syla_map_strint_is_empty(" + r + ")". }
-        if mname == "keys" { return "syla_map_strint_keys(" + r + ")". }
-        if mname == "values" { return "syla_map_strint_values(" + r + ")". }
-        if mname == "entries" { return "syla_map_strint_entries(" + r + ")". }
-        let a1m = "_r" + to_string(args[1]).
-        if mname == "contains_key" { return "syla_map_strint_contains_key(" + r + ", " + a1m + ")". }
-        if mname == "get" { return "syla_map_strint_get(" + r + ", " + a1m + ")". }
-        if mname == "remove" { return "syla_map_strint_remove(" + r + ", " + a1m + ")". }
+    if is_map_type(Clone recv_t) {
+        if recv_t == "Map<String,Integer>" {
+            if mname == "len" { return "syla_map_strint_len(" + r + ")". }
+            if mname == "is_empty" { return "syla_map_strint_is_empty(" + r + ")". }
+            if mname == "keys" { return "syla_map_strint_keys(" + r + ")". }
+            if mname == "values" { return "syla_map_strint_values(" + r + ")". }
+            if mname == "entries" { return "syla_map_strint_entries(" + r + ")". }
+            let a1m = "_r" + to_string(args[1]).
+            if mname == "contains_key" { return "syla_map_strint_contains_key(" + r + ", " + a1m + ")". }
+            if mname == "get" { return "syla_map_strint_get(" + r + ", " + a1m + ")". }
+            if mname == "remove" { return "syla_map_strint_remove(" + r + ", " + a1m + ")". }
+            if mname == "insert" {
+                let a2m = "_r" + to_string(args[2]).
+                return "syla_map_strint_insert(" + r + ", " + a1m + ", " + a2m + ")".
+            }
+        }
+        let gkt = map_key(Clone recv_t).
+        let gvt = map_value(Clone recv_t).
+        if mname == "len" { return "syla_genmap_len(" + r + ")". }
+        if mname == "is_empty" { return "syla_genmap_is_empty(" + r + ")". }
+        if mname == "entries" { return "syla_genmap_entries(" + r + ")". }
+        if mname == "keys" {
+            if gkt == "String" { return "syla_genmap_keys_str(" + r + ")". }
+            if is_int_elem(Clone gkt) { return "syla_genmap_keys_int(" + r + ")". }
+            return "syla_genmap_keys_ptr(" + r + ")".
+        }
+        if mname == "values" {
+            if gvt == "String" { return "syla_genmap_vals_str(" + r + ")". }
+            if is_int_elem(Clone gvt) { return "syla_genmap_vals_int(" + r + ")". }
+            return "syla_genmap_vals_ptr(" + r + ")".
+        }
+        let g1m = "_r" + to_string(args[1]).
+        if mname == "contains_key" { return "syla_genmap_contains_key(" + r + ", " + ir_c_box(g1m, Clone gkt) + ")". }
+        if mname == "get" { return "syla_genmap_get(" + r + ", " + ir_c_box(g1m, Clone gkt) + ")". }
+        if mname == "remove" { return "syla_genmap_remove(" + r + ", " + ir_c_box(g1m, Clone gkt) + ")". }
         if mname == "insert" {
-            let a2m = "_r" + to_string(args[2]).
-            return "syla_map_strint_insert(" + r + ", " + a1m + ", " + a2m + ")".
+            let g2m = "_r" + to_string(args[2]).
+            return "syla_genmap_insert(" + r + ", " + ir_c_box(g1m, Clone gkt) + ", " + ir_c_box(g2m, Clone gvt) + ")".
         }
     }
     if mname == "push" || mname == "contains" {
         let et_l = elem_type(Clone recv_t).
         let a1l = "_r" + to_string(args[1]).
         if mname == "push" {
+            if et_l == "Float" {
+                return "syla_ptrlist_push(" + r + ", syla_box_f64(" + a1l + "))".
+            }
+            if !is_int_elem(Clone et_l) && et_l != "String" {
+                return "syla_ptrlist_push(" + r + ", (void*)" + a1l + ")".
+            }
             return list_push(et_l) + "(" + r + ", " + a1l + ")".
         }
         return list_contains(et_l) + "(" + r + ", " + a1l + ")".
@@ -9934,13 +10583,26 @@ fn ir_emit_c_method(&mut p: P, &mut ir: IrMod, oid: Integer) -> String {
         if mname == "to_text" { return "syla_bytes_to_text(" + r + ")". }
         if mname == "hex" { return "syla_bytes_hex(" + r + ")". }
     }
+    if mname == "is_some" { return "syla_is_choice(" + r + ", syla_str(\"Some\"))". }
+    if mname == "is_none" { return "syla_is_choice(" + r + ", syla_str(\"None\"))". }
+    if mname == "is_ok" { return "syla_is_choice(" + r + ", syla_str(\"Ok\"))". }
+    if mname == "is_err" { return "syla_is_choice(" + r + ", syla_str(\"Err\"))". }
     if mname == "unwrap_or" {
         let au = "_r" + to_string(args[1]).
-        if recv_t == "Result<String,String>" { return "syla_resstr_unwrap_or(" + r + ", " + au + ")". }
-        if recv_t == "Result<Integer,String>" { return "syla_resint_unwrap_or(" + r + ", " + au + ")". }
+        if is_result_type(Clone recv_t) {
+            let okt = result_ok(Clone recv_t).
+            if okt == "String" { return "syla_resstr_unwrap_or(" + r + ", " + au + ")". }
+            if okt == "Integer" || okt == "Boolean" || okt == "Character" {
+                return "(" + c_type(p, Clone okt) + ")syla_resint_unwrap_or(" + r + ", (long long)(" + au + "))".
+            }
+            if okt == "Float" { return "syla_resf64_unwrap_or(" + r + ", " + au + ")". }
+            return "((" + c_type(p, Clone okt) + ")syla_resptr_unwrap_or(" + r + ", (void*)" + au + "))".
+        }
         if is_option_type(Clone recv_t) {
             let vt = option_elem(Clone recv_t).
-            if vt == "Integer" || vt == "Boolean" || vt == "Character" { return "syla_optint_unwrap_or(" + r + ", " + au + ")". }
+            if vt == "Integer" || vt == "Boolean" || vt == "Character" {
+                return "(" + c_type(p, Clone vt) + ")syla_optint_unwrap_or(" + r + ", (long long)(" + au + "))".
+            }
             if vt == "String" { return "syla_optstr_unwrap_or(" + r + ", " + au + ")". }
             if vt == "Float" { return "syla_optf64_unwrap_or(" + r + ", " + au + ")". }
             return "((" + c_type(p, Clone vt) + ")syla_optptr_unwrap_or(" + r + ", (void*)" + au + "))".
@@ -10020,7 +10682,12 @@ fn ir_c_emit_op(&mut p: P, &mut ir: IrMod, &mut cg: Cg, oid: Integer) {
         return.
     }
     if op == "StoreIndex" {
-        cg_line(cg, list_set(sval) + "(_r" + to_string(args[0]) + ", _r" + to_string(args[1]) + ", _r" + to_string(args[2]) + ");").
+        let r_si2 = "_r" + to_string(args[2]).
+        if sval == "Float" {
+            cg_line(cg, "syla_ptrlist_set(_r" + to_string(args[0]) + ", _r" + to_string(args[1]) + ", syla_box_f64(" + r_si2 + "));").
+        } else {
+            cg_line(cg, list_set(sval) + "(_r" + to_string(args[0]) + ", _r" + to_string(args[1]) + ", " + r_si2 + ");").
+        }
         return.
     }
     if op == "UnOp" {
@@ -10149,7 +10816,7 @@ fn ir_c_emit_op(&mut p: P, &mut ir: IrMod, &mut cg: Cg, oid: Integer) {
     }
     if op == "MethodBuiltin" {
         let mcall = ir_emit_c_method(p, ir, oid).
-        let c_is_void = (ty == "Unit" || sval == "push" || (sval2 == "Map<String,Integer>" && sval == "insert")).
+        let c_is_void = (ty == "Unit" || sval == "push" || (is_map_type(Clone sval2) && sval == "insert")).
         if c_is_void {
             cg_line(cg, mcall + ";").
         } else {
@@ -10165,7 +10832,9 @@ fn ir_c_emit_op(&mut p: P, &mut ir: IrMod, &mut cg: Cg, oid: Integer) {
         let et_ix = Clone sval.
         let o_ix = "_r" + to_string(args[0]).
         let i_ix = "_r" + to_string(args[1]).
-        if et_ix == "String" || is_int_elem(Clone et_ix) {
+        if et_ix == "Float" {
+            cg_line(cg, "_r" + to_string(dst) + " = syla_unbox_f64(syla_ptrlist_at(" + o_ix + ", " + i_ix + "));").
+        } else if et_ix == "String" || is_int_elem(Clone et_ix) {
             cg_line(cg, "_r" + to_string(dst) + " = (" + c_type(p, Clone ty) + ")" + list_at(et_ix) + "(" + o_ix + ", " + i_ix + ");").
         } else {
             cg_line(cg, "_r" + to_string(dst) + " = (" + c_type(p, Clone et_ix) + ")" + list_at(et_ix) + "(" + o_ix + ", " + i_ix + ");").
@@ -10184,12 +10853,15 @@ fn ir_c_emit_op(&mut p: P, &mut ir: IrMod, &mut cg: Cg, oid: Integer) {
         } else {
             Let mutable lcall be list_of(Clone et_cl) + "(" + to_string(len(args)).
             let use_int = is_int_elem(Clone et_cl).
-            let use_ptr = (!use_int && et_cl != "String").
+            let use_f64 = (et_cl == "Float").
+            let use_ptr = (!use_int && !use_f64 && et_cl != "String").
             Let mutable li be 0.
             while li != len(args) {
                 let la2 = "_r" + to_string(args[li]).
                 if use_int {
                     lcall = lcall + ", (long long)" + la2.
+                } else if use_f64 {
+                    lcall = lcall + ", syla_box_f64(" + la2 + ")".
                 } else if use_ptr {
                     lcall = lcall + ", (void*)" + la2.
                 } else {
@@ -10254,7 +10926,9 @@ fn ir_c_emit_op(&mut p: P, &mut ir: IrMod, &mut cg: Cg, oid: Integer) {
     }
     if op == "ListAt" {
         let la_s = list_at(Clone sval) + "(_r" + to_string(args[0]) + ", _r" + to_string(args[1]) + ")".
-        if sval == "String" || is_int_elem(Clone sval) {
+        if sval == "Float" {
+            cg_line(cg, "_r" + to_string(dst) + " = syla_unbox_f64(" + la_s + ");").
+        } else if sval == "String" || is_int_elem(Clone sval) {
             cg_line(cg, "_r" + to_string(dst) + " = (" + c_type(p, Clone ty) + ")" + la_s + ";").
         } else {
             cg_line(cg, "_r" + to_string(dst) + " = (" + c_type(p, Clone ty) + ")" + la_s + ";").
@@ -10997,13 +11671,16 @@ fn compile_main() -> Integer {
     Let mutable path be "".
     Let mutable no_opt be false.
     Let mutable emit_ir be false.
+    Let mutable run_tests_flag be 0.
     Let mutable ai be 0.
-    while ai < len(args) {
+    while ai != len(args) {
         let a = Clone args[ai].
         if a == "--no-opt" {
             no_opt = true.
         } else if a == "--emit-ir" {
             emit_ir = true.
+        } else if a == "--test" {
+            run_tests_flag = 1.
         } else if path == "" {
             path = a.
         }
@@ -11050,6 +11727,7 @@ fn compile_main() -> Integer {
         End.
         p = p2.
     }
+    p.run_tests = run_tests_flag.
     parse_prog(Mutably borrow p).
     resolve_defs(Mutably borrow p).
     check_prog(Mutably borrow p).

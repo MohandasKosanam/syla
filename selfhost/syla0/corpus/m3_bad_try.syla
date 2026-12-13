@@ -1,0 +1,7 @@
+Edition 2026.
+
+fn bad_try() -> Integer {
+    let x: Option<Integer> = Some(1).
+    let v = x?.
+    return v.
+}

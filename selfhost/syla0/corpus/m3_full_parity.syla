@@ -1,0 +1,89 @@
+Edition 2026.
+
+Define function add_ints(a: Integer, b: Integer) returning Integer:
+    Return a plus b.
+End.
+
+Define record ScoreBox with
+    points: Integer
+End.
+
+fn safe_div(a: Integer, b: Integer) -> Result<Integer, String> {
+    if b == 0 {
+        return Err("zero").
+    }
+    return Ok(a / b).
+}
+
+fn double_div(a: Integer, b: Integer) -> Result<Integer, String> {
+    let q = safe_div(a, b)?.
+    return Ok(q * 2).
+}
+
+fn half_even(n: Integer) -> Option<Integer> {
+    if n % 2 != 0 {
+        return None.
+    }
+    return Some(n / 2).
+}
+
+fn quarter_even(n: Integer) -> Option<Integer> {
+    let h = half_even(n)?.
+    let q = half_even(h)?.
+    return Some(q).
+}
+
+Test "inline parity smoke":
+    Assert add_ints(2, 3) == 5.
+End.
+
+Let price be 12.
+Let qty be 5.
+Calculate total as price multiplied by qty.
+Print to_string(total).
+If total is greater than or equal to 60 and total is not equal to 99 then
+    Print "eng_ok".
+else
+    Print "eng_bad".
+End.
+
+Let mutable sum_rng be 0.
+For i from 1 to 5 inclusive do:
+    Set sum_rng to sum_rng plus i.
+End.
+Yield to_string(sum_rng).
+
+Let mutable rep_cnt be 0.
+Repeat 4 times do:
+    rep_cnt += 3.
+End.
+Yield to_string(rep_cnt).
+
+Yield to_string(double_div(20, 4).unwrap_or(-1)).
+Yield to_string(double_div(20, 0).is_err()).
+Yield to_string(quarter_even(12).unwrap_or(-1)).
+Yield to_string(quarter_even(10).is_none()).
+
+Let mutable gm: Map<Integer, String> be Map::new().
+gm.insert(2, "two").
+gm.insert(1, "one").
+Yield gm.get(2).unwrap_or("miss").
+Yield gm.remove(1).unwrap_or("miss").
+Yield to_string(gm.len()).
+
+Let fm: Map<String, Float> = {"pi": 3.5, "half": 0.5}.
+Yield to_string(fm.get("pi").unwrap_or(0.0)).
+
+Let mutable fs: Set<Float> be Set::new().
+let s1 = fs.insert(1.5).
+let s2 = fs.insert(1.5).
+Yield to_string(s1) + "," + to_string(s2) + "," + to_string(fs.contains(1.5)).
+
+Let mutable fls: List<Float> be [1.25, 2.5].
+fls.push(3.75).
+fls[0] = 0.5.
+Let mutable fsum be 0.0.
+for each fv in fls do:
+    fsum = fsum + fv.
+End.
+Yield to_string(fsum).

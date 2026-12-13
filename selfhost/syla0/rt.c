@@ -666,6 +666,20 @@ long long syla_resint_unwrap_or(SylaChoice *r, long long dflt) {
     return dflt;
 }
 
+double syla_resf64_unwrap_or(SylaChoice *r, double dflt) {
+    if (syla_is_choice(r, syla_str("Ok"))) {
+        return *(double *)syla_choice_field(r, 0);
+    }
+    return dflt;
+}
+
+void *syla_resptr_unwrap_or(SylaChoice *r, void *dflt) {
+    if (syla_is_choice(r, syla_str("Ok"))) {
+        return syla_choice_field(r, 0);
+    }
+    return dflt;
+}
+
 long long syla_optint_unwrap_or(SylaChoice *o, long long dflt) {
     if (syla_is_choice(o, syla_str("Some"))) {
         return *(long long *)syla_choice_field(o, 0);
@@ -1230,4 +1244,193 @@ void *syla_ffi_sym(SylaStr *lib, SylaStr *sym) {
         exit(1);
     }
     return fn;
+}
+
+/* ---------- general Map<K, V> and Set<T> (Phase M3) ---------- */
+static unsigned long long syla_gen_hash(long long kind, void *k) {
+    if (kind == 1) return syla_fnv1a((SylaStr *)k);
+    unsigned long long h = 14695981039346656037ULL;
+    unsigned long long v = 0;
+    if (kind == 0 || kind == 2) {
+        if (k) memcpy(&v, k, sizeof(v));
+    } else {
+        v = (unsigned long long)(size_t)k;
+    }
+    for (int i = 0; i < 8; i++) {
+        h ^= (v & 0xffULL);
+        h *= 1099511628211ULL;
+        v >>= 8;
+    }
+    return h;
+}
+
+static int syla_gen_eq(long long kind, void *a, void *b) {
+    if (kind == 1) return syla_eq_str((SylaStr *)a, (SylaStr *)b);
+    if (kind == 0) return syla_unbox_int(a) == syla_unbox_int(b);
+    if (kind == 2) return syla_unbox_f64(a) == syla_unbox_f64(b);
+    return a == b;
+}
+
+static void syla_genmap_rehash(SylaGenMap *m, long long nb) {
+    long long *buckets = (long long *)syla_alloc((long long)(sizeof(long long) * (size_t)nb));
+    memset(buckets, 0, sizeof(long long) * (size_t)nb);
+    unsigned long long mask = (unsigned long long)(nb - 1);
+    for (long long i = 0; i < m->len; i++) {
+        unsigned long long pos = syla_gen_hash(m->k_kind, m->keys[i]) & mask;
+        while (buckets[pos] > 0) pos = (pos + 1ULL) & mask;
+        buckets[pos] = i + 1;
+    }
+    m->buckets = buckets;
+    m->bcap = nb;
+}
+
+static void syla_genmap_grow(SylaGenMap *m) {
+    if (m->len >= m->cap) {
+        long long ncap = m->cap ? m->cap * 2 : 16;
+        void **nk = (void **)syla_alloc((long long)(sizeof(void *) * (size_t)ncap));
+        void **nv = (void **)syla_alloc((long long)(sizeof(void *) * (size_t)ncap));
+        if (m->keys && m->len > 0) memcpy(nk, m->keys, sizeof(void *) * (size_t)m->len);
+        if (m->vals && m->len > 0) memcpy(nv, m->vals, sizeof(void *) * (size_t)m->len);
+        m->keys = nk;
+        m->vals = nv;
+        m->cap = ncap;
+    }
+    if (m->bcap == 0 || (m->len + 1) * 2 >= m->bcap) {
+        long long nb = m->bcap ? m->bcap * 2 : 32;
+        syla_genmap_rehash(m, nb);
+    }
+}
+
+static long long syla_genmap_find(SylaGenMap *m, void *k) {
+    if (!m || m->len == 0 || m->bcap == 0) return -1;
+    unsigned long long mask = (unsigned long long)(m->bcap - 1);
+    unsigned long long pos = syla_gen_hash(m->k_kind, k) & mask;
+    for (;;) {
+        long long b = m->buckets[pos];
+        if (b == 0) return -1;
+        long long idx = b - 1;
+        if (syla_gen_eq(m->k_kind, m->keys[idx], k)) return idx;
+        pos = (pos + 1ULL) & mask;
+    }
+}
+
+SylaGenMap *syla_genmap_new(long long k_kind) {
+    SylaGenMap *m = (SylaGenMap *)syla_alloc(sizeof(SylaGenMap));
+    m->keys = NULL;
+    m->vals = NULL;
+    m->buckets = NULL;
+    m->len = 0;
+    m->cap = 0;
+    m->bcap = 0;
+    m->k_kind = k_kind;
+    return m;
+}
+long long syla_genmap_len(SylaGenMap *m) { return m ? m->len : 0; }
+int syla_genmap_is_empty(SylaGenMap *m) { return !m || m->len == 0; }
+int syla_genmap_contains_key(SylaGenMap *m, void *k) { return syla_genmap_find(m, k) >= 0; }
+SylaChoice *syla_genmap_get(SylaGenMap *m, void *k) {
+    long long i = syla_genmap_find(m, k);
+    if (i < 0) return syla_new_choice(syla_str("None"), syla_ptrlist_new());
+    return syla_new_choice(syla_str("Some"), syla_ptrlist_of(1, m->vals[i]));
+}
+void syla_genmap_insert(SylaGenMap *m, void *k, void *v) {
+    long long i = syla_genmap_find(m, k);
+    if (i >= 0) { m->vals[i] = v; return; }
+    syla_genmap_grow(m);
+    long long idx = m->len;
+    m->keys[idx] = k;
+    m->vals[idx] = v;
+    m->len = idx + 1;
+    unsigned long long mask = (unsigned long long)(m->bcap - 1);
+    unsigned long long pos = syla_gen_hash(m->k_kind, k) & mask;
+    while (m->buckets[pos] > 0) pos = (pos + 1ULL) & mask;
+    m->buckets[pos] = idx + 1;
+}
+SylaChoice *syla_genmap_remove(SylaGenMap *m, void *k) {
+    long long i = syla_genmap_find(m, k);
+    if (i < 0) return syla_new_choice(syla_str("None"), syla_ptrlist_new());
+    SylaChoice *out = syla_new_choice(syla_str("Some"), syla_ptrlist_of(1, m->vals[i]));
+    for (long long j = i; j + 1 < m->len; j++) {
+        m->keys[j] = m->keys[j + 1];
+        m->vals[j] = m->vals[j + 1];
+    }
+    m->len = m->len - 1;
+    if (m->bcap > 0) syla_genmap_rehash(m, m->bcap);
+    return out;
+}
+SylaStrList *syla_genmap_keys_str(SylaGenMap *m) {
+    SylaStrList *out = syla_strlist_new();
+    for (long long i = 0; i < (m ? m->len : 0); i++) syla_strlist_push(out, (SylaStr *)m->keys[i]);
+    return out;
+}
+SylaIntList *syla_genmap_keys_int(SylaGenMap *m) {
+    SylaIntList *out = syla_intlist_new();
+    for (long long i = 0; i < (m ? m->len : 0); i++) syla_intlist_push(out, syla_unbox_int(m->keys[i]));
+    return out;
+}
+SylaPtrList *syla_genmap_keys_ptr(SylaGenMap *m) {
+    SylaPtrList *out = syla_ptrlist_new();
+    for (long long i = 0; i < (m ? m->len : 0); i++) syla_ptrlist_push(out, m->keys[i]);
+    return out;
+}
+SylaStrList *syla_genmap_vals_str(SylaGenMap *m) {
+    SylaStrList *out = syla_strlist_new();
+    for (long long i = 0; i < (m ? m->len : 0); i++) syla_strlist_push(out, (SylaStr *)m->vals[i]);
+    return out;
+}
+SylaIntList *syla_genmap_vals_int(SylaGenMap *m) {
+    SylaIntList *out = syla_intlist_new();
+    for (long long i = 0; i < (m ? m->len : 0); i++) syla_intlist_push(out, syla_unbox_int(m->vals[i]));
+    return out;
+}
+SylaPtrList *syla_genmap_vals_ptr(SylaGenMap *m) {
+    SylaPtrList *out = syla_ptrlist_new();
+    for (long long i = 0; i < (m ? m->len : 0); i++) syla_ptrlist_push(out, m->vals[i]);
+    return out;
+}
+SylaPtrList *syla_genmap_entries(SylaGenMap *m) {
+    SylaPtrList *out = syla_ptrlist_new();
+    for (long long i = 0; i < (m ? m->len : 0); i++) {
+        SylaPtrList *pair = syla_ptrlist_of(2, m->keys[i], m->vals[i]);
+        syla_ptrlist_push(out, (void *)pair);
+    }
+    return out;
+}
+
+SylaGenSet *syla_genset_new(long long kind) {
+    SylaGenSet *s = (SylaGenSet *)syla_alloc(sizeof(SylaGenSet));
+    s->items = syla_ptrlist_new();
+    s->kind = kind;
+    return s;
+}
+long long syla_genset_len(SylaGenSet *s) { return s ? s->items->len : 0; }
+int syla_genset_is_empty(SylaGenSet *s) { return !s || s->items->len == 0; }
+int syla_genset_contains(SylaGenSet *s, void *v) {
+    if (!s) return 0;
+    for (long long i = 0; i < s->items->len; i++) {
+        if (syla_gen_eq(s->kind, s->items->p[i], v)) return 1;
+    }
+    return 0;
+}
+int syla_genset_insert(SylaGenSet *s, void *v) {
+    if (syla_genset_contains(s, v)) return 0;
+    syla_ptrlist_push(s->items, v);
+    return 1;
+}
+int syla_genset_remove(SylaGenSet *s, void *v) {
+    if (!s) return 0;
+    for (long long i = 0; i < s->items->len; i++) {
+        if (syla_gen_eq(s->kind, s->items->p[i], v)) {
+            for (long long j = i; j + 1 < s->items->len; j++) s->items->p[j] = s->items->p[j + 1];
+            s->items->len -= 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+SylaPtrList *syla_genset_to_list(SylaGenSet *s) {
+    SylaPtrList *out = syla_ptrlist_new();
+    if (!s) return out;
+    for (long long i = 0; i < s->items->len; i++) syla_ptrlist_push(out, s->items->p[i]);
+    return out;
 }

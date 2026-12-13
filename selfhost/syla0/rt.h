@@ -190,6 +190,8 @@ double syla_unbox_f64(void *p);
 /* ---------- results / options ---------- */
 SylaStr *syla_resstr_unwrap_or(SylaChoice *r, SylaStr *dflt);
 long long syla_resint_unwrap_or(SylaChoice *r, long long dflt);
+double syla_resf64_unwrap_or(SylaChoice *r, double dflt);
+void *syla_resptr_unwrap_or(SylaChoice *r, void *dflt);
 long long syla_optint_unwrap_or(SylaChoice *o, long long dflt);
 SylaStr *syla_optstr_unwrap_or(SylaChoice *o, SylaStr *dflt);
 double syla_optf64_unwrap_or(SylaChoice *o, double dflt);
@@ -222,5 +224,44 @@ long long syla_bytes_len(SylaBytes *b);
 /* ---------- foreign function interface (Phase G) ---------- */
 SylaStr *syla_str_from_cstr(const char *p);
 void *syla_ffi_sym(SylaStr *lib, SylaStr *sym);
+
+/* ---------- general Map<K, V> and Set<T> (Phase M3) ---------- */
+typedef struct {
+    void **keys;
+    void **vals;
+    long long *buckets;
+    long long len;
+    long long cap;
+    long long bcap;
+    long long k_kind; /* 0=int/bool/char boxed, 1=SylaStr*, 2=float boxed, 3=ptr */
+} SylaGenMap;
+
+SylaGenMap *syla_genmap_new(long long k_kind);
+long long syla_genmap_len(SylaGenMap *m);
+int syla_genmap_is_empty(SylaGenMap *m);
+int syla_genmap_contains_key(SylaGenMap *m, void *k);
+SylaChoice *syla_genmap_get(SylaGenMap *m, void *k);
+void syla_genmap_insert(SylaGenMap *m, void *k, void *v);
+SylaChoice *syla_genmap_remove(SylaGenMap *m, void *k);
+SylaStrList *syla_genmap_keys_str(SylaGenMap *m);
+SylaIntList *syla_genmap_keys_int(SylaGenMap *m);
+SylaPtrList *syla_genmap_keys_ptr(SylaGenMap *m);
+SylaStrList *syla_genmap_vals_str(SylaGenMap *m);
+SylaIntList *syla_genmap_vals_int(SylaGenMap *m);
+SylaPtrList *syla_genmap_vals_ptr(SylaGenMap *m);
+SylaPtrList *syla_genmap_entries(SylaGenMap *m);
+
+typedef struct {
+    SylaPtrList *items;
+    long long kind;
+} SylaGenSet;
+
+SylaGenSet *syla_genset_new(long long kind);
+long long syla_genset_len(SylaGenSet *s);
+int syla_genset_is_empty(SylaGenSet *s);
+int syla_genset_contains(SylaGenSet *s, void *v);
+int syla_genset_insert(SylaGenSet *s, void *v);
+int syla_genset_remove(SylaGenSet *s, void *v);
+SylaPtrList *syla_genset_to_list(SylaGenSet *s);
 
 #endif /* SYLA0_RT_H */
