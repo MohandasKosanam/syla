@@ -944,4 +944,196 @@ mod tests {
         assert!(wat.contains("call_indirect"));
         assert!(wat.contains("syla_yield_str"));
     }
+
+    fn run_wasm_in_node(wasm: &[u8]) -> Result<Vec<String>, String> {
+        use std::process::Command;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("syla_wasm_unit_{}_{}", std::process::id(), nanos));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let wasm_path = dir.join("prog.wasm");
+        let js_path = dir.join("runner.js");
+        std::fs::write(&wasm_path, wasm).map_err(|e| e.to_string())?;
+        let runner = r#"
+const fs = require('fs');
+const bytes = fs.readFileSync(process.argv[2]);
+let mem;
+const out = [];
+const imports = {
+  env: {
+    syla_yield_i64(v) { out.push(String(v)); },
+    syla_yield_f64(v) { out.push(String(v)); },
+    syla_yield_bool(v) { out.push(v ? 'true' : 'false'); },
+    syla_yield_str(ptr, len) {
+      const buf = new Uint8Array(mem.buffer, ptr >>> 0, len >>> 0);
+      out.push(new TextDecoder('utf8').decode(buf));
+    }
+  }
+};
+WebAssembly.instantiate(bytes, imports).then(({ instance }) => {
+  mem = instance.exports.memory;
+  instance.exports._start();
+  process.stdout.write(JSON.stringify(out));
+}).catch(err => {
+  process.stderr.write(String(err));
+  process.exit(1);
+});
+"#;
+        std::fs::write(&js_path, runner).map_err(|e| e.to_string())?;
+        let output = Command::new("node")
+            .args([js_path.to_str().unwrap(), wasm_path.to_str().unwrap()])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&dir);
+        if output.status.success() {
+            let txt = String::from_utf8_lossy(&output.stdout);
+            let inner = txt.trim();
+            // Simple JSON array parser over emitted string tokens for unit check.
+            Ok(vec![inner.to_string()])
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).to_string())
+        }
+    }
+
+    #[test]
+    fn wasm_reactive_dynamic_signals_and_cycle_trap_execute_in_node() {
+        // Test dynamic branch switching (Boolean + String), diamond recomputation, dispose, and cycle trap.
+        let compute_branch = IrFunction {
+            name: "compute_branch".into(),
+            params: vec![],
+            num_captures: 3, // [flag_sig, left_sig, right_sig]
+            num_regs: 8,
+            blocks: vec![
+                BasicBlock {
+                    id: 0,
+                    instrs: vec![IrInstr::Call {
+                        dst: 3,
+                        callee: CallTarget::Named("reactive::get".into()),
+                        args: vec![0],
+                    }],
+                    terminator: Terminator::Branch {
+                        cond: 3,
+                        then_bb: 1,
+                        else_bb: 2,
+                    },
+                },
+                BasicBlock {
+                    id: 1,
+                    instrs: vec![IrInstr::Call {
+                        dst: 4,
+                        callee: CallTarget::Named("reactive::get".into()),
+                        args: vec![1],
+                    }],
+                    terminator: Terminator::Return(Some(4)),
+                },
+                BasicBlock {
+                    id: 2,
+                    instrs: vec![IrInstr::Call {
+                        dst: 4,
+                        callee: CallTarget::Named("reactive::get".into()),
+                        args: vec![2],
+                    }],
+                    terminator: Terminator::Return(Some(4)),
+                },
+            ],
+        };
+        let ir = sample_ir_module(
+            vec![BasicBlock {
+                id: 0,
+                instrs: vec![
+                    IrInstr::LoadConst { dst: 0, value: IrConst::Bool(true) },
+                    IrInstr::Call { dst: 1, callee: CallTarget::Named("reactive::cell".into()), args: vec![0] },
+                    IrInstr::LoadConst { dst: 2, value: IrConst::String("L1".into()) },
+                    IrInstr::Call { dst: 3, callee: CallTarget::Named("reactive::cell".into()), args: vec![2] },
+                    IrInstr::LoadConst { dst: 4, value: IrConst::String("R1".into()) },
+                    IrInstr::Call { dst: 5, callee: CallTarget::Named("reactive::cell".into()), args: vec![4] },
+                    IrInstr::MakeClosure { dst: 6, fn_name: "compute_branch".into(), captures: vec![1, 3, 5] },
+                    IrInstr::Call { dst: 7, callee: CallTarget::Named("reactive::computed".into()), args: vec![6] },
+                    IrInstr::Call { dst: 8, callee: CallTarget::Named("reactive::get".into()), args: vec![7] },
+                    IrInstr::Yield { src: 8 },
+                    // Switch branch flag -> false (now tracks right_sig!)
+                    IrInstr::LoadConst { dst: 9, value: IrConst::Bool(false) },
+                    IrInstr::Call { dst: 10, callee: CallTarget::Named("reactive::set".into()), args: vec![1, 9] },
+                    IrInstr::Call { dst: 8, callee: CallTarget::Named("reactive::get".into()), args: vec![7] },
+                    IrInstr::Yield { src: 8 },
+                    // Update right_sig -> "R2"
+                    IrInstr::LoadConst { dst: 11, value: IrConst::String("R2".into()) },
+                    IrInstr::Call { dst: 10, callee: CallTarget::Named("reactive::set".into()), args: vec![5, 11] },
+                    IrInstr::Call { dst: 8, callee: CallTarget::Named("reactive::get".into()), args: vec![7] },
+                    IrInstr::Yield { src: 8 },
+                    IrInstr::Call { dst: 10, callee: CallTarget::Named("reactive::dispose".into()), args: vec![7] },
+                ],
+                terminator: Terminator::Return(Some(10)),
+            }],
+            vec![compute_branch],
+        );
+        let wasm = emit_wasm_binary(&ir);
+        let out = run_wasm_in_node(&wasm).expect("WASM dynamic Signal execution failed");
+        assert_eq!(out[0], r#"["L1","R1","R2"]"#);
+
+        // Self-referential computed signal must trap on cycle detection
+        let cycle_fn = IrFunction {
+            name: "cycle_fn".into(),
+            params: vec![],
+            num_captures: 1, // box list containing signal handle
+            num_regs: 4,
+            blocks: vec![BasicBlock {
+                id: 0,
+                instrs: vec![
+                    IrInstr::LoadConst { dst: 1, value: IrConst::Int(0) },
+                    IrInstr::GetIndex { dst: 2, obj: 0, index: 1 },
+                    IrInstr::Call { dst: 3, callee: CallTarget::Named("reactive::get".into()), args: vec![2] },
+                ],
+                terminator: Terminator::Return(Some(3)),
+            }],
+        };
+        let cycle_ir = sample_ir_module(
+            vec![BasicBlock {
+                id: 0,
+                instrs: vec![
+                    IrInstr::LoadConst { dst: 1, value: IrConst::Int(0) },
+                    IrInstr::Call { dst: 0, callee: CallTarget::Named("reactive::cell".into()), args: vec![1] },
+                    IrInstr::MakeList { dst: 2, items: vec![0] },
+                    IrInstr::MakeClosure { dst: 3, fn_name: "cycle_fn".into(), captures: vec![2] },
+                    IrInstr::Call { dst: 4, callee: CallTarget::Named("reactive::computed".into()), args: vec![3] },
+                    IrInstr::SetIndex { obj: 2, index: 1, value: 4 },
+                    IrInstr::Call { dst: 5, callee: CallTarget::Named("reactive::get".into()), args: vec![4] },
+                ],
+                terminator: Terminator::Return(Some(5)),
+            }],
+            vec![cycle_fn],
+        );
+        let cycle_wasm = emit_wasm_binary(&cycle_ir);
+        let res = run_wasm_in_node(&cycle_wasm);
+        assert!(res.is_err(), "WASM reactive cycle must trap cleanly");
+    }
+
+    #[test]
+    fn wasm_cooperative_async_executes_in_node() {
+        let ir = sample_ir_module(
+            vec![BasicBlock {
+                id: 0,
+                instrs: vec![
+                    IrInstr::Call { dst: 0, callee: CallTarget::Named("FutureExecutor::new".into()), args: vec![] },
+                    IrInstr::LoadConst { dst: 1, value: IrConst::Int(1) },
+                    IrInstr::Call { dst: 2, callee: CallTarget::Named("Channel::bounded".into()), args: vec![1] },
+                    IrInstr::CallMethod { dst: 3, receiver: 2, method: "recv_async".into(), args: vec![] },
+                    IrInstr::CallMethod { dst: 4, receiver: 0, method: "spawn".into(), args: vec![3] },
+                    IrInstr::LoadConst { dst: 5, value: IrConst::Int(77) },
+                    IrInstr::CallMethod { dst: 6, receiver: 2, method: "send_async".into(), args: vec![5] },
+                    IrInstr::CallMethod { dst: 7, receiver: 0, method: "spawn".into(), args: vec![6] },
+                    IrInstr::Call { dst: 8, callee: CallTarget::Named("async::join".into()), args: vec![4, 7] },
+                    IrInstr::CallMethod { dst: 9, receiver: 0, method: "block_on".into(), args: vec![8] },
+                    IrInstr::GetField { dst: 10, obj: 9, field: "0".into() },
+                    IrInstr::UnwrapOrReturn { dst: 11, src: 10 },
+                    IrInstr::Yield { src: 11 },
+                ],
+                terminator: Terminator::Return(Some(11)),
+            }],
+            vec![],
+        );
+        let wasm = emit_wasm_binary(&ir);
+        let out = run_wasm_in_node(&wasm).expect("WASM async execution failed");
+        assert_eq!(out[0], r#"["77"]"#);
+    }
 }

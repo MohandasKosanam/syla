@@ -437,7 +437,7 @@ end.
     );
     assert!(!run_wasm_single_threaded(&full_send, &dir, "full_trap").status.success());
 
-    // Verify C99 rejects Channel::bounded explicitly at runtime/build cleanly (never silent corruption)
+    // Verify C99 executes bounded channels, backpressure/try_send, and closure with parity
     let c99_exe = dir.join(if cfg!(windows) { "c99_b.exe" } else { "c99_b" });
     let c99_build = Command::new(syla_bin())
         .args([
@@ -452,12 +452,16 @@ end.
         .expect("build c99");
     if c99_build.status.success() {
         let c99_run = Command::new(&c99_exe).output().expect("run c99");
-        assert!(!c99_run.status.success());
-        let cerr = String::from_utf8_lossy(&c99_run.stderr);
         assert!(
-            cerr.contains("Unsupported builtin in C99 backend"),
-            "expected explicit C99 rejection, got: {}",
-            cerr
+            c99_run.status.success(),
+            "c99 bounded channel run failed: {}",
+            String::from_utf8_lossy(&c99_run.stderr)
+        );
+        assert_eq!(out_lines(&c99_run), expected);
+    } else if std::env::var("SYLA_REQUIRE_CC").as_deref() == Ok("1") {
+        panic!(
+            "SYLA_REQUIRE_CC=1 but C99 build failed:\n{}",
+            String::from_utf8_lossy(&c99_build.stderr)
         );
     }
 

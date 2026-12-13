@@ -2,14 +2,19 @@
 
 pub mod bytecode;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 use syla_ast::{BinaryOp, UnaryOp};
 use syla_ir::{CallTarget, CastKind, IrConst, IrFunction, IrInstr, IrModule, Terminator};
 use syla_stdlib::{
-    RuntimePolicy, SylaTaskScope, TaskHandle, Value, call_builtin, compare_values,
-    current_cancel_token, enter_cancel_token, make_err, make_none, make_ok, make_some,
-    set_contains_val, set_insert_val, set_remove_val, set_to_list_val, try_acquire_task_slot,
+    FutureKind, PollSendResult, RuntimePolicy, SylaExecutorInner, SylaFuture, SylaFutureExecutor,
+    SylaTaskScope, SylaWaker, SylaWakerInner, TaskHandle, Value, active_task_count, call_builtin,
+    compare_values, current_cancel_token, current_executor, enter_cancel_token, enter_executor,
+    make_err, make_none, make_ok, make_poll_pending, make_poll_ready, make_some, set_contains_val,
+    set_insert_val, set_remove_val, set_to_list_val, try_acquire_task_slot,
 };
 use syla_types::Capability;
 
@@ -127,11 +132,13 @@ struct ReactiveCompute {
 /// One node in the VM reactive graph.
 struct ReactiveNode {
     value: Value,
+    explicit_dep: Option<u64>,
     compute: Option<ReactiveCompute>,
     deps: Vec<u64>,
     dependents: Vec<u64>,
     dirty: bool,
     evaluating: bool,
+    disposed: bool,
 }
 
 /// Runtime-managed reactive dependency graph. Every node has at most one
@@ -143,16 +150,40 @@ struct ReactiveGraph {
     next_id: u64,
 }
 
-fn reactive_int(value: Option<&Value>, op: &str) -> Result<i64, String> {
-    match value.map(Value::deref_inner) {
-        Some(Value::Int(i)) => Ok(i),
-        Some(other) => Err(format!(
-            "`{}` expected an Integer argument, found `{}`",
-            op,
-            other.type_name()
-        )),
-        None => Err(format!("`{}` is missing an argument", op)),
+thread_local! {
+    static REACTIVE_EVAL_STACK: RefCell<Vec<Vec<u64>>> = const { RefCell::new(Vec::new()) };
+}
+
+struct ReactiveEvalGuard<'a> {
+    graph: &'a Mutex<ReactiveGraph>,
+    id: u64,
+    active: bool,
+}
+
+impl<'a> Drop for ReactiveEvalGuard<'a> {
+    fn drop(&mut self) {
+        if self.active {
+            REACTIVE_EVAL_STACK.with(|s| {
+                let mut st = s.borrow_mut();
+                let _ = st.pop();
+            });
+            if let Ok(mut g) = self.graph.lock()
+                && let Some(n) = g.nodes.get_mut(&self.id)
+            {
+                n.evaluating = false;
+            }
+        }
     }
+}
+
+fn record_reactive_read(id: u64) {
+    REACTIVE_EVAL_STACK.with(|s| {
+        if let Some(frame) = s.borrow_mut().last_mut()
+            && !frame.contains(&id)
+        {
+            frame.push(id);
+        }
+    });
 }
 
 fn reactive_signal_id(value: Option<&Value>, op: &str) -> Result<u64, String> {
@@ -611,6 +642,51 @@ impl Vm {
             }
             return body_res.map(make_ok);
         }
+        if name == "__async_make_future" {
+            let Some(Value::Closure { fn_name, captures }) = args.first().map(Value::deref_inner) else {
+                return Err("`__async_make_future` expects a poll function closure".into());
+            };
+            let arg_items = match args.get(1).map(Value::deref_inner) {
+                Some(Value::List(l)) => l.lock().unwrap().clone(),
+                _ => Vec::new(),
+            };
+            let num_regs = match args.get(2).map(Value::deref_inner) {
+                Some(Value::Int(n)) if n >= 0 => n as usize,
+                _ => arg_items.len(),
+            };
+            let frame_len = num_regs.max(arg_items.len());
+            let mut frame = Vec::with_capacity(frame_len);
+            frame.extend(arg_items);
+            while frame.len() < frame_len {
+                frame.push(Value::Unit);
+            }
+            let state = Value::List(Arc::new(Mutex::new(vec![
+                Value::Int(0),
+                Value::List(Arc::new(Mutex::new(frame))),
+                Value::Unit,
+            ])));
+            return Ok(Value::Future(SylaFuture::new(FutureKind::StateMachine {
+                poll_fn: fn_name,
+                captures,
+                state,
+            })));
+        }
+        if name == "async::block_on" {
+            let Some(Value::Future(fut)) = args.first().map(Value::deref_inner) else {
+                return Err("`async::block_on` expects a Future".into());
+            };
+            let exec = SylaExecutorInner::new();
+            return self.executor_block_on(&exec, fut, depth + 1);
+        }
+        if name == "async::spawn" {
+            let Some(Value::Future(fut)) = args.first().map(Value::deref_inner) else {
+                return Err("`async::spawn` expects a Future".into());
+            };
+            if let Some(exec) = current_executor() {
+                return Ok(Value::Future(exec.spawn_future(fut)));
+            }
+            return Ok(Value::Future(fut));
+        }
         if name.starts_with("reactive::") {
             return self.dispatch_reactive(name, args, depth);
         }
@@ -645,19 +721,24 @@ impl Vm {
     ) -> Result<Value, String> {
         match name {
             "reactive::cell" => {
-                let initial = reactive_int(args.first(), name)?;
+                let initial = args
+                    .first()
+                    .ok_or_else(|| "`reactive::cell` is missing an argument".to_string())?
+                    .deep_clone();
                 let mut graph = self.reactive.lock().unwrap();
                 let id = graph.next_id;
                 graph.next_id += 1;
                 graph.nodes.insert(
                     id,
                     ReactiveNode {
-                        value: Value::Int(initial),
+                        value: initial,
+                        explicit_dep: None,
                         compute: None,
                         deps: Vec::new(),
                         dependents: Vec::new(),
                         dirty: false,
                         evaluating: false,
+                        disposed: false,
                     },
                 );
                 Ok(Value::Signal(id))
@@ -668,20 +749,20 @@ impl Vm {
             }
             "reactive::set" => {
                 let id = reactive_signal_id(args.first(), name)?;
-                let value = reactive_int(args.get(1), name)?;
-                let known = {
+                let value = args
+                    .get(1)
+                    .ok_or_else(|| "`reactive::set` is missing a value argument".to_string())?
+                    .deep_clone();
+                {
                     let mut graph = self.reactive.lock().unwrap();
-                    match graph.nodes.get_mut(&id) {
-                        Some(node) => {
-                            node.value = Value::Int(value);
-                            node.dirty = false;
-                            true
-                        }
-                        None => false,
+                    let Some(node) = graph.nodes.get_mut(&id) else {
+                        return Err(format!("Reactive signal {} does not exist", id));
+                    };
+                    if node.disposed {
+                        return Err(format!("Reactive signal {} has been disposed", id));
                     }
-                };
-                if !known {
-                    return Err(format!("Reactive signal {} does not exist", id));
+                    node.value = value;
+                    node.dirty = false;
                 }
                 self.reactive_invalidate(id);
                 Ok(Value::Unit)
@@ -693,29 +774,30 @@ impl Vm {
                         fn_name,
                         captures,
                     },
-                    _ => {
-                        return Err(
-                            "`reactive::derive` requires a function of one Integer argument"
-                                .to_string(),
-                        )
-                    }
+                    _ => return Err("`reactive::derive` requires a function argument".to_string()),
                 };
                 let id = {
                     let mut graph = self.reactive.lock().unwrap();
-                    if !graph.nodes.contains_key(&dep) {
-                        return Err(format!("Reactive signal {} does not exist", dep));
+                    match graph.nodes.get(&dep) {
+                        None => return Err(format!("Reactive signal {} does not exist", dep)),
+                        Some(n) if n.disposed => {
+                            return Err(format!("Reactive signal {} has been disposed", dep))
+                        }
+                        _ => {}
                     }
                     let id = graph.next_id;
                     graph.next_id += 1;
                     graph.nodes.insert(
                         id,
                         ReactiveNode {
-                            value: Value::Int(0),
+                            value: Value::Unit,
+                            explicit_dep: Some(dep),
                             compute: Some(compute),
                             deps: vec![dep],
                             dependents: Vec::new(),
                             dirty: true,
                             evaluating: false,
+                            disposed: false,
                         },
                     );
                     if let Some(source) = graph.nodes.get_mut(&dep) {
@@ -726,25 +808,93 @@ impl Vm {
                 match self.reactive_get(id, depth) {
                     Ok(_) => Ok(Value::Signal(id)),
                     Err(e) => {
-                        let mut graph = self.reactive.lock().unwrap();
-                        graph.nodes.remove(&id);
-                        if let Some(source) = graph.nodes.get_mut(&dep) {
-                            source.dependents.retain(|d| *d != id);
-                        }
+                        self.cleanup_failed_reactive_node(id);
                         Err(e)
                     }
                 }
+            }
+            "reactive::computed" => {
+                let compute = match args.first().map(Value::deref_inner) {
+                    Some(Value::Closure { fn_name, captures }) => ReactiveCompute {
+                        fn_name,
+                        captures,
+                    },
+                    _ => return Err("`reactive::computed` requires a function argument".to_string()),
+                };
+                let id = {
+                    let mut graph = self.reactive.lock().unwrap();
+                    let id = graph.next_id;
+                    graph.next_id += 1;
+                    graph.nodes.insert(
+                        id,
+                        ReactiveNode {
+                            value: Value::Unit,
+                            explicit_dep: None,
+                            compute: Some(compute),
+                            deps: Vec::new(),
+                            dependents: Vec::new(),
+                            dirty: true,
+                            evaluating: false,
+                            disposed: false,
+                        },
+                    );
+                    id
+                };
+                match self.reactive_get(id, depth) {
+                    Ok(_) => Ok(Value::Signal(id)),
+                    Err(e) => {
+                        self.cleanup_failed_reactive_node(id);
+                        Err(e)
+                    }
+                }
+            }
+            "reactive::dispose" => {
+                let id = reactive_signal_id(args.first(), name)?;
+                let mut graph = self.reactive.lock().unwrap();
+                let old_deps = match graph.nodes.get_mut(&id) {
+                    Some(node) => {
+                        node.disposed = true;
+                        node.dirty = false;
+                        node.evaluating = false;
+                        node.compute = None;
+                        node.explicit_dep = None;
+                        node.value = Value::Unit;
+                        std::mem::take(&mut node.deps)
+                    }
+                    None => return Err(format!("Reactive signal {} does not exist", id)),
+                };
+                for dep in old_deps {
+                    if let Some(dnode) = graph.nodes.get_mut(&dep) {
+                        dnode.dependents.retain(|d| *d != id);
+                    }
+                }
+                Ok(Value::Unit)
             }
             other => Err(format!("Unknown reactive operation `{}`", other)),
         }
     }
 
-    /// Returns the value of a signal, evaluating its derivation if it is dirty.
+    fn cleanup_failed_reactive_node(&self, id: u64) {
+        let mut graph = self.reactive.lock().unwrap();
+        let deps = graph
+            .nodes
+            .remove(&id)
+            .map(|n| n.deps)
+            .unwrap_or_default();
+        for dep in deps {
+            if let Some(source) = graph.nodes.get_mut(&dep) {
+                source.dependents.retain(|d| *d != id);
+            }
+        }
+    }
+
+    /// Returns the value of a signal, evaluating its derivation if it is dirty
+    /// and tracking reads dynamically for automatic branch dependency rewiring.
     fn reactive_get(&self, id: u64, depth: usize) -> Result<Value, String> {
         if depth > 512 {
             return Err("Reactive evaluation depth exceeded (possible dependency cycle)".into());
         }
-        let (dirty, evaluating, has_compute, deps, compute, cached) = {
+        let (dirty, evaluating, disposed, has_compute, explicit_dep, old_deps, compute, cached) = {
             let graph = self.reactive.lock().unwrap();
             let node = graph
                 .nodes
@@ -753,17 +903,23 @@ impl Vm {
             (
                 node.dirty,
                 node.evaluating,
+                node.disposed,
                 node.compute.is_some(),
+                node.explicit_dep,
                 node.deps.clone(),
                 node.compute.clone(),
                 node.value.clone(),
             )
         };
+        if disposed {
+            return Err(format!("Reactive signal {} has been disposed", id));
+        }
         if evaluating {
             return Err(format!("Reactive dependency cycle detected at signal {}", id));
         }
         if !has_compute || !dirty {
-            return Ok(cached);
+            record_reactive_read(id);
+            return Ok(cached.deep_clone());
         }
         {
             let mut graph = self.reactive.lock().unwrap();
@@ -771,27 +927,71 @@ impl Vm {
                 node.evaluating = true;
             }
         }
-        let dep_values: Result<Vec<Value>, String> = deps
-            .iter()
-            .map(|dep| self.reactive_get(*dep, depth + 1))
-            .collect();
-        let result = match (compute, dep_values) {
-            (Some(compute), Ok(values)) => {
-                let mut call_args = compute.captures;
-                call_args.extend(values);
-                self.dispatch_call(&compute.fn_name, call_args, depth + 1)
-            }
-            (_, Err(e)) => Err(e),
-            (None, Ok(_)) => Err(format!("Reactive signal {} has no derivation", id)),
+        REACTIVE_EVAL_STACK.with(|s| s.borrow_mut().push(Vec::new()));
+        let mut guard = ReactiveEvalGuard {
+            graph: &self.reactive,
+            id,
+            active: true,
         };
+
+        let result = match (compute, explicit_dep) {
+            (Some(compute), Some(dep_id)) => match self.reactive_get(dep_id, depth + 1) {
+                Ok(dep_val) => {
+                    let mut call_args = compute.captures;
+                    call_args.push(dep_val);
+                    self.dispatch_call(&compute.fn_name, call_args, depth + 1)
+                }
+                Err(e) => Err(e),
+            },
+            (Some(compute), None) => {
+                self.dispatch_call(&compute.fn_name, compute.captures, depth + 1)
+            }
+            (None, _) => Err(format!("Reactive signal {} has no derivation", id)),
+        };
+
+        guard.active = false;
+        let recorded = REACTIVE_EVAL_STACK.with(|s| s.borrow_mut().pop().unwrap_or_default());
+        let mut new_deps = Vec::new();
+        if let Some(dep_id) = explicit_dep {
+            new_deps.push(dep_id);
+        }
+        for d in recorded {
+            if !new_deps.contains(&d) {
+                new_deps.push(d);
+            }
+        }
+
         let mut graph = self.reactive.lock().unwrap();
         let Some(node) = graph.nodes.get_mut(&id) else {
             return Err(format!("Reactive signal {} does not exist", id));
         };
         node.evaluating = false;
         let value = result?;
-        node.value = value.clone();
+        if node.disposed {
+            return Err(format!("Reactive signal {} has been disposed", id));
+        }
+        node.deps = new_deps.clone();
+        node.value = value.deep_clone();
         node.dirty = false;
+
+        for od in &old_deps {
+            if !new_deps.contains(od)
+                && let Some(src) = graph.nodes.get_mut(od)
+            {
+                src.dependents.retain(|d| *d != id);
+            }
+        }
+        for nd in &new_deps {
+            if !old_deps.contains(nd)
+                && let Some(src) = graph.nodes.get_mut(nd)
+                && !src.dependents.contains(&id)
+            {
+                src.dependents.push(id);
+            }
+        }
+        drop(graph);
+
+        record_reactive_read(id);
         Ok(value)
     }
 
@@ -811,7 +1011,9 @@ impl Vm {
                 .unwrap_or_default();
             for dependent in dependents {
                 if seen.insert(dependent) {
-                    if let Some(node) = graph.nodes.get_mut(&dependent) {
+                    if let Some(node) = graph.nodes.get_mut(&dependent)
+                        && !node.disposed
+                    {
                         node.dirty = true;
                     }
                     queue.push_back(dependent);
@@ -1194,6 +1396,9 @@ impl Vm {
                     }
                 }
                 "child" => Ok(Value::CancelToken(tok.child())),
+                "cancelled_async" => Ok(Value::Future(SylaFuture::new(FutureKind::CancelWait {
+                    token: tok,
+                }))),
                 "run" => {
                     let Value::Closure { fn_name, captures } = args[0].deref_inner() else {
                         return Err("`CancellationToken.run` requires a function argument".into());
@@ -1202,6 +1407,44 @@ impl Vm {
                     self.dispatch_call(&fn_name, captures, depth + 1)
                 }
                 _ => Err(format!("Unknown CancellationToken method `{}`", method)),
+            },
+            Value::Future(fut) => match method {
+                "poll" => {
+                    let Value::Waker(waker) = args[0].deref_inner() else {
+                        return Err("`Future.poll` expects a Waker argument".into());
+                    };
+                    self.poll_future(&fut, &waker, depth + 1)
+                }
+                "cancel" => Ok(Value::Bool(self.cancel_future(&fut))),
+                "is_cancelled" => Ok(Value::Bool(fut.is_cancelled())),
+                _ => Err(format!("Unknown Future method `{}`", method)),
+            },
+            Value::FutureExecutor(exec) => match method {
+                "spawn" => {
+                    let Value::Future(fut) = args[0].deref_inner() else {
+                        return Err("`FutureExecutor.spawn` expects a Future argument".into());
+                    };
+                    Ok(Value::Future(exec.spawn_future(fut)))
+                }
+                "block_on" => {
+                    let Value::Future(fut) = args[0].deref_inner() else {
+                        return Err("`FutureExecutor.block_on` expects a Future argument".into());
+                    };
+                    self.executor_block_on(&exec, fut, depth + 1)
+                }
+                "step" => self.executor_step(&exec, depth + 1).map(Value::Bool),
+                "run_until_idle" => self.executor_run_until_idle(&exec, depth + 1).map(Value::Int),
+                "pending_count" => Ok(Value::Int(exec.pending_count() as i64)),
+                "ready_count" => Ok(Value::Int(exec.ready_count() as i64)),
+                _ => Err(format!("Unknown FutureExecutor method `{}`", method)),
+            },
+            Value::Waker(w) => match method {
+                "wake" | "wake_by_ref" => {
+                    w.wake();
+                    Ok(Value::Unit)
+                }
+                "wake_count" => Ok(Value::Int(w.wake_count() as i64)),
+                _ => Err(format!("Unknown Waker method `{}`", method)),
             },
             Value::Variant {
                 choice,
@@ -1351,6 +1594,542 @@ impl Vm {
         let mut call_args = captures;
         call_args.push(arg);
         self.dispatch_call(&fn_name, call_args, depth)
+    }
+
+    fn poll_future(
+        &self,
+        fut: &Arc<SylaFuture>,
+        waker: &SylaWaker,
+        depth: usize,
+    ) -> Result<Value, String> {
+        if fut.is_cancelled() {
+            return Err("Future was cancelled".to_string());
+        }
+        if fut.is_completed() {
+            return Err("Future polled after completion".to_string());
+        }
+
+        enum PollStep {
+            StateMachine {
+                poll_fn: String,
+                captures: Vec<Value>,
+                state: Value,
+            },
+            CustomPoll(Value),
+            WithCancel {
+                inner: Arc<SylaFuture>,
+                token: Arc<syla_stdlib::SylaCancelToken>,
+            },
+            JoinPair {
+                a: Arc<SylaFuture>,
+                b: Arc<SylaFuture>,
+                need_a: bool,
+                need_b: bool,
+            },
+            JoinAll {
+                futs: Vec<Arc<SylaFuture>>,
+                need: Vec<bool>,
+            },
+            SelectPair {
+                a: Arc<SylaFuture>,
+                b: Arc<SylaFuture>,
+            },
+            Done(Value),
+        }
+
+        let step = {
+            let mut g = fut.kind.lock().unwrap();
+            match &mut *g {
+                FutureKind::YieldNow { yielded } => {
+                    if !*yielded {
+                        *yielded = true;
+                        drop(g);
+                        waker.wake();
+                        return Ok(make_poll_pending());
+                    }
+                    fut.completed.store(true, Ordering::SeqCst);
+                    PollStep::Done(make_poll_ready(Value::Unit))
+                }
+                FutureKind::ReadyVal { val } => {
+                    let v = val.take().unwrap_or(Value::Unit);
+                    fut.completed.store(true, Ordering::SeqCst);
+                    PollStep::Done(make_poll_ready(v))
+                }
+                FutureKind::StateMachine {
+                    poll_fn,
+                    captures,
+                    state,
+                } => PollStep::StateMachine {
+                    poll_fn: poll_fn.clone(),
+                    captures: captures.clone(),
+                    state: state.clone(),
+                },
+                FutureKind::CustomPoll { closure } => PollStep::CustomPoll(closure.clone()),
+                FutureKind::ChannelRecv { ch } => {
+                    let ch = ch.clone();
+                    drop(g);
+                    return match ch.try_poll_recv(waker) {
+                        Ok(Some(v)) => {
+                            fut.completed.store(true, Ordering::SeqCst);
+                            Ok(make_poll_ready(make_ok(v)))
+                        }
+                        Ok(None) => Ok(make_poll_pending()),
+                        Err(e) => {
+                            fut.completed.store(true, Ordering::SeqCst);
+                            Ok(make_poll_ready(make_err(e)))
+                        }
+                    };
+                }
+                FutureKind::ChannelSend { ch, val } => {
+                    let ch = ch.clone();
+                    let taken = val.take().unwrap_or(Value::Unit);
+                    drop(g);
+                    return match ch.try_poll_send(taken, waker) {
+                        PollSendResult::Sent => {
+                            fut.completed.store(true, Ordering::SeqCst);
+                            Ok(make_poll_ready(make_ok(Value::Unit)))
+                        }
+                        PollSendResult::Closed => {
+                            fut.completed.store(true, Ordering::SeqCst);
+                            Ok(make_poll_ready(make_err("Channel closed")))
+                        }
+                        PollSendResult::Full(v) => {
+                            if let FutureKind::ChannelSend { val: slot, .. } =
+                                &mut *fut.kind.lock().unwrap()
+                            {
+                                *slot = Some(v);
+                            }
+                            Ok(make_poll_pending())
+                        }
+                    };
+                }
+                FutureKind::CancelWait { token } => {
+                    let token = token.clone();
+                    drop(g);
+                    if token.is_cancelled() {
+                        fut.completed.store(true, Ordering::SeqCst);
+                        return Ok(make_poll_ready(Value::Unit));
+                    }
+                    token.register_waker(waker);
+                    return Ok(make_poll_pending());
+                }
+                FutureKind::WithCancel { inner, token } => PollStep::WithCancel {
+                    inner: inner.clone(),
+                    token: token.clone(),
+                },
+                FutureKind::JoinPair {
+                    a,
+                    b,
+                    res_a,
+                    res_b,
+                } => PollStep::JoinPair {
+                    a: a.clone(),
+                    b: b.clone(),
+                    need_a: res_a.is_none(),
+                    need_b: res_b.is_none(),
+                },
+                FutureKind::JoinAll { futs, results } => PollStep::JoinAll {
+                    futs: futs.clone(),
+                    need: results.iter().map(|r| r.is_none()).collect(),
+                },
+                FutureKind::SelectPair { a, b } => PollStep::SelectPair {
+                    a: a.clone(),
+                    b: b.clone(),
+                },
+                FutureKind::JoinTask { slot, .. } => {
+                    let slot = slot.clone();
+                    drop(g);
+                    let mut sg = slot.lock().unwrap();
+                    if let Some(res) = sg.result.clone() {
+                        drop(sg);
+                        fut.completed.store(true, Ordering::SeqCst);
+                        return match res {
+                            Ok(v) => Ok(make_poll_ready(v)),
+                            Err(e) => Err(e),
+                        };
+                    }
+                    sg.join_waker = Some(waker.clone());
+                    return Ok(make_poll_pending());
+                }
+            }
+        };
+
+        match step {
+            PollStep::Done(v) => Ok(v),
+            PollStep::StateMachine {
+                poll_fn,
+                captures,
+                state,
+            } => {
+                let mut call_args = captures;
+                call_args.push(state);
+                call_args.push(Value::Waker(waker.clone()));
+                let poll_res = self.dispatch_call(&poll_fn, call_args, depth + 1)?;
+                if matches!(&poll_res, Value::Variant { variant, .. } if variant == "Ready") {
+                    fut.completed.store(true, Ordering::SeqCst);
+                }
+                Ok(poll_res)
+            }
+            PollStep::CustomPoll(closure) => {
+                let poll_res = self.invoke_closure(
+                    &closure,
+                    Value::Waker(waker.clone()),
+                    depth,
+                    "from_poll",
+                )?;
+                if matches!(&poll_res, Value::Variant { variant, .. } if variant == "Ready") {
+                    fut.completed.store(true, Ordering::SeqCst);
+                }
+                Ok(poll_res)
+            }
+            PollStep::WithCancel { inner, token } => {
+                if token.is_cancelled() {
+                    let _ = self.cancel_future(&inner);
+                    fut.completed.store(true, Ordering::SeqCst);
+                    return Ok(make_poll_ready(make_err("Cancelled")));
+                }
+                token.register_waker(waker);
+                match self.poll_future(&inner, waker, depth + 1)? {
+                    Value::Variant {
+                        variant,
+                        mut payload,
+                        ..
+                    } if variant == "Ready" => {
+                        let v = payload.pop().unwrap_or(Value::Unit);
+                        fut.completed.store(true, Ordering::SeqCst);
+                        Ok(make_poll_ready(make_ok(v)))
+                    }
+                    _ => {
+                        if token.is_cancelled() {
+                            let _ = self.cancel_future(&inner);
+                            fut.completed.store(true, Ordering::SeqCst);
+                            Ok(make_poll_ready(make_err("Cancelled")))
+                        } else {
+                            Ok(make_poll_pending())
+                        }
+                    }
+                }
+            }
+            PollStep::JoinPair {
+                a,
+                b,
+                need_a,
+                need_b,
+            } => {
+                let mut got_a = None;
+                let mut got_b = None;
+                if need_a
+                    && let Value::Variant {
+                        variant,
+                        mut payload,
+                        ..
+                    } = self.poll_future(&a, waker, depth + 1)?
+                    && variant == "Ready"
+                {
+                    got_a = Some(payload.pop().unwrap_or(Value::Unit));
+                }
+                if need_b
+                    && let Value::Variant {
+                        variant,
+                        mut payload,
+                        ..
+                    } = self.poll_future(&b, waker, depth + 1)?
+                    && variant == "Ready"
+                {
+                    got_b = Some(payload.pop().unwrap_or(Value::Unit));
+                }
+                let mut g = fut.kind.lock().unwrap();
+                if let FutureKind::JoinPair { res_a, res_b, .. } = &mut *g {
+                    if let Some(va) = got_a {
+                        *res_a = Some(va);
+                    }
+                    if let Some(vb) = got_b {
+                        *res_b = Some(vb);
+                    }
+                    if res_a.is_some() && res_b.is_some() {
+                        let va = res_a.take().unwrap_or(Value::Unit);
+                        let vb = res_b.take().unwrap_or(Value::Unit);
+                        fut.completed.store(true, Ordering::SeqCst);
+                        return Ok(make_poll_ready(Value::Tuple(vec![va, vb])));
+                    }
+                }
+                Ok(make_poll_pending())
+            }
+            PollStep::JoinAll { futs, need } => {
+                let mut updates = Vec::new();
+                for (i, (f, &is_pending)) in futs.iter().zip(need.iter()).enumerate() {
+                    if is_pending
+                        && let Value::Variant {
+                            variant,
+                            mut payload,
+                            ..
+                        } = self.poll_future(f, waker, depth + 1)?
+                        && variant == "Ready"
+                    {
+                        updates.push((i, payload.pop().unwrap_or(Value::Unit)));
+                    }
+                }
+                let mut g = fut.kind.lock().unwrap();
+                if let FutureKind::JoinAll { results, .. } = &mut *g {
+                    for (i, v) in updates {
+                        results[i] = Some(v);
+                    }
+                    if results.iter().all(|r| r.is_some()) {
+                        let out: Vec<Value> = results
+                            .iter_mut()
+                            .map(|r| r.take().unwrap_or(Value::Unit))
+                            .collect();
+                        fut.completed.store(true, Ordering::SeqCst);
+                        return Ok(make_poll_ready(Value::List(Arc::new(Mutex::new(out)))));
+                    }
+                }
+                Ok(make_poll_pending())
+            }
+            PollStep::SelectPair { a, b } => {
+                if let Value::Variant {
+                    variant,
+                    mut payload,
+                    ..
+                } = self.poll_future(&a, waker, depth + 1)?
+                    && variant == "Ready"
+                {
+                    let _ = self.cancel_future(&b);
+                    fut.completed.store(true, Ordering::SeqCst);
+                    return Ok(make_poll_ready(payload.pop().unwrap_or(Value::Unit)));
+                }
+                if let Value::Variant {
+                    variant,
+                    mut payload,
+                    ..
+                } = self.poll_future(&b, waker, depth + 1)?
+                    && variant == "Ready"
+                {
+                    let _ = self.cancel_future(&a);
+                    fut.completed.store(true, Ordering::SeqCst);
+                    return Ok(make_poll_ready(payload.pop().unwrap_or(Value::Unit)));
+                }
+                Ok(make_poll_pending())
+            }
+        }
+    }
+
+    fn cancel_future(&self, fut: &Arc<SylaFuture>) -> bool {
+        if fut.is_completed() {
+            return false;
+        }
+        let was = fut.cancelled.swap(true, Ordering::SeqCst);
+        enum ChildCancel {
+            None,
+            One(Arc<SylaFuture>),
+            Two(Arc<SylaFuture>, Arc<SylaFuture>),
+            Many(Vec<Arc<SylaFuture>>),
+            Join(Weak<SylaExecutorInner>, usize, Arc<Mutex<syla_stdlib::SpawnSlot>>),
+        }
+        let child = {
+            let g = fut.kind.lock().unwrap();
+            match &*g {
+                FutureKind::StateMachine { state, .. } => {
+                    if let Value::List(l) = state
+                        && let Some(Value::Future(c)) = l.lock().unwrap().get(2).cloned()
+                    {
+                        ChildCancel::One(c)
+                    } else {
+                        ChildCancel::None
+                    }
+                }
+                FutureKind::WithCancel { inner, .. } => ChildCancel::One(inner.clone()),
+                FutureKind::JoinPair { a, b, .. } | FutureKind::SelectPair { a, b } => {
+                    ChildCancel::Two(a.clone(), b.clone())
+                }
+                FutureKind::JoinAll { futs, .. } => ChildCancel::Many(futs.clone()),
+                FutureKind::JoinTask {
+                    exec,
+                    task_id,
+                    slot,
+                } => ChildCancel::Join(exec.clone(), *task_id, slot.clone()),
+                _ => ChildCancel::None,
+            }
+        };
+        match child {
+            ChildCancel::None => {}
+            ChildCancel::One(c) => {
+                let _ = self.cancel_future(&c);
+            }
+            ChildCancel::Two(a, b) => {
+                let _ = self.cancel_future(&a);
+                let _ = self.cancel_future(&b);
+            }
+            ChildCancel::Many(fs) => {
+                for f in fs {
+                    let _ = self.cancel_future(&f);
+                }
+            }
+            ChildCancel::Join(weak_exec, task_id, slot) => {
+                if let Some(ex) = weak_exec.upgrade() {
+                    let removed = {
+                        let mut st = ex.state.lock().unwrap();
+                        st.tasks.remove(&task_id).map(|t| t.future)
+                    };
+                    if let Some(tf) = removed {
+                        let _ = self.cancel_future(&tf);
+                    }
+                }
+                let jw = {
+                    let mut sg = slot.lock().unwrap();
+                    if sg.result.is_none() {
+                        sg.result = Some(Err("Future was cancelled".to_string()));
+                    }
+                    sg.join_waker.take()
+                };
+                if let Some(w) = jw {
+                    w.wake();
+                }
+            }
+        }
+        !was
+    }
+
+    fn executor_step(&self, exec: &SylaFutureExecutor, depth: usize) -> Result<bool, String> {
+        let picked = {
+            let mut st = exec.state.lock().unwrap();
+            let mut found = None;
+            while let Some(task_id) = st.ready_queue.pop_front() {
+                if let Some(task) = st.tasks.get_mut(&task_id) {
+                    task.in_ready_queue = false;
+                    found = Some((task_id, task.future.clone(), task.slot.clone()));
+                    break;
+                }
+            }
+            found
+        };
+        let Some((task_id, fut, slot)) = picked else {
+            return Ok(false);
+        };
+        if fut.is_cancelled() {
+            exec.state.lock().unwrap().tasks.remove(&task_id);
+            let jw = {
+                let mut sg = slot.lock().unwrap();
+                if sg.result.is_none() {
+                    sg.result = Some(Err("Future was cancelled".to_string()));
+                }
+                sg.join_waker.take()
+            };
+            if let Some(w) = jw {
+                w.wake();
+            }
+            return Ok(true);
+        }
+        let waker = SylaWakerInner::for_task(exec, task_id);
+        let _exec_guard = enter_executor(Some(exec.clone()));
+        match self.poll_future(&fut, &waker, depth) {
+            Ok(Value::Variant { variant, .. }) if variant == "Pending" => {
+                if fut.is_cancelled() {
+                    exec.state.lock().unwrap().tasks.remove(&task_id);
+                    let jw = {
+                        let mut sg = slot.lock().unwrap();
+                        if sg.result.is_none() {
+                            sg.result = Some(Err("Future was cancelled".to_string()));
+                        }
+                        sg.join_waker.take()
+                    };
+                    if let Some(w) = jw {
+                        w.wake();
+                    }
+                }
+                Ok(true)
+            }
+            Ok(Value::Variant {
+                variant,
+                mut payload,
+                ..
+            }) if variant == "Ready" => {
+                let val = payload.pop().unwrap_or(Value::Unit);
+                exec.state.lock().unwrap().tasks.remove(&task_id);
+                let jw = {
+                    let mut sg = slot.lock().unwrap();
+                    sg.result = Some(Ok(val));
+                    sg.join_waker.take()
+                };
+                if let Some(w) = jw {
+                    w.wake();
+                }
+                Ok(true)
+            }
+            Ok(other) => {
+                exec.state.lock().unwrap().tasks.remove(&task_id);
+                let err = format!("`Future.poll` returned non-Poll `{}`", other.type_name());
+                let jw = {
+                    let mut sg = slot.lock().unwrap();
+                    sg.result = Some(Err(err));
+                    sg.join_waker.take()
+                };
+                if let Some(w) = jw {
+                    w.wake();
+                }
+                Ok(true)
+            }
+            Err(e) => {
+                exec.state.lock().unwrap().tasks.remove(&task_id);
+                let jw = {
+                    let mut sg = slot.lock().unwrap();
+                    sg.result = Some(Err(e));
+                    sg.join_waker.take()
+                };
+                if let Some(w) = jw {
+                    w.wake();
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    fn executor_run_until_idle(
+        &self,
+        exec: &SylaFutureExecutor,
+        depth: usize,
+    ) -> Result<i64, String> {
+        let mut steps: i64 = 0;
+        const MAX_ASYNC_STEPS: i64 = 5_000_000;
+        while self.executor_step(exec, depth)? {
+            steps += 1;
+            if steps > MAX_ASYNC_STEPS {
+                return Err("Async executor exceeded step limit (possible infinite yield loop)".into());
+            }
+        }
+        Ok(steps)
+    }
+
+    fn executor_block_on(
+        &self,
+        exec: &SylaFutureExecutor,
+        fut: Arc<SylaFuture>,
+        depth: usize,
+    ) -> Result<Value, String> {
+        let (_join, slot) = exec.spawn_future_with_slot(fut);
+        let mut steps: usize = 0;
+        const MAX_ASYNC_STEPS: usize = 5_000_000;
+        loop {
+            if let Some(res) = slot.lock().unwrap().result.clone() {
+                return res;
+            }
+            if self.executor_step(exec, depth)? {
+                steps += 1;
+                if steps > MAX_ASYNC_STEPS {
+                    return Err("Async executor exceeded step limit (possible infinite loop)".into());
+                }
+                continue;
+            }
+            if active_task_count() == 0 {
+                return Err(
+                    "Async executor deadlocked: root future is pending with no runnable tasks remaining"
+                        .into(),
+                );
+            }
+            let st = exec.state.lock().unwrap();
+            if st.ready_queue.is_empty() && slot.lock().unwrap().result.is_none() {
+                let _ = exec.cv.wait_timeout(st, Duration::from_millis(5)).unwrap();
+            }
+        }
     }
 }
 
@@ -1650,5 +2429,89 @@ mod tests {
         let err = run_single_fn(vec![map_fn, main], 1).unwrap_err();
         assert!(err.contains("ERR:boom"), "got: {}", err);
         assert_eq!(make_err("x").type_name(), "Choice");
+    }
+
+    #[test]
+    fn vm_dynamic_signals_and_cooperative_async_interleaving() {
+        // Test reactive::computed dynamic branch rewiring, cycle detection, dispose, and generic strings
+        let comp_fn = IrFunction {
+            name: "__dyn_comp".into(),
+            params: vec!["flag".into(), "left".into(), "right".into(), "evals".into()],
+            num_captures: 4,
+            num_regs: 9,
+            blocks: vec![
+                BasicBlock {
+                    id: 0,
+                    instrs: vec![
+                        IrInstr::LoadConst { dst: 4, value: IrConst::Int(1) },
+                        IrInstr::CallMethod { dst: 5, receiver: 3, method: "send".into(), args: vec![4] },
+                        IrInstr::Call { dst: 6, callee: CallTarget::Named("reactive::get".into()), args: vec![0] },
+                    ],
+                    terminator: Terminator::Branch { cond: 6, then_bb: 1, else_bb: 2 },
+                },
+                BasicBlock {
+                    id: 1,
+                    instrs: vec![
+                        IrInstr::Call { dst: 7, callee: CallTarget::Named("reactive::get".into()), args: vec![1] },
+                    ],
+                    terminator: Terminator::Return(Some(7)),
+                },
+                BasicBlock {
+                    id: 2,
+                    instrs: vec![
+                        IrInstr::Call { dst: 8, callee: CallTarget::Named("reactive::get".into()), args: vec![2] },
+                    ],
+                    terminator: Terminator::Return(Some(8)),
+                },
+            ],
+        };
+        let main = IrFunction {
+            name: "__main".into(),
+            params: vec![],
+            num_captures: 0,
+            num_regs: 24,
+            blocks: vec![BasicBlock {
+                id: 0,
+                instrs: vec![
+                    IrInstr::Call { dst: 0, callee: CallTarget::Named("Channel::new".into()), args: vec![] },
+                    IrInstr::LoadConst { dst: 1, value: IrConst::Bool(true) },
+                    IrInstr::Call { dst: 2, callee: CallTarget::Named("reactive::cell".into()), args: vec![1] },
+                    IrInstr::LoadConst { dst: 3, value: IrConst::String("L1".into()) },
+                    IrInstr::Call { dst: 4, callee: CallTarget::Named("reactive::cell".into()), args: vec![3] },
+                    IrInstr::LoadConst { dst: 5, value: IrConst::String("R1".into()) },
+                    IrInstr::Call { dst: 6, callee: CallTarget::Named("reactive::cell".into()), args: vec![5] },
+                    IrInstr::MakeClosure { dst: 7, fn_name: "__dyn_comp".into(), captures: vec![2, 4, 6, 0] },
+                    IrInstr::Call { dst: 8, callee: CallTarget::Named("reactive::computed".into()), args: vec![7] },
+                    IrInstr::Call { dst: 9, callee: CallTarget::Named("reactive::get".into()), args: vec![8] },
+                    IrInstr::Yield { src: 9 },
+                    // Modify inactive branch `right` -> cached dyn signal does NOT re-evaluate
+                    IrInstr::LoadConst { dst: 10, value: IrConst::String("R2".into()) },
+                    IrInstr::Call { dst: 11, callee: CallTarget::Named("reactive::set".into()), args: vec![6, 10] },
+                    IrInstr::Call { dst: 12, callee: CallTarget::Named("reactive::get".into()), args: vec![8] },
+                    IrInstr::Yield { src: 12 },
+                    IrInstr::CallMethod { dst: 13, receiver: 0, method: "len".into(), args: vec![] },
+                    IrInstr::Yield { src: 13 },
+                    // Flip flag -> rewires dependency to `right`, stops tracking `left`
+                    IrInstr::LoadConst { dst: 14, value: IrConst::Bool(false) },
+                    IrInstr::Call { dst: 15, callee: CallTarget::Named("reactive::set".into()), args: vec![2, 14] },
+                    IrInstr::Call { dst: 16, callee: CallTarget::Named("reactive::get".into()), args: vec![8] },
+                    IrInstr::Yield { src: 16 },
+                    IrInstr::LoadConst { dst: 17, value: IrConst::String("L2".into()) },
+                    IrInstr::Call { dst: 18, callee: CallTarget::Named("reactive::set".into()), args: vec![4, 17] },
+                    IrInstr::Call { dst: 19, callee: CallTarget::Named("reactive::get".into()), args: vec![8] },
+                    IrInstr::Yield { src: 19 },
+                    IrInstr::CallMethod { dst: 20, receiver: 0, method: "len".into(), args: vec![] },
+                    IrInstr::Yield { src: 20 },
+                    // Dispose computed signal cleanly
+                    IrInstr::Call { dst: 21, callee: CallTarget::Named("reactive::dispose".into()), args: vec![8] },
+                    // Cooperative channel + yield_now + FutureExecutor interleaving
+                    IrInstr::Call { dst: 22, callee: CallTarget::Named("async::yield_now".into()), args: vec![] },
+                    IrInstr::Call { dst: 23, callee: CallTarget::Named("async::block_on".into()), args: vec![22] },
+                ],
+                terminator: Terminator::Return(Some(23)),
+            }],
+        };
+        let res = run_single_fn(vec![comp_fn, main], 1).unwrap();
+        assert_eq!(res.yielded, vec!["L1", "L1", "1", "R2", "R2", "2"]);
     }
 }

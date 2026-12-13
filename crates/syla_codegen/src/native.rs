@@ -854,6 +854,8 @@ static SYLA_INIT_PANIC_HOOK: Once = Once::new();
 thread_local! {
     static SYLA_CAPTURE_DEPTH: Cell<usize> = const { Cell::new(0) };
     static SYLA_CURRENT_CANCEL: RefCell<Option<Arc<SylaCancelToken>>> = const { RefCell::new(None) };
+    static SYLA_CURRENT_EXECUTOR: RefCell<Option<Arc<SylaExecutorInner>>> = const { RefCell::new(None) };
+    static SYLA_REACTIVE_STACK: RefCell<Vec<Vec<u64>>> = const { RefCell::new(Vec::new()) };
 }
 
 fn syla_init_scoped_hook() {
@@ -962,6 +964,7 @@ fn syla_enter_cancel_token(tok: Option<Arc<SylaCancelToken>>) -> CancelScopeGuar
 struct SylaCancelToken {
     cancelled: AtomicBool,
     waiters: Mutex<Vec<Weak<SylaChannel>>>,
+    async_waiters: Mutex<Vec<SylaWaker>>,
     children: Mutex<Vec<Weak<SylaCancelToken>>>,
 }
 
@@ -970,6 +973,7 @@ impl SylaCancelToken {
         Arc::new(Self {
             cancelled: AtomicBool::new(false),
             waiters: Mutex::new(Vec::new()),
+            async_waiters: Mutex::new(Vec::new()),
             children: Mutex::new(Vec::new()),
         })
     }
@@ -978,6 +982,7 @@ impl SylaCancelToken {
         let ch = Arc::new(Self {
             cancelled: AtomicBool::new(self.is_cancelled()),
             waiters: Mutex::new(Vec::new()),
+            async_waiters: Mutex::new(Vec::new()),
             children: Mutex::new(Vec::new()),
         });
         let mut kids = self.children.lock().unwrap();
@@ -1002,6 +1007,25 @@ impl SylaCancelToken {
         }
     }
 
+    fn register_waker(&self, waker: &SylaWaker) {
+        if self.is_cancelled() {
+            waker.wake();
+            return;
+        }
+        let mut aw = self.async_waiters.lock().unwrap();
+        aw.retain(|w| !w.is_expired());
+        if !aw.iter().any(|existing| existing.same_target(waker)) {
+            aw.push(waker.clone());
+        }
+        if self.is_cancelled() {
+            let drained = std::mem::take(&mut *aw);
+            drop(aw);
+            for w in drained {
+                w.wake();
+            }
+        }
+    }
+
     fn cancel(&self) -> bool {
         let was = self.cancelled.swap(true, Ordering::SeqCst);
         let channels = {
@@ -1012,6 +1036,13 @@ impl SylaCancelToken {
         };
         for ch in channels {
             ch.notify_all();
+        }
+        let wakers = {
+            let mut aw = self.async_waiters.lock().unwrap();
+            std::mem::take(&mut *aw)
+        };
+        for w in wakers {
+            w.wake();
         }
         let kids = {
             let mut c = self.children.lock().unwrap();
@@ -1024,6 +1055,435 @@ impl SylaCancelToken {
         }
         !was
     }
+}
+
+struct ExecutorScopeGuard {
+    prev: Option<Arc<SylaExecutorInner>>,
+}
+
+impl Drop for ExecutorScopeGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        SYLA_CURRENT_EXECUTOR.with(|e| {
+            *e.borrow_mut() = prev;
+        });
+    }
+}
+
+fn syla_enter_executor(exec: Option<Arc<SylaExecutorInner>>) -> ExecutorScopeGuard {
+    let prev = SYLA_CURRENT_EXECUTOR.with(|e| {
+        let mut g = e.borrow_mut();
+        let old = g.take();
+        *g = exec;
+        old
+    });
+    ExecutorScopeGuard { prev }
+}
+
+fn syla_current_executor() -> Option<Arc<SylaExecutorInner>> {
+    SYLA_CURRENT_EXECUTOR.with(|e| e.borrow().clone())
+}
+
+struct SylaWakerInner {
+    wake_count: AtomicUsize,
+    target: Option<(Weak<SylaExecutorInner>, usize)>,
+}
+
+type SylaWaker = Arc<SylaWakerInner>;
+
+impl SylaWakerInner {
+    fn noop() -> SylaWaker {
+        Arc::new(Self {
+            wake_count: AtomicUsize::new(0),
+            target: None,
+        })
+    }
+
+    fn for_task(exec: &Arc<SylaExecutorInner>, task_id: usize) -> SylaWaker {
+        Arc::new(Self {
+            wake_count: AtomicUsize::new(0),
+            target: Some((Arc::downgrade(exec), task_id)),
+        })
+    }
+
+    fn wake(&self) {
+        let _ = self.wake_notifying();
+    }
+
+    fn wake_notifying(&self) -> bool {
+        self.wake_count.fetch_add(1, Ordering::SeqCst);
+        if let Some((weak_exec, task_id)) = &self.target {
+            if let Some(exec) = weak_exec.upgrade() {
+                return exec.wake_task(*task_id);
+            }
+            return false;
+        }
+        true
+    }
+
+    fn wake_count(&self) -> usize {
+        self.wake_count.load(Ordering::SeqCst)
+    }
+
+    fn is_expired(&self) -> bool {
+        matches!(&self.target, Some((weak_exec, _)) if weak_exec.strong_count() == 0)
+    }
+
+    fn same_target(&self, other: &Self) -> bool {
+        match (&self.target, &other.target) {
+            (Some((e1, t1)), Some((e2, t2))) => t1 == t2 && Weak::ptr_eq(e1, e2),
+            (None, None) => std::ptr::eq(self, other),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SpawnSlot {
+    result: Option<Result<SylaVal, String>>,
+    join_waker: Option<SylaWaker>,
+}
+
+struct ExecTask {
+    future: Arc<SylaFuture>,
+    in_ready_queue: bool,
+    slot: Arc<Mutex<SpawnSlot>>,
+}
+
+#[derive(Default)]
+struct ExecutorState {
+    tasks: BTreeMap<usize, ExecTask>,
+    ready_queue: VecDeque<usize>,
+    next_task_id: usize,
+}
+
+struct SylaExecutorInner {
+    state: Mutex<ExecutorState>,
+    cv: Condvar,
+}
+
+impl SylaExecutorInner {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ExecutorState::default()),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn spawn_future_with_slot(
+        self: &Arc<Self>,
+        fut: Arc<SylaFuture>,
+    ) -> (Arc<SylaFuture>, Arc<Mutex<SpawnSlot>>) {
+        let slot = Arc::new(Mutex::new(SpawnSlot::default()));
+        let mut st = self.state.lock().unwrap();
+        let task_id = st.next_task_id;
+        st.next_task_id += 1;
+        st.tasks.insert(
+            task_id,
+            ExecTask {
+                future: fut,
+                in_ready_queue: true,
+                slot: slot.clone(),
+            },
+        );
+        st.ready_queue.push_back(task_id);
+        self.cv.notify_all();
+        let join = SylaFuture::new(FutureKind::JoinTask {
+            exec: Arc::downgrade(self),
+            task_id,
+            slot: slot.clone(),
+        });
+        (join, slot)
+    }
+
+    fn spawn_future(self: &Arc<Self>, fut: Arc<SylaFuture>) -> Arc<SylaFuture> {
+        self.spawn_future_with_slot(fut).0
+    }
+
+    fn wake_task(&self, task_id: usize) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if let Some(task) = st.tasks.get_mut(&task_id) {
+            if task.future.is_cancelled() || task.future.is_completed() {
+                return false;
+            }
+            if !task.in_ready_queue {
+                task.in_ready_queue = true;
+                st.ready_queue.push_back(task_id);
+                self.cv.notify_all();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn pending_count(&self) -> usize {
+        self.state.lock().unwrap().tasks.len()
+    }
+
+    fn ready_count(&self) -> usize {
+        self.state.lock().unwrap().ready_queue.len()
+    }
+}
+
+enum FutureKind {
+    StateMachine {
+        poll_cls: SylaVal,
+        state: SylaVal,
+    },
+    YieldNow {
+        yielded: bool,
+    },
+    ReadyVal {
+        val: Option<SylaVal>,
+    },
+    CustomPoll {
+        closure: SylaVal,
+    },
+    ChannelRecv {
+        ch: Arc<SylaChannel>,
+    },
+    ChannelSend {
+        ch: Arc<SylaChannel>,
+        val: Option<SylaVal>,
+    },
+    CancelWait {
+        token: Arc<SylaCancelToken>,
+    },
+    WithCancel {
+        inner: Arc<SylaFuture>,
+        token: Arc<SylaCancelToken>,
+    },
+    JoinPair {
+        a: Arc<SylaFuture>,
+        b: Arc<SylaFuture>,
+        res_a: Option<SylaVal>,
+        res_b: Option<SylaVal>,
+    },
+    JoinAll {
+        futs: Vec<Arc<SylaFuture>>,
+        results: Vec<Option<SylaVal>>,
+    },
+    SelectPair {
+        a: Arc<SylaFuture>,
+        b: Arc<SylaFuture>,
+    },
+    JoinTask {
+        exec: Weak<SylaExecutorInner>,
+        task_id: usize,
+        slot: Arc<Mutex<SpawnSlot>>,
+    },
+}
+
+struct SylaFuture {
+    cancelled: AtomicBool,
+    completed: AtomicBool,
+    kind: Mutex<FutureKind>,
+}
+
+impl SylaFuture {
+    fn new(kind: FutureKind) -> Arc<Self> {
+        Arc::new(Self {
+            cancelled: AtomicBool::new(false),
+            completed: AtomicBool::new(false),
+            kind: Mutex::new(kind),
+        })
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn is_completed(&self) -> bool {
+        self.completed.load(Ordering::SeqCst)
+    }
+}
+
+struct SylaReactiveNode {
+    value: SylaVal,
+    explicit_dep: Option<u64>,
+    compute: Option<SylaVal>,
+    deps: Vec<u64>,
+    dependents: Vec<u64>,
+    dirty: bool,
+    evaluating: bool,
+    disposed: bool,
+}
+
+#[derive(Default)]
+struct SylaReactiveGraph {
+    nodes: BTreeMap<u64, SylaReactiveNode>,
+    next_id: u64,
+}
+
+static SYLA_REACTIVE: OnceLock<Mutex<SylaReactiveGraph>> = OnceLock::new();
+
+fn reactive_graph() -> &'static Mutex<SylaReactiveGraph> {
+    SYLA_REACTIVE.get_or_init(|| Mutex::new(SylaReactiveGraph::default()))
+}
+
+struct SylaReactiveEvalGuard {
+    id: u64,
+    active: bool,
+}
+
+impl Drop for SylaReactiveEvalGuard {
+    fn drop(&mut self) {
+        if self.active {
+            SYLA_REACTIVE_STACK.with(|s| {
+                let mut st = s.borrow_mut();
+                let _ = st.pop();
+            });
+            if let Ok(mut g) = reactive_graph().lock() {
+                if let Some(n) = g.nodes.get_mut(&self.id) {
+                    n.evaluating = false;
+                }
+            }
+        }
+    }
+}
+
+fn record_reactive_read(id: u64) {
+    SYLA_REACTIVE_STACK.with(|s| {
+        if let Some(frame) = s.borrow_mut().last_mut() {
+            if !frame.contains(&id) {
+                frame.push(id);
+            }
+        }
+    });
+}
+
+fn syla_signal_id(val: &SylaVal, op: &str) -> u64 {
+    match val {
+        SylaVal::Signal(id) => *id,
+        other => syla_fail(&format!("`{}` expected a Signal argument, found `{}`", op, other.type_name())),
+    }
+}
+
+fn syla_reactive_cleanup(id: u64) {
+    let mut g = reactive_graph().lock().unwrap();
+    let deps = g.nodes.remove(&id).map(|n| n.deps).unwrap_or_default();
+    for dep in deps {
+        if let Some(src) = g.nodes.get_mut(&dep) {
+            src.dependents.retain(|d| *d != id);
+        }
+    }
+}
+
+fn syla_reactive_invalidate(root: u64) {
+    let mut g = reactive_graph().lock().unwrap();
+    let mut queue = VecDeque::new();
+    let mut seen = std::collections::BTreeSet::new();
+    queue.push_back(root);
+    seen.insert(root);
+    while let Some(id) = queue.pop_front() {
+        let dependents = g.nodes.get(&id).map(|n| n.dependents.clone()).unwrap_or_default();
+        for dependent in dependents {
+            if seen.insert(dependent) {
+                if let Some(node) = g.nodes.get_mut(&dependent) {
+                    if !node.disposed {
+                        node.dirty = true;
+                    }
+                }
+                queue.push_back(dependent);
+            }
+        }
+    }
+}
+
+fn syla_reactive_get(id: u64, depth: usize) -> Result<SylaVal, String> {
+    if depth > 512 {
+        return Err("Reactive evaluation depth exceeded (possible dependency cycle)".into());
+    }
+    let (dirty, evaluating, disposed, has_compute, explicit_dep, old_deps, compute, cached) = {
+        let g = reactive_graph().lock().unwrap();
+        let node = g
+            .nodes
+            .get(&id)
+            .ok_or_else(|| format!("Reactive signal {} does not exist", id))?;
+        (
+            node.dirty,
+            node.evaluating,
+            node.disposed,
+            node.compute.is_some(),
+            node.explicit_dep,
+            node.deps.clone(),
+            node.compute.clone(),
+            node.value.clone(),
+        )
+    };
+    if disposed {
+        return Err(format!("Reactive signal {} has been disposed", id));
+    }
+    if evaluating {
+        return Err(format!("Reactive dependency cycle detected at signal {}", id));
+    }
+    if !has_compute || !dirty {
+        record_reactive_read(id);
+        return Ok(cached.deep_clone());
+    }
+    {
+        let mut g = reactive_graph().lock().unwrap();
+        if let Some(node) = g.nodes.get_mut(&id) {
+            node.evaluating = true;
+        }
+    }
+    SYLA_REACTIVE_STACK.with(|s| s.borrow_mut().push(Vec::new()));
+    let mut guard = SylaReactiveEvalGuard { id, active: true };
+
+    let res = match (compute, explicit_dep) {
+        (Some(clos), Some(dep_id)) => match syla_reactive_get(dep_id, depth + 1) {
+            Ok(dep_val) => syla_catch_exec(|| syla_call_dynamic(&clos, vec![dep_val])),
+            Err(e) => Err(e),
+        },
+        (Some(clos), None) => syla_catch_exec(|| syla_call_dynamic(&clos, Vec::new())),
+        (None, _) => Err(format!("Reactive signal {} has no derivation", id)),
+    };
+
+    guard.active = false;
+    let recorded = SYLA_REACTIVE_STACK.with(|s| s.borrow_mut().pop().unwrap_or_default());
+    let mut new_deps = Vec::new();
+    if let Some(dep_id) = explicit_dep {
+        new_deps.push(dep_id);
+    }
+    for d in recorded {
+        if !new_deps.contains(&d) {
+            new_deps.push(d);
+        }
+    }
+
+    let mut g = reactive_graph().lock().unwrap();
+    let Some(node) = g.nodes.get_mut(&id) else {
+        return Err(format!("Reactive signal {} does not exist", id));
+    };
+    node.evaluating = false;
+    let val = res?;
+    if node.disposed {
+        return Err(format!("Reactive signal {} has been disposed", id));
+    }
+    node.deps = new_deps.clone();
+    node.value = val.deep_clone();
+    node.dirty = false;
+
+    for od in &old_deps {
+        if !new_deps.contains(od) {
+            if let Some(src) = g.nodes.get_mut(od) {
+                src.dependents.retain(|d| *d != id);
+            }
+        }
+    }
+    for nd in &new_deps {
+        if !old_deps.contains(nd) {
+            if let Some(src) = g.nodes.get_mut(nd) {
+                if !src.dependents.contains(&id) {
+                    src.dependents.push(id);
+                }
+            }
+        }
+    }
+    drop(g);
+
+    record_reactive_read(id);
+    Ok(val)
 }
 
 type SylaTaskJoin = Arc<Mutex<Option<JoinHandle<Result<SylaVal, String>>>>>;
@@ -1105,6 +1565,41 @@ struct SylaChannelState {
     queue: VecDeque<SylaVal>,
     cap: Option<usize>,
     closed: bool,
+    async_recv_waiters: VecDeque<SylaWaker>,
+    async_send_waiters: VecDeque<SylaWaker>,
+}
+
+enum PollSendResult {
+    Sent,
+    Closed,
+    Full(SylaVal),
+}
+
+fn wake_one_from(state: &Mutex<SylaChannelState>, recv: bool) {
+    loop {
+        let waiter = {
+            let mut st = state.lock().unwrap();
+            let q = if recv {
+                &mut st.async_recv_waiters
+            } else {
+                &mut st.async_send_waiters
+            };
+            q.pop_front()
+        };
+        let Some(w) = waiter else {
+            break;
+        };
+        if w.wake_notifying() {
+            break;
+        }
+    }
+}
+
+fn push_waiter_unique(queue: &mut VecDeque<SylaWaker>, waker: &SylaWaker) {
+    queue.retain(|w| !w.is_expired());
+    if !queue.iter().any(|existing| existing.same_target(waker)) {
+        queue.push_back(waker.clone());
+    }
 }
 
 struct SylaChannel {
@@ -1120,6 +1615,8 @@ impl SylaChannel {
                 queue: VecDeque::new(),
                 cap: None,
                 closed: false,
+                async_recv_waiters: VecDeque::new(),
+                async_send_waiters: VecDeque::new(),
             }),
             not_empty: Condvar::new(),
             not_full: Condvar::new(),
@@ -1139,6 +1636,8 @@ impl SylaChannel {
                 queue: VecDeque::with_capacity(cap.min(64)),
                 cap: Some(cap),
                 closed: false,
+                async_recv_waiters: VecDeque::new(),
+                async_send_waiters: VecDeque::new(),
             }),
             not_empty: Condvar::new(),
             not_full: Condvar::new(),
@@ -1146,9 +1645,18 @@ impl SylaChannel {
     }
 
     fn notify_all(&self) {
-        let _g = self.state.lock().unwrap();
-        self.not_empty.notify_all();
-        self.not_full.notify_all();
+        let (rw, sw) = {
+            let mut st = self.state.lock().unwrap();
+            self.not_empty.notify_all();
+            self.not_full.notify_all();
+            (
+                std::mem::take(&mut st.async_recv_waiters),
+                std::mem::take(&mut st.async_send_waiters),
+            )
+        };
+        for w in rw.into_iter().chain(sw.into_iter()) {
+            w.wake();
+        }
     }
 
     fn wait_cancelled(self: &Arc<Self>) -> bool {
@@ -1162,6 +1670,41 @@ impl SylaChannel {
         false
     }
 
+    fn try_poll_recv(&self, waker: &SylaWaker) -> Result<Option<SylaVal>, String> {
+        let val = {
+            let mut st = self.state.lock().unwrap();
+            if let Some(v) = st.queue.pop_front() {
+                self.not_full.notify_one();
+                Some(v)
+            } else if st.closed {
+                return Err("Channel closed".to_string());
+            } else {
+                push_waiter_unique(&mut st.async_recv_waiters, waker);
+                return Ok(None);
+            }
+        };
+        wake_one_from(&self.state, false);
+        Ok(val)
+    }
+
+    fn try_poll_send(&self, val: SylaVal, waker: &SylaWaker) -> PollSendResult {
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.closed {
+                return PollSendResult::Closed;
+            }
+            if st.cap.is_none_or(|c| st.queue.len() < c) {
+                st.queue.push_back(val);
+                self.not_empty.notify_one();
+            } else {
+                push_waiter_unique(&mut st.async_send_waiters, waker);
+                return PollSendResult::Full(val);
+            }
+        }
+        wake_one_from(&self.state, true);
+        PollSendResult::Sent
+    }
+
     fn send(self: &Arc<Self>, val: SylaVal) {
         let mut st = self.state.lock().unwrap();
         loop {
@@ -1172,6 +1715,8 @@ impl SylaChannel {
             if st.cap.is_none_or(|c| st.queue.len() < c) {
                 st.queue.push_back(val);
                 self.not_empty.notify_one();
+                drop(st);
+                wake_one_from(&self.state, true);
                 return;
             }
             if self.wait_cancelled() {
@@ -1191,6 +1736,8 @@ impl SylaChannel {
             if st.cap.is_none_or(|c| st.queue.len() < c) {
                 st.queue.push_back(val);
                 self.not_empty.notify_one();
+                drop(st);
+                wake_one_from(&self.state, true);
                 return make_ok(SylaVal::Unit);
             }
             if self.wait_cancelled() {
@@ -1201,15 +1748,18 @@ impl SylaChannel {
     }
 
     fn try_send(&self, val: SylaVal) -> SylaVal {
-        let mut st = self.state.lock().unwrap();
-        if st.closed {
-            return make_err("Channel closed".to_string());
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.closed {
+                return make_err("Channel closed".to_string());
+            }
+            if st.cap.is_some_and(|c| st.queue.len() >= c) {
+                return make_err("Channel full".to_string());
+            }
+            st.queue.push_back(val);
+            self.not_empty.notify_one();
         }
-        if st.cap.is_some_and(|c| st.queue.len() >= c) {
-            return make_err("Channel full".to_string());
-        }
-        st.queue.push_back(val);
-        self.not_empty.notify_one();
+        wake_one_from(&self.state, true);
         make_ok(SylaVal::Unit)
     }
 
@@ -1218,6 +1768,8 @@ impl SylaChannel {
         loop {
             if let Some(v) = st.queue.pop_front() {
                 self.not_full.notify_one();
+                drop(st);
+                wake_one_from(&self.state, false);
                 return v;
             }
             if st.closed {
@@ -1237,6 +1789,8 @@ impl SylaChannel {
         loop {
             if let Some(v) = st.queue.pop_front() {
                 self.not_full.notify_one();
+                drop(st);
+                wake_one_from(&self.state, false);
                 return make_ok(v);
             }
             if st.closed {
@@ -1250,23 +1804,37 @@ impl SylaChannel {
     }
 
     fn try_recv(&self) -> SylaVal {
-        let mut st = self.state.lock().unwrap();
-        if let Some(v) = st.queue.pop_front() {
-            self.not_full.notify_one();
-            return make_ok(make_some(v));
-        }
-        if st.closed {
-            return make_err("Channel closed".to_string());
-        }
-        make_ok(make_none())
+        let v = {
+            let mut st = self.state.lock().unwrap();
+            if let Some(v) = st.queue.pop_front() {
+                self.not_full.notify_one();
+                Some(v)
+            } else if st.closed {
+                return make_err("Channel closed".to_string());
+            } else {
+                return make_ok(make_none());
+            }
+        };
+        wake_one_from(&self.state, false);
+        make_ok(make_some(v.unwrap()))
     }
 
     fn close(&self) -> bool {
-        let mut st = self.state.lock().unwrap();
-        let changed = !st.closed;
-        st.closed = true;
-        self.not_empty.notify_all();
-        self.not_full.notify_all();
+        let (changed, rw, sw) = {
+            let mut st = self.state.lock().unwrap();
+            let changed = !st.closed;
+            st.closed = true;
+            self.not_empty.notify_all();
+            self.not_full.notify_all();
+            (
+                changed,
+                std::mem::take(&mut st.async_recv_waiters),
+                std::mem::take(&mut st.async_send_waiters),
+            )
+        };
+        for w in rw.into_iter().chain(sw.into_iter()) {
+            w.wake();
+        }
         changed
     }
 
@@ -1307,6 +1875,10 @@ enum SylaVal {
     Channel(Arc<SylaChannel>),
     TaskScope(Arc<SylaTaskScope>),
     CancelToken(Arc<SylaCancelToken>),
+    Signal(u64),
+    Future(Arc<SylaFuture>),
+    FutureExecutor(Arc<SylaExecutorInner>),
+    Waker(SylaWaker),
 }
 
 impl PartialEq for SylaVal {
@@ -1362,7 +1934,10 @@ impl SylaVal {
             SylaVal::Channel(_) => "Channel",
             SylaVal::TaskScope(_) => "TaskScope",
             SylaVal::CancelToken(_) => "CancellationToken",
-            SylaVal::Bytes(_) => "Bytes",
+            SylaVal::Signal(_) => "Signal",
+            SylaVal::Future(_) => "Future",
+            SylaVal::FutureExecutor(_) => "FutureExecutor",
+            SylaVal::Waker(_) => "Waker",
         }
     }
 
@@ -1467,7 +2042,10 @@ impl SylaVal {
             SylaVal::Channel(_) => "<Channel>".to_string(),
             SylaVal::TaskScope(_) => "<TaskScope>".to_string(),
             SylaVal::CancelToken(_) => "<CancellationToken>".to_string(),
-            SylaVal::Bytes(b) => format!("<Bytes {}>", b.len()),
+            SylaVal::Signal(_) => "<Signal>".to_string(),
+            SylaVal::Future(_) => "<Future>".to_string(),
+            SylaVal::FutureExecutor(_) => "<FutureExecutor>".to_string(),
+            SylaVal::Waker(_) => "<Waker>".to_string(),
         }
     }
 
@@ -1614,6 +2192,10 @@ fn cmp_values_total(a: &SylaVal, b: &SylaVal) -> std::cmp::Ordering {
             SylaVal::TaskScope(_) => 15,
             SylaVal::CancelToken(_) => 16,
             SylaVal::Bytes(_) => 17,
+            SylaVal::Signal(_) => 18,
+            SylaVal::Future(_) => 19,
+            SylaVal::FutureExecutor(_) => 20,
+            SylaVal::Waker(_) => 21,
         }
     }
     fn cmp_slices(xs: &[SylaVal], ys: &[SylaVal]) -> Ordering {
@@ -2239,6 +2821,11 @@ fn syla_method(recv: &SylaVal, method: &str, args: Vec<SylaVal>) -> SylaVal {
             "recv" => ch.recv(),
             "recv_result" => ch.recv_result(),
             "try_recv" => ch.try_recv(),
+            "recv_async" => SylaVal::Future(SylaFuture::new(FutureKind::ChannelRecv { ch: ch.clone() })),
+            "send_async" => SylaVal::Future(SylaFuture::new(FutureKind::ChannelSend {
+                ch: ch.clone(),
+                val: Some(args[0].clone()),
+            })),
             "close" => SylaVal::Bool(ch.close()),
             "is_closed" => SylaVal::Bool(ch.is_closed()),
             "len" => SylaVal::Int(ch.len()),
@@ -2303,11 +2890,52 @@ fn syla_method(recv: &SylaVal, method: &str, args: Vec<SylaVal>) -> SylaVal {
                 }
             }
             "child" => SylaVal::CancelToken(tok.child()),
+            "cancelled_async" => SylaVal::Future(SylaFuture::new(FutureKind::CancelWait {
+                token: tok.clone(),
+            })),
             "run" => {
                 let _cg = syla_enter_cancel_token(Some(tok.clone()));
                 syla_call_dynamic(&args[0], vec![])
             }
             _ => syla_fail(&format!("Unknown CancellationToken method `{}`", method)),
+        },
+        SylaVal::Future(fut) => match method {
+            "poll" => {
+                let SylaVal::Waker(waker) = &args[0] else {
+                    syla_fail("`Future.poll` expects a Waker argument");
+                };
+                syla_poll_future(fut, waker)
+            }
+            "cancel" => SylaVal::Bool(syla_cancel_future(fut)),
+            "is_cancelled" => SylaVal::Bool(fut.is_cancelled()),
+            _ => syla_fail(&format!("Unknown Future method `{}`", method)),
+        },
+        SylaVal::FutureExecutor(exec) => match method {
+            "spawn" => {
+                let SylaVal::Future(fut) = &args[0] else {
+                    syla_fail("`FutureExecutor.spawn` expects a Future argument");
+                };
+                SylaVal::Future(exec.spawn_future(fut.clone()))
+            }
+            "block_on" => {
+                let SylaVal::Future(fut) = &args[0] else {
+                    syla_fail("`FutureExecutor.block_on` expects a Future argument");
+                };
+                syla_executor_block_on(exec, fut.clone())
+            }
+            "step" => SylaVal::Bool(syla_executor_step(exec)),
+            "run_until_idle" => SylaVal::Int(syla_executor_run_until_idle(exec)),
+            "pending_count" => SylaVal::Int(exec.pending_count() as i64),
+            "ready_count" => SylaVal::Int(exec.ready_count() as i64),
+            _ => syla_fail(&format!("Unknown FutureExecutor method `{}`", method)),
+        },
+        SylaVal::Waker(w) => match method {
+            "wake" | "wake_by_ref" => {
+                w.wake();
+                SylaVal::Unit
+            }
+            "wake_count" => SylaVal::Int(w.wake_count() as i64),
+            _ => syla_fail(&format!("Unknown Waker method `{}`", method)),
         },
         other => syla_fail(&format!("Type `{}` has no method `{}`", other.type_name(), method)),
     }
@@ -2351,6 +2979,254 @@ fn syla_builtin(name: &str, args: Vec<SylaVal>) -> SylaVal {
         "channel" | "Channel::new" => SylaVal::Channel(SylaChannel::new_unbounded()),
         "Channel::bounded" => SylaVal::Channel(SylaChannel::new_bounded(as_int(&args[0]))),
         "CancellationToken::new" => SylaVal::CancelToken(SylaCancelToken::new()),
+        "__async_make_future" => {
+            let poll_cls = args[0].clone();
+            let arg_items = match &args[1] {
+                SylaVal::List(l) => l.lock().unwrap().clone(),
+                _ => Vec::new(),
+            };
+            let nregs = as_int(&args[2]).max(0) as usize;
+            let frame_len = nregs.max(arg_items.len());
+            let mut frame = Vec::with_capacity(frame_len);
+            frame.extend(arg_items);
+            while frame.len() < frame_len {
+                frame.push(SylaVal::Unit);
+            }
+            let state = SylaVal::List(Arc::new(Mutex::new(vec![
+                SylaVal::Int(0),
+                SylaVal::List(Arc::new(Mutex::new(frame))),
+                SylaVal::Unit,
+            ])));
+            SylaVal::Future(SylaFuture::new(FutureKind::StateMachine {
+                poll_cls,
+                state,
+            }))
+        }
+        "FutureExecutor::new" => SylaVal::FutureExecutor(SylaExecutorInner::new()),
+        "Waker::noop" => SylaVal::Waker(SylaWakerInner::noop()),
+        "async::yield_now" => SylaVal::Future(SylaFuture::new(FutureKind::YieldNow { yielded: false })),
+        "async::ready" => SylaVal::Future(SylaFuture::new(FutureKind::ReadyVal {
+            val: Some(args[0].clone()),
+        })),
+        "async::from_poll" => SylaVal::Future(SylaFuture::new(FutureKind::CustomPoll {
+            closure: args[0].clone(),
+        })),
+        "async::block_on" => {
+            let SylaVal::Future(fut) = &args[0] else {
+                syla_fail("`async::block_on` expects a Future");
+            };
+            let exec = SylaExecutorInner::new();
+            syla_executor_block_on(&exec, fut.clone())
+        }
+        "async::spawn" => {
+            let SylaVal::Future(fut) = &args[0] else {
+                syla_fail("`async::spawn` expects a Future");
+            };
+            if let Some(exec) = syla_current_executor() {
+                SylaVal::Future(exec.spawn_future(fut.clone()))
+            } else {
+                SylaVal::Future(fut.clone())
+            }
+        }
+        "async::join" => {
+            let SylaVal::Future(a) = &args[0] else {
+                syla_fail("`async::join` expects a Future as first argument");
+            };
+            let SylaVal::Future(b) = &args[1] else {
+                syla_fail("`async::join` expects a Future as second argument");
+            };
+            SylaVal::Future(SylaFuture::new(FutureKind::JoinPair {
+                a: a.clone(),
+                b: b.clone(),
+                res_a: None,
+                res_b: None,
+            }))
+        }
+        "async::join_all" => {
+            let SylaVal::List(l) = &args[0] else {
+                syla_fail("`async::join_all` expects a List of Futures");
+            };
+            let futs: Vec<Arc<SylaFuture>> = l
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|v| match v {
+                    SylaVal::Future(f) => f.clone(),
+                    other => syla_fail(&format!("`async::join_all` elements must be Futures, found `{}`", other.type_name())),
+                })
+                .collect();
+            let len = futs.len();
+            SylaVal::Future(SylaFuture::new(FutureKind::JoinAll {
+                futs,
+                results: vec![None; len],
+            }))
+        }
+        "async::select" => {
+            let SylaVal::Future(a) = &args[0] else {
+                syla_fail("`async::select` expects a Future as first argument");
+            };
+            let SylaVal::Future(b) = &args[1] else {
+                syla_fail("`async::select` expects a Future as second argument");
+            };
+            SylaVal::Future(SylaFuture::new(FutureKind::SelectPair {
+                a: a.clone(),
+                b: b.clone(),
+            }))
+        }
+        "async::with_cancel" => {
+            let SylaVal::Future(inner) = &args[0] else {
+                syla_fail("`async::with_cancel` expects a Future as first argument");
+            };
+            let SylaVal::CancelToken(token) = &args[1] else {
+                syla_fail("`async::with_cancel` expects a CancellationToken as second argument");
+            };
+            SylaVal::Future(SylaFuture::new(FutureKind::WithCancel {
+                inner: inner.clone(),
+                token: token.clone(),
+            }))
+        }
+        "reactive::cell" => {
+            let initial = args[0].deep_clone();
+            let mut g = reactive_graph().lock().unwrap();
+            let id = g.next_id;
+            g.next_id += 1;
+            g.nodes.insert(
+                id,
+                SylaReactiveNode {
+                    value: initial,
+                    explicit_dep: None,
+                    compute: None,
+                    deps: Vec::new(),
+                    dependents: Vec::new(),
+                    dirty: false,
+                    evaluating: false,
+                    disposed: false,
+                },
+            );
+            SylaVal::Signal(id)
+        }
+        "reactive::get" => {
+            let id = syla_signal_id(&args[0], "reactive::get");
+            match syla_reactive_get(id, 0) {
+                Ok(v) => v,
+                Err(e) => syla_fail(&e),
+            }
+        }
+        "reactive::set" => {
+            let id = syla_signal_id(&args[0], "reactive::set");
+            let val = args[1].deep_clone();
+            {
+                let mut g = reactive_graph().lock().unwrap();
+                let Some(node) = g.nodes.get_mut(&id) else {
+                    drop(g);
+                    syla_fail(&format!("Reactive signal {} does not exist", id));
+                };
+                if node.disposed {
+                    drop(g);
+                    syla_fail(&format!("Reactive signal {} has been disposed", id));
+                }
+                node.value = val;
+                node.dirty = false;
+            }
+            syla_reactive_invalidate(id);
+            SylaVal::Unit
+        }
+        "reactive::derive" => {
+            let dep = syla_signal_id(&args[0], "reactive::derive");
+            let id = {
+                let mut g = reactive_graph().lock().unwrap();
+                match g.nodes.get(&dep) {
+                    None => {
+                        drop(g);
+                        syla_fail(&format!("Reactive signal {} does not exist", dep));
+                    }
+                    Some(n) if n.disposed => {
+                        drop(g);
+                        syla_fail(&format!("Reactive signal {} has been disposed", dep));
+                    }
+                    _ => {}
+                }
+                let id = g.next_id;
+                g.next_id += 1;
+                g.nodes.insert(
+                    id,
+                    SylaReactiveNode {
+                        value: SylaVal::Unit,
+                        explicit_dep: Some(dep),
+                        compute: Some(args[1].clone()),
+                        deps: vec![dep],
+                        dependents: Vec::new(),
+                        dirty: true,
+                        evaluating: false,
+                        disposed: false,
+                    },
+                );
+                if let Some(src) = g.nodes.get_mut(&dep) {
+                    src.dependents.push(id);
+                }
+                id
+            };
+            match syla_reactive_get(id, 0) {
+                Ok(_) => SylaVal::Signal(id),
+                Err(e) => {
+                    syla_reactive_cleanup(id);
+                    syla_fail(&e);
+                }
+            }
+        }
+        "reactive::computed" => {
+            let id = {
+                let mut g = reactive_graph().lock().unwrap();
+                let id = g.next_id;
+                g.next_id += 1;
+                g.nodes.insert(
+                    id,
+                    SylaReactiveNode {
+                        value: SylaVal::Unit,
+                        explicit_dep: None,
+                        compute: Some(args[0].clone()),
+                        deps: Vec::new(),
+                        dependents: Vec::new(),
+                        dirty: true,
+                        evaluating: false,
+                        disposed: false,
+                    },
+                );
+                id
+            };
+            match syla_reactive_get(id, 0) {
+                Ok(_) => SylaVal::Signal(id),
+                Err(e) => {
+                    syla_reactive_cleanup(id);
+                    syla_fail(&e);
+                }
+            }
+        }
+        "reactive::dispose" => {
+            let id = syla_signal_id(&args[0], "reactive::dispose");
+            let mut g = reactive_graph().lock().unwrap();
+            let old_deps = match g.nodes.get_mut(&id) {
+                Some(node) => {
+                    node.disposed = true;
+                    node.dirty = false;
+                    node.evaluating = false;
+                    node.compute = None;
+                    node.explicit_dep = None;
+                    node.value = SylaVal::Unit;
+                    std::mem::take(&mut node.deps)
+                }
+                None => {
+                    drop(g);
+                    syla_fail(&format!("Reactive signal {} does not exist", id));
+                }
+            };
+            for dep in old_deps {
+                if let Some(dnode) = g.nodes.get_mut(&dep) {
+                    dnode.dependents.retain(|d| *d != id);
+                }
+            }
+            SylaVal::Unit
+        }
         "Concurrency::active_tasks" => SylaVal::Int(SYLA_ACTIVE_TASKS.load(Ordering::SeqCst) as i64),
         "Concurrency::max_tasks" => SylaVal::Int(MAX_ACTIVE_TASKS as i64),
         "Concurrency::max_channel_capacity" => SylaVal::Int(MAX_CHANNEL_CAPACITY as i64),
@@ -2784,6 +3660,473 @@ fn syla_builtin(name: &str, args: Vec<SylaVal>) -> SylaVal {
         "path::normalize" => SylaVal::Str(syla_path_normalize(&as_str(&args[0]))),
 
         other => syla_fail(&format!("Unknown builtin function `{}`", other)),
+    }
+}
+
+fn make_poll_ready(v: SylaVal) -> SylaVal {
+    SylaVal::Variant("Poll".into(), "Ready".into(), vec![v])
+}
+
+fn make_poll_pending() -> SylaVal {
+    SylaVal::Variant("Poll".into(), "Pending".into(), Vec::new())
+}
+
+fn syla_poll_future(fut: &Arc<SylaFuture>, waker: &SylaWaker) -> SylaVal {
+    match syla_poll_future_res(fut, waker) {
+        Ok(v) => v,
+        Err(e) => syla_fail(&e),
+    }
+}
+
+fn syla_poll_future_res(fut: &Arc<SylaFuture>, waker: &SylaWaker) -> Result<SylaVal, String> {
+    if fut.is_cancelled() {
+        return Err("Future was cancelled".to_string());
+    }
+    if fut.is_completed() {
+        return Err("Future polled after completion".to_string());
+    }
+
+    enum PollStep {
+        StateMachine { poll_cls: SylaVal, state: SylaVal },
+        CustomPoll(SylaVal),
+        WithCancel { inner: Arc<SylaFuture>, token: Arc<SylaCancelToken> },
+        JoinPair { a: Arc<SylaFuture>, b: Arc<SylaFuture>, need_a: bool, need_b: bool },
+        JoinAll { futs: Vec<Arc<SylaFuture>>, need: Vec<bool> },
+        SelectPair { a: Arc<SylaFuture>, b: Arc<SylaFuture> },
+        Done(SylaVal),
+    }
+
+    let step = {
+        let mut g = fut.kind.lock().unwrap();
+        match &mut *g {
+            FutureKind::YieldNow { yielded } => {
+                if !*yielded {
+                    *yielded = true;
+                    drop(g);
+                    waker.wake();
+                    return Ok(make_poll_pending());
+                }
+                fut.completed.store(true, Ordering::SeqCst);
+                PollStep::Done(make_poll_ready(SylaVal::Unit))
+            }
+            FutureKind::ReadyVal { val } => {
+                let v = val.take().unwrap_or(SylaVal::Unit);
+                fut.completed.store(true, Ordering::SeqCst);
+                PollStep::Done(make_poll_ready(v))
+            }
+            FutureKind::StateMachine { poll_cls, state } => PollStep::StateMachine {
+                poll_cls: poll_cls.clone(),
+                state: state.clone(),
+            },
+            FutureKind::CustomPoll { closure } => PollStep::CustomPoll(closure.clone()),
+            FutureKind::ChannelRecv { ch } => {
+                let ch = ch.clone();
+                drop(g);
+                return match ch.try_poll_recv(waker) {
+                    Ok(Some(v)) => {
+                        fut.completed.store(true, Ordering::SeqCst);
+                        Ok(make_poll_ready(make_ok(v)))
+                    }
+                    Ok(None) => Ok(make_poll_pending()),
+                    Err(e) => {
+                        fut.completed.store(true, Ordering::SeqCst);
+                        Ok(make_poll_ready(make_err(e)))
+                    }
+                };
+            }
+            FutureKind::ChannelSend { ch, val } => {
+                let ch = ch.clone();
+                let taken = val.take().unwrap_or(SylaVal::Unit);
+                drop(g);
+                return match ch.try_poll_send(taken, waker) {
+                    PollSendResult::Sent => {
+                        fut.completed.store(true, Ordering::SeqCst);
+                        Ok(make_poll_ready(make_ok(SylaVal::Unit)))
+                    }
+                    PollSendResult::Closed => {
+                        fut.completed.store(true, Ordering::SeqCst);
+                        Ok(make_poll_ready(make_err("Channel closed".to_string())))
+                    }
+                    PollSendResult::Full(v) => {
+                        if let FutureKind::ChannelSend { val: slot, .. } = &mut *fut.kind.lock().unwrap() {
+                            *slot = Some(v);
+                        }
+                        Ok(make_poll_pending())
+                    }
+                };
+            }
+            FutureKind::CancelWait { token } => {
+                let token = token.clone();
+                drop(g);
+                if token.is_cancelled() {
+                    fut.completed.store(true, Ordering::SeqCst);
+                    return Ok(make_poll_ready(SylaVal::Unit));
+                }
+                token.register_waker(waker);
+                return Ok(make_poll_pending());
+            }
+            FutureKind::WithCancel { inner, token } => PollStep::WithCancel {
+                inner: inner.clone(),
+                token: token.clone(),
+            },
+            FutureKind::JoinPair { a, b, res_a, res_b } => PollStep::JoinPair {
+                a: a.clone(),
+                b: b.clone(),
+                need_a: res_a.is_none(),
+                need_b: res_b.is_none(),
+            },
+            FutureKind::JoinAll { futs, results } => PollStep::JoinAll {
+                futs: futs.clone(),
+                need: results.iter().map(|r| r.is_none()).collect(),
+            },
+            FutureKind::SelectPair { a, b } => PollStep::SelectPair {
+                a: a.clone(),
+                b: b.clone(),
+            },
+            FutureKind::JoinTask { slot, .. } => {
+                let slot = slot.clone();
+                drop(g);
+                let mut sg = slot.lock().unwrap();
+                if let Some(res) = sg.result.clone() {
+                    drop(sg);
+                    fut.completed.store(true, Ordering::SeqCst);
+                    return match res {
+                        Ok(v) => Ok(make_poll_ready(v)),
+                        Err(e) => Err(e),
+                    };
+                }
+                sg.join_waker = Some(waker.clone());
+                return Ok(make_poll_pending());
+            }
+        }
+    };
+
+    match step {
+        PollStep::Done(v) => Ok(v),
+        PollStep::StateMachine { poll_cls, state } => {
+            let poll_res = syla_call_dynamic(&poll_cls, vec![state, SylaVal::Waker(waker.clone())]);
+            if matches!(&poll_res, SylaVal::Variant(_, v, _) if v == "Ready") {
+                fut.completed.store(true, Ordering::SeqCst);
+            }
+            Ok(poll_res)
+        }
+        PollStep::CustomPoll(closure) => {
+            let poll_res = syla_call_dynamic(&closure, vec![SylaVal::Waker(waker.clone())]);
+            if matches!(&poll_res, SylaVal::Variant(_, v, _) if v == "Ready") {
+                fut.completed.store(true, Ordering::SeqCst);
+            }
+            Ok(poll_res)
+        }
+        PollStep::WithCancel { inner, token } => {
+            if token.is_cancelled() {
+                let _ = syla_cancel_future(&inner);
+                fut.completed.store(true, Ordering::SeqCst);
+                return Ok(make_poll_ready(make_err("Cancelled".to_string())));
+            }
+            token.register_waker(waker);
+            match syla_poll_future_res(&inner, waker)? {
+                SylaVal::Variant(_, v, mut p) if v == "Ready" => {
+                    let val = p.pop().unwrap_or(SylaVal::Unit);
+                    fut.completed.store(true, Ordering::SeqCst);
+                    Ok(make_poll_ready(make_ok(val)))
+                }
+                _ => {
+                    if token.is_cancelled() {
+                        let _ = syla_cancel_future(&inner);
+                        fut.completed.store(true, Ordering::SeqCst);
+                        Ok(make_poll_ready(make_err("Cancelled".to_string())))
+                    } else {
+                        Ok(make_poll_pending())
+                    }
+                }
+            }
+        }
+        PollStep::JoinPair { a, b, need_a, need_b } => {
+            let mut got_a = None;
+            let mut got_b = None;
+            if need_a {
+                if let SylaVal::Variant(_, v, mut p) = syla_poll_future_res(&a, waker)? {
+                    if v == "Ready" {
+                        got_a = Some(p.pop().unwrap_or(SylaVal::Unit));
+                    }
+                }
+            }
+            if need_b {
+                if let SylaVal::Variant(_, v, mut p) = syla_poll_future_res(&b, waker)? {
+                    if v == "Ready" {
+                        got_b = Some(p.pop().unwrap_or(SylaVal::Unit));
+                    }
+                }
+            }
+            let mut g = fut.kind.lock().unwrap();
+            if let FutureKind::JoinPair { res_a, res_b, .. } = &mut *g {
+                if let Some(va) = got_a {
+                    *res_a = Some(va);
+                }
+                if let Some(vb) = got_b {
+                    *res_b = Some(vb);
+                }
+                if res_a.is_some() && res_b.is_some() {
+                    let va = res_a.take().unwrap_or(SylaVal::Unit);
+                    let vb = res_b.take().unwrap_or(SylaVal::Unit);
+                    fut.completed.store(true, Ordering::SeqCst);
+                    return Ok(make_poll_ready(SylaVal::Tuple(vec![va, vb])));
+                }
+            }
+            Ok(make_poll_pending())
+        }
+        PollStep::JoinAll { futs, need } => {
+            let mut updates = Vec::new();
+            for (i, (f, &is_pending)) in futs.iter().zip(need.iter()).enumerate() {
+                if is_pending {
+                    if let SylaVal::Variant(_, v, mut p) = syla_poll_future_res(f, waker)? {
+                        if v == "Ready" {
+                            updates.push((i, p.pop().unwrap_or(SylaVal::Unit)));
+                        }
+                    }
+                }
+            }
+            let mut g = fut.kind.lock().unwrap();
+            if let FutureKind::JoinAll { results, .. } = &mut *g {
+                for (i, val) in updates {
+                    results[i] = Some(val);
+                }
+                if results.iter().all(|r| r.is_some()) {
+                    let out: Vec<SylaVal> = results
+                        .iter_mut()
+                        .map(|r| r.take().unwrap_or(SylaVal::Unit))
+                        .collect();
+                    fut.completed.store(true, Ordering::SeqCst);
+                    return Ok(make_poll_ready(SylaVal::List(Arc::new(Mutex::new(out)))));
+                }
+            }
+            Ok(make_poll_pending())
+        }
+        PollStep::SelectPair { a, b } => {
+            if let SylaVal::Variant(_, v, mut p) = syla_poll_future_res(&a, waker)? {
+                if v == "Ready" {
+                    let _ = syla_cancel_future(&b);
+                    fut.completed.store(true, Ordering::SeqCst);
+                    return Ok(make_poll_ready(p.pop().unwrap_or(SylaVal::Unit)));
+                }
+            }
+            if let SylaVal::Variant(_, v, mut p) = syla_poll_future_res(&b, waker)? {
+                if v == "Ready" {
+                    let _ = syla_cancel_future(&a);
+                    fut.completed.store(true, Ordering::SeqCst);
+                    return Ok(make_poll_ready(p.pop().unwrap_or(SylaVal::Unit)));
+                }
+            }
+            Ok(make_poll_pending())
+        }
+    }
+}
+
+fn syla_cancel_future(fut: &Arc<SylaFuture>) -> bool {
+    if fut.is_completed() {
+        return false;
+    }
+    let was = fut.cancelled.swap(true, Ordering::SeqCst);
+    enum ChildCancel {
+        None,
+        One(Arc<SylaFuture>),
+        Two(Arc<SylaFuture>, Arc<SylaFuture>),
+        Many(Vec<Arc<SylaFuture>>),
+        Join(Weak<SylaExecutorInner>, usize, Arc<Mutex<SpawnSlot>>),
+    }
+    let child = {
+        let g = fut.kind.lock().unwrap();
+        match &*g {
+            FutureKind::StateMachine { state, .. } => {
+                if let SylaVal::List(l) = state {
+                    if let Some(SylaVal::Future(c)) = l.lock().unwrap().get(2).cloned() {
+                        ChildCancel::One(c)
+                    } else {
+                        ChildCancel::None
+                    }
+                } else {
+                    ChildCancel::None
+                }
+            }
+            FutureKind::WithCancel { inner, .. } => ChildCancel::One(inner.clone()),
+            FutureKind::JoinPair { a, b, .. } | FutureKind::SelectPair { a, b } => {
+                ChildCancel::Two(a.clone(), b.clone())
+            }
+            FutureKind::JoinAll { futs, .. } => ChildCancel::Many(futs.clone()),
+            FutureKind::JoinTask { exec, task_id, slot } => {
+                ChildCancel::Join(exec.clone(), *task_id, slot.clone())
+            }
+            _ => ChildCancel::None,
+        }
+    };
+    match child {
+        ChildCancel::None => {}
+        ChildCancel::One(c) => {
+            let _ = syla_cancel_future(&c);
+        }
+        ChildCancel::Two(a, b) => {
+            let _ = syla_cancel_future(&a);
+            let _ = syla_cancel_future(&b);
+        }
+        ChildCancel::Many(fs) => {
+            for f in fs {
+                let _ = syla_cancel_future(&f);
+            }
+        }
+        ChildCancel::Join(weak_exec, task_id, slot) => {
+            if let Some(ex) = weak_exec.upgrade() {
+                let removed = {
+                    let mut st = ex.state.lock().unwrap();
+                    st.tasks.remove(&task_id).map(|t| t.future)
+                };
+                if let Some(tf) = removed {
+                    let _ = syla_cancel_future(&tf);
+                }
+            }
+            let jw = {
+                let mut sg = slot.lock().unwrap();
+                if sg.result.is_none() {
+                    sg.result = Some(Err("Future was cancelled".to_string()));
+                }
+                sg.join_waker.take()
+            };
+            if let Some(w) = jw {
+                w.wake();
+            }
+        }
+    }
+    !was
+}
+
+fn syla_executor_step(exec: &Arc<SylaExecutorInner>) -> bool {
+    let picked = {
+        let mut st = exec.state.lock().unwrap();
+        let mut found = None;
+        while let Some(task_id) = st.ready_queue.pop_front() {
+            if let Some(task) = st.tasks.get_mut(&task_id) {
+                task.in_ready_queue = false;
+                found = Some((task_id, task.future.clone(), task.slot.clone()));
+                break;
+            }
+        }
+        found
+    };
+    let Some((task_id, fut, slot)) = picked else {
+        return false;
+    };
+    if fut.is_cancelled() {
+        exec.state.lock().unwrap().tasks.remove(&task_id);
+        let jw = {
+            let mut sg = slot.lock().unwrap();
+            if sg.result.is_none() {
+                sg.result = Some(Err("Future was cancelled".to_string()));
+            }
+            sg.join_waker.take()
+        };
+        if let Some(w) = jw {
+            w.wake();
+        }
+        return true;
+    }
+    let waker = SylaWakerInner::for_task(exec, task_id);
+    let _exec_guard = syla_enter_executor(Some(exec.clone()));
+    match syla_catch_exec(|| syla_poll_future(&fut, &waker)) {
+        Ok(SylaVal::Variant(_, v, _)) if v == "Pending" => {
+            if fut.is_cancelled() {
+                exec.state.lock().unwrap().tasks.remove(&task_id);
+                let jw = {
+                    let mut sg = slot.lock().unwrap();
+                    if sg.result.is_none() {
+                        sg.result = Some(Err("Future was cancelled".to_string()));
+                    }
+                    sg.join_waker.take()
+                };
+                if let Some(w) = jw {
+                    w.wake();
+                }
+            }
+            true
+        }
+        Ok(SylaVal::Variant(_, v, mut p)) if v == "Ready" => {
+            let val = p.pop().unwrap_or(SylaVal::Unit);
+            exec.state.lock().unwrap().tasks.remove(&task_id);
+            let jw = {
+                let mut sg = slot.lock().unwrap();
+                sg.result = Some(Ok(val));
+                sg.join_waker.take()
+            };
+            if let Some(w) = jw {
+                w.wake();
+            }
+            true
+        }
+        Ok(other) => {
+            exec.state.lock().unwrap().tasks.remove(&task_id);
+            let err = format!("`Future.poll` returned non-Poll `{}`", other.type_name());
+            let jw = {
+                let mut sg = slot.lock().unwrap();
+                sg.result = Some(Err(err));
+                sg.join_waker.take()
+            };
+            if let Some(w) = jw {
+                w.wake();
+            }
+            true
+        }
+        Err(e) => {
+            exec.state.lock().unwrap().tasks.remove(&task_id);
+            let jw = {
+                let mut sg = slot.lock().unwrap();
+                sg.result = Some(Err(e));
+                sg.join_waker.take()
+            };
+            if let Some(w) = jw {
+                w.wake();
+            }
+            true
+        }
+    }
+}
+
+fn syla_executor_run_until_idle(exec: &Arc<SylaExecutorInner>) -> i64 {
+    let mut steps: i64 = 0;
+    const MAX_ASYNC_STEPS: i64 = 5_000_000;
+    while syla_executor_step(exec) {
+        steps += 1;
+        if steps > MAX_ASYNC_STEPS {
+            syla_fail("Async executor exceeded step limit (possible infinite yield loop)");
+        }
+    }
+    steps
+}
+
+fn syla_executor_block_on(exec: &Arc<SylaExecutorInner>, fut: Arc<SylaFuture>) -> SylaVal {
+    let (_join, slot) = exec.spawn_future_with_slot(fut);
+    let mut steps: usize = 0;
+    const MAX_ASYNC_STEPS: usize = 5_000_000;
+    loop {
+        if let Some(res) = slot.lock().unwrap().result.clone() {
+            return match res {
+                Ok(v) => v,
+                Err(e) => syla_fail(&e),
+            };
+        }
+        if syla_executor_step(exec) {
+            steps += 1;
+            if steps > MAX_ASYNC_STEPS {
+                syla_fail("Async executor exceeded step limit (possible infinite loop)");
+            }
+            continue;
+        }
+        if SYLA_ACTIVE_TASKS.load(Ordering::SeqCst) == 0 {
+            syla_fail(
+                "Async executor deadlocked: root future is pending with no runnable tasks remaining",
+            );
+        }
+        let st = exec.state.lock().unwrap();
+        if st.ready_queue.is_empty() && slot.lock().unwrap().result.is_none() {
+            let _ = exec.cv.wait_timeout(st, Duration::from_millis(5)).unwrap();
+        }
     }
 }
 

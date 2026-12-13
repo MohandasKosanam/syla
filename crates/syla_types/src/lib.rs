@@ -89,6 +89,12 @@ pub enum Type {
     /// A reactive value: a runtime-managed cell that recomputes dependent
     /// derivations automatically when its source changes.
     Signal(Box<Type>),
+    /// A cooperative asynchronous computation yielding `T`.
+    Future(Box<Type>),
+    /// Cooperative executor driving `Future` polling queues.
+    FutureExecutor,
+    /// Handle used by futures and async I/O primitives to schedule wakeups.
+    Waker,
 }
 
 impl Type {
@@ -102,7 +108,8 @@ impl Type {
             | Type::Character
             | Type::Unit
             | Type::Error
-            | Type::Any => true,
+            | Type::Any
+            | Type::Waker => true,
             Type::Reference { mutable: false, .. } => true,
             Type::Reference { mutable: true, .. } => false,
             Type::Tuple(elems) => elems.iter().all(|t| t.is_copy()),
@@ -123,7 +130,9 @@ impl Type {
             | Type::TypeVar(_)
             | Type::GenericParam(_)
             | Type::Handle
-            | Type::Signal(_) => false,
+            | Type::Signal(_)
+            | Type::Future(_)
+            | Type::FutureExecutor => false,
         }
     }
 
@@ -141,9 +150,12 @@ impl Type {
     pub fn contains_handle(&self) -> bool {
         match self {
             Type::Handle => true,
-            Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Task(t) | Type::Channel(t) => {
-                t.contains_handle()
-            }
+            Type::List(t)
+            | Type::Set(t)
+            | Type::Option(t)
+            | Type::Task(t)
+            | Type::Channel(t)
+            | Type::Future(t) => t.contains_handle(),
             Type::Map(k, v) | Type::Result(k, v) => k.contains_handle() || v.contains_handle(),
             Type::Tuple(ts) => ts.iter().any(Type::contains_handle),
             Type::Reference { inner, .. } | Type::Signal(inner) => inner.contains_handle(),
@@ -175,9 +187,12 @@ impl Type {
     ) -> bool {
         match self {
             Type::Handle => true,
-            Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Task(t) | Type::Channel(t) => {
-                t.contains_handle_rec(records, choices, visited)
-            }
+            Type::List(t)
+            | Type::Set(t)
+            | Type::Option(t)
+            | Type::Task(t)
+            | Type::Channel(t)
+            | Type::Future(t) => t.contains_handle_rec(records, choices, visited),
             Type::Map(k, v) | Type::Result(k, v) => {
                 k.contains_handle_rec(records, choices, visited)
                     || v.contains_handle_rec(records, choices, visited)
@@ -297,6 +312,8 @@ impl Type {
             Type::Result(o, e) => Type::Result(Box::new(o.substitute(subst)), Box::new(e.substitute(subst))),
             Type::Task(t) => Type::Task(Box::new(t.substitute(subst))),
             Type::Channel(t) => Type::Channel(Box::new(t.substitute(subst))),
+            Type::Signal(t) => Type::Signal(Box::new(t.substitute(subst))),
+            Type::Future(t) => Type::Future(Box::new(t.substitute(subst))),
             Type::Reference { mutable, inner } => Type::Reference {
                 mutable: *mutable,
                 inner: Box::new(inner.substitute(subst)),
@@ -366,6 +383,9 @@ impl fmt::Display for Type {
             Type::Error => f.write_str("<error>"),
             Type::Handle => f.write_str("Handle"),
             Type::Signal(inner) => write!(f, "Signal<{}>", inner),
+            Type::Future(inner) => write!(f, "Future<{}>", inner),
+            Type::FutureExecutor => f.write_str("FutureExecutor"),
+            Type::Waker => f.write_str("Waker"),
         }
     }
 }
@@ -550,6 +570,8 @@ impl TypeCtx {
             Type::Result(o, e) => Type::Result(Box::new(self.resolve(o)), Box::new(self.resolve(e))),
             Type::Task(t) => Type::Task(Box::new(self.resolve(t))),
             Type::Channel(t) => Type::Channel(Box::new(self.resolve(t))),
+            Type::Signal(t) => Type::Signal(Box::new(self.resolve(t))),
+            Type::Future(t) => Type::Future(Box::new(self.resolve(t))),
             Type::Reference { mutable, inner } => Type::Reference {
                 mutable: *mutable,
                 inner: Box::new(self.resolve(inner)),
@@ -596,6 +618,9 @@ impl TypeCtx {
             (Type::Bytes, Type::Bytes) => Ok(Type::Bytes),
             (Type::Handle, Type::Handle) => Ok(Type::Handle),
             (Type::Signal(x), Type::Signal(y)) => Ok(Type::Signal(Box::new(self.unify(x, y)?))),
+            (Type::Future(x), Type::Future(y)) => Ok(Type::Future(Box::new(self.unify(x, y)?))),
+            (Type::FutureExecutor, Type::FutureExecutor) => Ok(Type::FutureExecutor),
+            (Type::Waker, Type::Waker) => Ok(Type::Waker),
             (Type::Unit, Type::Unit) => Ok(Type::Unit),
             (Type::GenericParam(x), Type::GenericParam(y)) if x == y => Ok(a),
             (Type::List(x), Type::List(y)) => Ok(Type::List(Box::new(self.unify(x, y)?))),
@@ -681,6 +706,8 @@ impl TypeCtx {
             | Type::Option(t)
             | Type::Task(t)
             | Type::Channel(t)
+            | Type::Signal(t)
+            | Type::Future(t)
             | Type::Reference { inner: t, .. } => self.occurs(var_id, &t),
             Type::Map(k, v) | Type::Result(k, v) => {
                 self.occurs(var_id, &k) || self.occurs(var_id, &v)
