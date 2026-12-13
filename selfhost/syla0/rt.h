@@ -10,6 +10,9 @@
  *  - Values are never freed. The bootstrap runtime is an arena: allocation is
  *    monotonic and reclaimed by process exit. This is a deliberate, documented
  *    property of the bootstrap stage, not of the production SYLA runtime.
+ *    Runtime-internal scratch buffers are the exception: they are freed on
+ *    every path, including error paths (P1-01). The allocation ceiling counts
+ *    live bytes, so an unbounded history with a bounded working set runs fine.
  *  - Strings are byte strings (UTF-8 transparent). Character-indexed
  *    operations are byte-indexed here; they agree with the Stage 0 stdlib for
  *    ASCII input, which is the documented SYLA/0 source alphabet.
@@ -80,6 +83,19 @@ typedef struct SylaChoice {
 
 /* ---------- allocation ---------- */
 void *syla_alloc(long long n);
+
+/* Live tracked bytes and the high-water mark (P1-01). The ceiling
+ * SYLA_MAX_ALLOC_BYTES bounds live bytes, not total history. */
+long long syla_peak_alloc_bytes(void);
+
+/* Release the backing array of a list when its length has dropped far below
+ * its capacity (or to zero). Program values inside the list are untouched. */
+void syla_strlist_shrink(SylaStrList *l);
+void syla_strlist_clear(SylaStrList *l);
+void syla_intlist_shrink(SylaIntList *l);
+void syla_intlist_clear(SylaIntList *l);
+void syla_ptrlist_shrink(SylaPtrList *l);
+void syla_ptrlist_clear(SylaPtrList *l);
 
 /* ---------- checked integer division (zero divisor traps) ---------- */
 long long syla_div(long long a, long long b);

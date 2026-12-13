@@ -58,3 +58,21 @@ identical for Stage 2, Stage 3 and the isolated Stage 4.
 Most of the Stage 1 time is `rustc` optimizing one large module. The backend now
 sets `RUST_MIN_STACK=268435456` for the `rustc` child, because the default stack
 overflows on this input (see `docs/BACKENDS.md`).
+
+## Bootstrap Bench After P1-01 Runtime Change (2026-12-13)
+
+`bash scripts/bootstrap.sh bench` measures the Stage 2 and Stage 3 executables
+(with the P1-01 tracked allocator in `selfhost/syla0/rt.c`) compiling the corpus
+`compiler_shaped.syla` input and the full `compiler.syla`:
+
+| Run | Wall time |
+| --- | ---: |
+| Stage 2 compile run 1 (`compiler_shaped.syla`) | 17,501 ms |
+| Stage 2 compile run 2 | 16,667 ms |
+| Stage 2 compile run 3 | 16,031 ms |
+| Stage 2 self-compile (`compiler.syla`) | 15,947 ms |
+| Stage 3 self-compile (`compiler.syla`) | 16,168 ms |
+
+The generated C is unchanged (`stage2.c == stage3.c`,
+`sha256 a05adb458242fb036235d702d5585dd96e07f7373018ba3899b091931d307c0e`), and
+all three stages pass 81 of 81 corpus conformance cases with the new runtime.

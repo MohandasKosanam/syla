@@ -27,6 +27,18 @@ historical record. Current commands use `syla`.
   3.95 MB Rust source generated from the self-hosted compiler; the backend now
   reserves a 256 MB stack (`RUST_MIN_STACK`) for the `rustc` child. Stage 1 now
   builds and the full bootstrap chain reaches a C fixpoint.
+- **P1-01 memory lifecycle.** The SYLA/0 (self-hosted) runtime now tracks live
+  bytes per allocation: list growth arrays, map rehash buckets and file-read
+  scratch buffers are freed on every path, including error paths. The
+  `SYLA_MAX_ALLOC_BYTES` ceiling bounds the live working set, not the
+  allocation history, and `syla_peak_alloc_bytes()` reports the high-water
+  mark. Program values keep the documented bootstrap-arena lifetime. The
+  production C99 backend still allocates without freeing (see `README.md`
+  Known Limitations); its reference-counted deep release is the next step.
+- **Stage 3 Float investigation.** An earlier "output mismatch: float" report
+  was an interrupted verification run, not a defect: 20 of 20 repeat Stage 3
+  float compiles are byte-identical to the recorded corpus output, and Stage 2
+  matches Stage 3 on every run.
 
 ## [Unreleased] — SYLA identity migration (SYLA-IDENTITY-001, 2026-12-06)
 - Renamed the project to **SYLA** (`SYLA Programming Language`, tagline

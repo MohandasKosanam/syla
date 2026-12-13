@@ -14,12 +14,42 @@
 
 /* ---------- allocation ---------- */
 
-static unsigned long long g_syla_alloc_bytes = 0ULL;
 static unsigned long long g_syla_alloc_limit = 0ULL;
 static int g_syla_alloc_init = 0;
 
+/* Live tracked bytes: every syla_alloc adds its size, every tracked free
+ * subtracts it. The SYLA_MAX_ALLOC_BYTES ceiling therefore bounds the live
+ * working set, not the cumulative allocation history, so a bounded
+ * long-running program keeps running even though its total history is
+ * unbounded. `syla_alloc_bytes()` reports live bytes. */
+static unsigned long long g_syla_live_bytes = 0ULL;
+static unsigned long long g_syla_peak_live = 0ULL;
+
+static void *syla_bad_alloc(void) {
+    fputs("syla: out of memory\n", stderr);
+    exit(70);
+    return NULL;
+}
+
+static void syla_track(long long n) {
+    size_t sz = (size_t)(n > 0 ? n : 1);
+    if (g_syla_live_bytes > ~0ULL - (unsigned long long)sz) syla_bad_alloc();
+    g_syla_live_bytes += (unsigned long long)sz;
+    if (g_syla_live_bytes > g_syla_peak_live) g_syla_peak_live = g_syla_live_bytes;
+}
+
+static void syla_untrack(long long n) {
+    size_t sz = (size_t)(n > 0 ? n : 1);
+    if ((unsigned long long)sz <= g_syla_live_bytes)
+        g_syla_live_bytes -= (unsigned long long)sz;
+}
+
 long long syla_alloc_bytes(void) {
-    return (long long)g_syla_alloc_bytes;
+    return (long long)g_syla_live_bytes;
+}
+
+long long syla_peak_alloc_bytes(void) {
+    return (long long)g_syla_peak_live;
 }
 
 void *syla_alloc(long long n) {
@@ -36,17 +66,87 @@ void *syla_alloc(long long n) {
         }
     }
     size_t sz = (size_t)(n > 0 ? n : 1);
-    if (g_syla_alloc_limit > 0ULL && (sz > g_syla_alloc_limit || g_syla_alloc_bytes > g_syla_alloc_limit - (unsigned long long)sz)) {
+    if (g_syla_alloc_limit > 0ULL &&
+        (sz > g_syla_alloc_limit ||
+         g_syla_live_bytes > g_syla_alloc_limit - (unsigned long long)sz)) {
         fputs("syla: allocation limit SYLA_MAX_ALLOC_BYTES exceeded\n", stderr);
         exit(70);
     }
-    void *p = calloc(1, sz);
-    if (p == NULL) {
-        fputs("syla: out of memory\n", stderr);
-        exit(70);
+    long long *hdr = (long long *)calloc(1, sz + sizeof(long long));
+    if (hdr == NULL) syla_bad_alloc();
+    *hdr = (long long)sz;
+    syla_track(n);
+    return (void *)(hdr + 1);
+}
+
+/* Tracked frees. `syla_tracked_free` frees a block from syla_alloc and
+ * subtracts its size from the live count. Double frees of an already-freed
+ * block are not detectable here (the header is gone), so callers must not
+ * free twice; the runtime never does. */
+static void syla_tracked_free(void *p) {
+    if (p == NULL) return;
+    long long *hdr = ((long long *)p) - 1;
+    long long sz = *hdr;
+    free(hdr);
+    syla_untrack(sz);
+}
+
+/* ---------- internal temporary reclamation (P1-01) ---------- */
+
+/* A LIFO registry of runtime-internal scratch buffers. Program values and
+ * compiler arenas are never registered here, so they keep the documented
+ * bootstrap-arena lifetime. Scratch buffers (file-read buffers, list/map
+ * growth arrays, rehash buckets) are registered with syla_alloc_tmp and
+ * released with syla_tmp_release, or all released at once with
+ * syla_tmp_unwind on an error path. Releasing one buffer never touches any
+ * other, because every buffer is individually owned and tracked. */
+static void **g_tmp_stack = NULL;
+static long long g_tmp_cap = 0;
+static long long g_tmp_top = 0;
+
+static void syla_tmp_push(void *p) {
+    if (p == NULL) return;
+    if (g_tmp_top >= g_tmp_cap) {
+        long long ncap = g_tmp_cap == 0 ? 64 : g_tmp_cap * 2;
+        void **np = (void **)realloc(g_tmp_stack, (size_t)ncap * sizeof(void *));
+        if (np == NULL) syla_bad_alloc();
+        g_tmp_stack = np;
+        g_tmp_cap = ncap;
     }
-    g_syla_alloc_bytes += (unsigned long long)sz;
+    g_tmp_stack[g_tmp_top] = p;
+    g_tmp_top = g_tmp_top + 1;
+}
+
+static void *syla_alloc_tmp(long long n) {
+    void *p = syla_alloc(n);
+    syla_tmp_push(p);
     return p;
+}
+
+static long long syla_tmp_mark(void) { return g_tmp_top; }
+
+/* Free every temporary registered after `mark`. Error paths call this so a
+ * failed read or parse cannot leak its scratch buffers. */
+static void syla_tmp_unwind(long long mark) {
+    while (g_tmp_top > mark) {
+        g_tmp_top = g_tmp_top - 1;
+        syla_tracked_free(g_tmp_stack[g_tmp_top]);
+    }
+}
+
+/* Free one registered temporary and unregister it. A pointer that was never
+ * registered is ignored, so a second release of the same buffer is a no-op
+ * rather than a double free. */
+static void syla_tmp_release(void *p) {
+    if (p == NULL) return;
+    for (long long i = g_tmp_top - 1; i >= 0; i--) {
+        if (g_tmp_stack[i] == p) {
+            for (long long j = i; j + 1 < g_tmp_top; j++) g_tmp_stack[j] = g_tmp_stack[j + 1];
+            g_tmp_top = g_tmp_top - 1;
+            syla_tracked_free(p);
+            return;
+        }
+    }
 }
 
 /* Integer division follows SYLA semantics: truncation toward zero, and a zero
@@ -157,11 +257,34 @@ void syla_strlist_push(SylaStrList *l, SylaStr *v) {
         long long ncap = l->cap == 0 ? 4 : l->cap * 2;
         SylaStr **np = (SylaStr **)syla_alloc((long long)sizeof(SylaStr *) * ncap);
         if (l->len > 0) memcpy(np, l->p, (size_t)sizeof(SylaStr *) * (size_t)l->len);
+        syla_tracked_free(l->p);
         l->p = np;
         l->cap = ncap;
     }
     l->p[l->len] = v;
     l->len = l->len + 1;
+}
+
+void syla_strlist_shrink(SylaStrList *l) {
+    if (l->len == 0) {
+        syla_tracked_free(l->p);
+        l->p = NULL;
+        l->cap = 0;
+        return;
+    }
+    if (l->cap > l->len * 2) {
+        long long ncap = l->len;
+        SylaStr **np = (SylaStr **)syla_alloc((long long)sizeof(SylaStr *) * ncap);
+        memcpy(np, l->p, (size_t)sizeof(SylaStr *) * (size_t)l->len);
+        syla_tracked_free(l->p);
+        l->p = np;
+        l->cap = ncap;
+    }
+}
+
+void syla_strlist_clear(SylaStrList *l) {
+    l->len = 0;
+    syla_strlist_shrink(l);
 }
 
 SylaStr *syla_strlist_at(SylaStrList *l, long long i) {
@@ -453,11 +576,33 @@ void syla_intlist_push(SylaIntList *l, long long v) {
         long long ncap = l->cap == 0 ? 4 : l->cap * 2;
         long long *np = (long long *)syla_alloc((long long)sizeof(long long) * ncap);
         if (l->len > 0) memcpy(np, l->p, (size_t)sizeof(long long) * (size_t)l->len);
+        syla_tracked_free(l->p);
         l->p = np;
         l->cap = ncap;
     }
     l->p[l->len] = v;
     l->len = l->len + 1;
+}
+
+void syla_intlist_shrink(SylaIntList *l) {
+    if (l->len == 0) {
+        syla_tracked_free(l->p);
+        l->p = NULL;
+        l->cap = 0;
+        return;
+    }
+    if (l->cap > l->len * 2) {
+        long long *np = (long long *)syla_alloc((long long)sizeof(long long) * l->len);
+        memcpy(np, l->p, (size_t)sizeof(long long) * (size_t)l->len);
+        syla_tracked_free(l->p);
+        l->p = np;
+        l->cap = l->len;
+    }
+}
+
+void syla_intlist_clear(SylaIntList *l) {
+    l->len = 0;
+    syla_intlist_shrink(l);
 }
 
 long long syla_intlist_at(SylaIntList *l, long long i) {
@@ -509,11 +654,33 @@ void syla_ptrlist_push(SylaPtrList *l, void *v) {
         long long ncap = l->cap == 0 ? 4 : l->cap * 2;
         void **np = (void **)syla_alloc((long long)sizeof(void *) * ncap);
         if (l->len > 0) memcpy(np, l->p, (size_t)sizeof(void *) * (size_t)l->len);
+        syla_tracked_free(l->p);
         l->p = np;
         l->cap = ncap;
     }
     l->p[l->len] = v;
     l->len = l->len + 1;
+}
+
+void syla_ptrlist_shrink(SylaPtrList *l) {
+    if (l->len == 0) {
+        syla_tracked_free(l->p);
+        l->p = NULL;
+        l->cap = 0;
+        return;
+    }
+    if (l->cap > l->len * 2) {
+        void **np = (void **)syla_alloc((long long)sizeof(void *) * l->len);
+        memcpy(np, l->p, (size_t)sizeof(void *) * (size_t)l->len);
+        syla_tracked_free(l->p);
+        l->p = np;
+        l->cap = l->len;
+    }
+}
+
+void syla_ptrlist_clear(SylaPtrList *l) {
+    l->len = 0;
+    syla_ptrlist_shrink(l);
 }
 
 void *syla_ptrlist_at(SylaPtrList *l, long long i) {
@@ -566,13 +733,14 @@ SylaStrList *syla_args(void) {
 }
 
 static SylaStr *read_all(FILE *f) {
+    long long mark = syla_tmp_mark();
     long long cap = 4096;
     long long len = 0;
-    char *buf = (char *)syla_alloc(cap);
+    char *buf = (char *)syla_alloc_tmp(cap);
     for (;;) {
         if (len + 4096 > cap) {
             long long ncap = cap * 2;
-            char *nb = (char *)syla_alloc(ncap);
+            char *nb = (char *)syla_alloc_tmp(ncap);
             if (len > 0) memcpy(nb, buf, (size_t)len);
             buf = nb;
             cap = ncap;
@@ -584,6 +752,7 @@ static SylaStr *read_all(FILE *f) {
     SylaStr *s = str_new(len);
     if (len > 0) memcpy(s->p, buf, (size_t)len);
     s->p[len] = '\0';
+    syla_tmp_unwind(mark);
     return s;
 }
 
@@ -895,12 +1064,13 @@ SylaChoice *syla_read_bytes(SylaStr *path) {
         return syla_new_choice(syla_str("Err"), pl);
     }
     // read all
+    long long mark = syla_tmp_mark();
     long long cap = 4096, len = 0;
-    unsigned char *buf = (unsigned char *)syla_alloc(cap);
+    unsigned char *buf = (unsigned char *)syla_alloc_tmp(cap);
     for (;;) {
         if (len + 4096 > cap) {
             long long ncap = cap * 2;
-            unsigned char *nb = (unsigned char *)syla_alloc(ncap);
+            unsigned char *nb = (unsigned char *)syla_alloc_tmp(ncap);
             if (len > 0) memcpy(nb, buf, (size_t)len);
             buf = nb; cap = ncap;
         }
@@ -912,6 +1082,7 @@ SylaChoice *syla_read_bytes(SylaStr *path) {
     SylaBytes *b = bytes_new(len);
     b->len = len;
     if (len > 0) memcpy(b->data, buf, (size_t)len);
+    syla_tmp_unwind(mark);
     SylaPtrList *pl = syla_ptrlist_of(1, b);
     return syla_new_choice(syla_str("Ok"), pl);
 }
@@ -1070,6 +1241,7 @@ static unsigned long long syla_fnv1a(SylaStr *k) {
 }
 static void syla_map_strint_rehash(SylaMapStrInt *m, long long nb) {
     long long *bk = (long long *)syla_alloc(nb * (long long)sizeof(long long));
+    syla_tracked_free(m->buckets);
     unsigned long long mask = (unsigned long long)(nb - 1);
     for (long long i = 0; i < m->len; i++) {
         unsigned long long pos = syla_fnv1a(m->keys->p[i]) & mask;
@@ -1085,6 +1257,8 @@ static void syla_map_strint_grow(SylaMapStrInt *m) {
         SylaStr **nk = (SylaStr **)syla_alloc(nc * (long long)sizeof(SylaStr *));
         long long *nv = (long long *)syla_alloc(nc * (long long)sizeof(long long));
         for (long long i = 0; i < m->len; i++) { nk[i] = m->keys->p[i]; nv[i] = m->vals[i]; }
+        syla_tracked_free(m->keys->p);
+        syla_tracked_free(m->vals);
         m->keys->p = nk;
         m->keys->cap = nc;
         m->vals = nv;
@@ -1273,6 +1447,7 @@ static int syla_gen_eq(long long kind, void *a, void *b) {
 
 static void syla_genmap_rehash(SylaGenMap *m, long long nb) {
     long long *buckets = (long long *)syla_alloc((long long)(sizeof(long long) * (size_t)nb));
+    syla_tracked_free(m->buckets);
     memset(buckets, 0, sizeof(long long) * (size_t)nb);
     unsigned long long mask = (unsigned long long)(nb - 1);
     for (long long i = 0; i < m->len; i++) {
@@ -1291,6 +1466,8 @@ static void syla_genmap_grow(SylaGenMap *m) {
         void **nv = (void **)syla_alloc((long long)(sizeof(void *) * (size_t)ncap));
         if (m->keys && m->len > 0) memcpy(nk, m->keys, sizeof(void *) * (size_t)m->len);
         if (m->vals && m->len > 0) memcpy(nv, m->vals, sizeof(void *) * (size_t)m->len);
+        syla_tracked_free(m->keys);
+        syla_tracked_free(m->vals);
         m->keys = nk;
         m->vals = nv;
         m->cap = ncap;

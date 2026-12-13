@@ -49,9 +49,8 @@ syla build examples/01_four_styles.syla --target native -o app.exe       # lower
 syla build examples/01_four_styles.syla --target x64 -o app_x64.exe      # direct x86-64 PE32+/ELF64 (core subset)
 syla build examples/01_four_styles.syla --target bytecode -o app.sylabc   # validated bytecode for `syla run`
 
-# Run .syla language tests, launch interactive multiline REPL or browser WASM playground, or benchmark
+# Run .syla language tests, launch the browser WASM playground, or benchmark
 syla test conformance/spec_suite.syla
-syla repl
 syla playground --port 7878
 syla bench benchmarks --iterations 5
 ```
@@ -99,6 +98,8 @@ Measured via `syla bench benchmarks --iterations 5` (process-per-run wall time f
 | `json_pipeline` | 0.747 | 71.558 | 47.254 | 104.760 | `4950` |
 | `prime_sieve` | 2.032 | 80.972 | 47.467 | 101.753 | `303` |
 | `selfhost_lex_parse` | 1.348 | 91.567 | 55.887 | 102.355 | `11450` |
+
+Checkpoint numbers, verified 2026-12-13 on this machine; they are point-in-time measurements, not guarantees.
 
 ---
 
@@ -166,3 +167,15 @@ you use `Clone q`.
 ## License
 
 Dual-licensed under [MIT OR Apache-2.0](LICENSE).
+
+---
+
+## Known Limitations
+
+These limits are enforced in the toolchain today. Anything outside a backend's verified subset fails with an explicit diagnostic; the toolchain never emits a placeholder binary that pretends to work.
+
+1. **Direct x64 backend.** Integer, Boolean, Character, string literals and direct calls only. Float, heap values (lists, maps, records, choices), closures and async constructs are rejected with an explicit error. Use the VM, C99, native or WASM backends for the full language.
+2. **SYLA/0 self-hosted compiler.** Generic traits and generic impls are rejected (`E1008`), some complex patterns are rejected (`E2005`), and async/reactive constructs are outside the SYLA/0 profile. The bootstrap runtime keeps program values in a documented arena; runtime-internal scratch buffers are freed on every path, including error paths. The allocation ceiling counts live bytes.
+3. **C99 and native backends.** Heap values are allocated but not freed by generated code. Long-running programs with an unbounded allocation history grow memory until exit. See `docs/BACKENDS.md` for the exact matrix.
+4. **CI and releases.** GitHub Actions workflows exist and are locally verified, but no Linux or macOS runner has executed yet, and no release is published. A public release needs founder authorization for a push and tag.
+5. **Compiler resource use.** The native backend reserves a 256 MB `rustc` stack because very large generated Rust programs overflow the default stack. See `docs/BENCHMARKS.md`.
