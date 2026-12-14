@@ -1,0 +1,13 @@
+Edition 2026.
+
+trait Container<T> {
+    fn first(self) -> T.
+}
+
+Define record Box<T> with
+    item: T
+End.
+
+impl Container<Boolean> for Box<Integer> {
+    fn first(self) -> Integer { return self.item. }
+}

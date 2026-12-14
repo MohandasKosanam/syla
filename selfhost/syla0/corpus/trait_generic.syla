@@ -1,0 +1,23 @@
+Edition 2026.
+
+trait Container<T> {
+    fn first(self) -> T.
+    fn is_empty(self) -> Boolean { return false. }
+}
+
+Define record Box<T> with
+    item: T
+End.
+
+impl Container<Integer> for Box<Integer> {
+    fn first(self) -> Integer { return self.item. }
+}
+
+fn get_first<C: Container<Integer>>(b: C) -> Integer {
+    return b.first().
+}
+
+let b = Box { item: 42 }.
+Yield to_string((Clone b).first()).
+Yield to_string(get_first(Clone b)).
+Yield to_string((Clone b).is_empty()).
