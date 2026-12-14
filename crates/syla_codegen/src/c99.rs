@@ -41,8 +41,9 @@ pub fn emit_c99(module: &IrModule) -> String {
     }
     out.push_str("    return syla_builtin(name, args, nargs);\n}\n\n");
 
+    let owned_callees = c99_owned_returning(module);
     for (idx, func) in module.functions.iter().enumerate() {
-        emit_c99_function(&mut out, idx, func);
+        emit_c99_function(&mut out, idx, func, &owned_callees);
     }
 
     let main_c = sanitize_c_fn_name(module.main_fn, &module.functions[module.main_fn].name);
@@ -478,7 +479,141 @@ fn c_quote(s: &str) -> String {
     out
 }
 
-fn emit_c99_function(out: &mut String, idx: usize, func: &IrFunction) {
+/// Builtin functions whose result is a newly allocated value.
+///
+/// Each one is verified in the C runtime below: it builds a fresh string, list,
+/// map or variant (payloads are retained by the container) and never returns an
+/// argument or a reference into a container. A builtin that is shadowed by a
+/// user function keeps the user function's analysis instead.
+const C99_OWNED_BUILTINS: &[&str] = &[
+    "str",
+    "to_string",
+    "type_of",
+    "parse_int",
+    "text::parse_int",
+    "sys::read_line",
+    "sys::read_line_opt",
+    "range",
+    "Set::new",
+    "collections::set_new",
+    "Map::new",
+    "collections::map_new",
+    "text::join",
+    "text::replace",
+    "text::chars",
+    "text::split_once",
+    "Some",
+    "Option::Some",
+    "Ok",
+    "Result::Ok",
+    "Err",
+    "Result::Err",
+];
+
+/// Callees that return a fresh owned value on every return path.
+///
+/// A call result may be released only when the callee provably hands over a
+/// value it owns: the value is not one of its incoming parameters or captures
+/// and not borrowed from a local container. Builtins, extern functions, method
+/// calls and dynamic targets are left out, so their results stay borrowed.
+fn c99_owned_returning(module: &IrModule) -> std::collections::HashSet<String> {
+    let defined: std::collections::HashSet<&str> =
+        module.functions.iter().map(|f| f.name.as_str()).collect();
+    let mut owned: std::collections::HashSet<String> = C99_OWNED_BUILTINS
+        .iter()
+        .filter(|name| !defined.contains(*name))
+        .map(|name| (*name).to_string())
+        .collect();
+    // Grow to a fixpoint so mutual recursion is covered: `a` may be owned once
+    // `b` is, and the next round picks that up.
+    loop {
+        let mut changed = false;
+        for func in &module.functions {
+            if owned.contains(&func.name) {
+                continue;
+            }
+            if c99_fn_returns_owned(func, &owned) {
+                owned.insert(func.name.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    owned
+}
+
+/// True when every `return` of `func` yields a value this function allocated
+/// itself. A function that can return a parameter, a field read, an `Option`
+/// unwrap or an unknown call result is reported as borrowed.
+fn c99_fn_returns_owned(func: &IrFunction, owned_callees: &std::collections::HashSet<String>) -> bool {
+    let mut fresh = vec![false; func.num_regs.max(1)];
+    loop {
+        let mut changed = false;
+        let mut marked: Vec<usize> = Vec::new();
+        for bb in &func.blocks {
+            for instr in &bb.instrs {
+                match instr {
+                    IrInstr::LoadConst { dst, value } => {
+                        if matches!(value, IrConst::String(_)) {
+                            marked.push(*dst);
+                        }
+                    }
+                    IrInstr::Clone { dst, .. }
+                    | IrInstr::BinOp { dst, .. }
+                    | IrInstr::UnaryOp { dst, .. }
+                    | IrInstr::Cast { dst, .. }
+                    | IrInstr::MakeList { dst, .. }
+                    | IrInstr::MakeMap { dst, .. }
+                    | IrInstr::MakeTuple { dst, .. }
+                    | IrInstr::MakeRecord { dst, .. }
+                    | IrInstr::MakeVariant { dst, .. }
+                    | IrInstr::MakeClosure { dst, .. } => marked.push(*dst),
+                    // A move passes ownership on; a copy does not, because the
+                    // source keeps its reference.
+                    IrInstr::Move { dst, src } => {
+                        if *src < fresh.len() && fresh[*src] {
+                            marked.push(*dst);
+                        }
+                    }
+                    IrInstr::Call {
+                        dst,
+                        callee: CallTarget::Named(name),
+                        ..
+                    } if owned_callees.contains(name) => marked.push(*dst),
+                    _ => {}
+                }
+            }
+        }
+        for reg in marked {
+            if reg < fresh.len() && !fresh[reg] {
+                fresh[reg] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut saw_return = false;
+    for bb in &func.blocks {
+        if let Terminator::Return(Some(r)) = bb.terminator {
+            saw_return = true;
+            if r >= fresh.len() || !fresh[r] {
+                return false;
+            }
+        }
+    }
+    saw_return
+}
+
+fn emit_c99_function(
+    out: &mut String,
+    idx: usize,
+    func: &IrFunction,
+    owned_callees: &std::collections::HashSet<String>,
+) {
     let cname = sanitize_c_fn_name(idx, &func.name);
     let reg_count = func.num_regs.max(func.num_captures + func.params.len() + 1).max(1);
     let _ = writeln!(
@@ -497,13 +632,150 @@ fn emit_c99_function(out: &mut String, idx: usize, func: &IrFunction) {
     let _ = writeln!(out, "    for (;;) {{");
     let _ = writeln!(out, "        switch (_bb) {{");
 
+    // Flow-insensitive per-register ownership: true when the register may hold
+    // one owned reference. An owned register that is overwritten must release
+    // its old value first, or loop temporaries leak. Borrowed results
+    // (field access) clear the flag instead of releasing, so a value that is
+    // still owned elsewhere is never freed here.
+    let mut owned = vec![false; reg_count];
+    // Registers that own a named binding (they appear as Drop targets). A
+    // yielded temporary is released after printing; a yielded binding is not,
+    // because the binding stays alive for the rest of the scope.
+    let mut binding_regs: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for bb in &func.blocks {
+        for instr in &bb.instrs {
+            if let IrInstr::Drop { reg } = instr {
+                binding_regs.insert(*reg);
+            }
+        }
+    }
+    // Loop back-edge cleanup. A temporary register inside a loop body is
+    // overwritten on the next iteration without being a binding, so its old
+    // value would leak. Release such temporaries before the jump back when
+    // they are written and read only inside the loop, are not read by the
+    // loop header, and their last write in the loop produced an owned value.
+    // Block ids are not required to be dense after state-machine rewriting,
+    // so size these tables by the largest id instead of the block count.
+    let nblocks = func.blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+    let mut reads_by_block: Vec<Vec<usize>> = vec![Vec::new(); nblocks];
+    let mut owned_written = vec![false; reg_count];
+    let mut last_write_owned = vec![false; reg_count];
+    // A register that is ever written with a borrowed value holds no reference
+    // on at least one path, so it must never be released by a static cleanup.
+    let mut ever_borrowed = vec![false; reg_count];
+    // A `Move` source never owns the moved value afterwards, so it must not be
+    // released at a back edge (the destination does that).
+    let mut moved_from: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for bb in &func.blocks {
+        for instr in &bb.instrs {
+            if let IrInstr::Move { src, .. } = instr {
+                moved_from.insert(*src);
+            }
+        }
+    }
+    let mut first_loop_write: Vec<usize> = vec![usize::MAX; reg_count];
+    for bb in &func.blocks {
+        for instr in &bb.instrs {
+            c99_instr_reads(instr, &mut reads_by_block[bb.id]);
+            if let Some((d, o)) = c99_instr_dst(instr, owned_callees)
+                && d < reg_count
+            {
+                last_write_owned[d] = o;
+                if !o {
+                    ever_borrowed[d] = true;
+                }
+                if o {
+                    owned_written[d] = true;
+                    if first_loop_write[d] == usize::MAX {
+                        first_loop_write[d] = bb.id;
+                    }
+                }
+            }
+        }
+        match &bb.terminator {
+            Terminator::Branch { cond, .. } => reads_by_block[bb.id].push(*cond),
+            Terminator::Return(Some(r)) => reads_by_block[bb.id].push(*r),
+            _ => {}
+        }
+    }
+    // Async lowering keeps locals, futures and closure captures in a heap state
+    // object that outlives a poll, so a frame-wide sweep there is not safe. The
+    // sweep applies only to functions that touch no async construct.
+    // The sweep also needs every call in the frame to be a call whose result
+    // this frame owns. A call to a concurrency, task-scope or signal builtin can
+    // store a borrowed value that outlives the frame, so those functions are
+    // left alone.
+    let touches_async = func.blocks.iter().flat_map(|b| &b.instrs).any(|instr| {
+        matches!(instr, IrInstr::Spawn { .. } | IrInstr::Await { .. })
+            || matches!(instr, IrInstr::Call { callee, .. } if match callee {
+                CallTarget::Named(n) => !owned_callees.contains(n),
+                CallTarget::Dynamic(_) => true,
+            })
+            || matches!(instr, IrInstr::CallMethod { .. })
+    });
+    // Owned temporaries still live when a function returns would leak: the
+    // returned value goes to the caller and every other owned reference in the
+    // frame dies here. Values the IR already releases with a `Drop` are
+    // excluded, and so are registers whose value was moved out.
+    let mut return_releases: Vec<usize> = Vec::new();
+    for r in 0..reg_count {
+        // A poll return must not sweep the frame: its registers may still be
+        // referenced by later polls through the state object.
+        if !touches_async
+            && !func.name.starts_with("__async_poll_")
+            && owned_written[r]
+            && last_write_owned[r]
+            && !ever_borrowed[r]
+            && !binding_regs.contains(&r)
+            && !moved_from.contains(&r)
+        {
+            return_releases.push(r);
+        }
+    }
+    let mut back_edge_releases: Vec<Vec<usize>> = vec![Vec::new(); nblocks];
+    for bb in &func.blocks {
+        if let Terminator::Jump(t) = bb.terminator
+            && t <= bb.id
+        {
+            for r in 0..reg_count {
+                if !owned_written[r]
+                    || !last_write_owned[r]
+                    || ever_borrowed[r]
+                    || binding_regs.contains(&r)
+                    || moved_from.contains(&r)
+                    || first_loop_write[r] == usize::MAX
+                {
+                    continue;
+                }
+                let in_loop = |b: usize| b >= t && b <= bb.id;
+                if reads_by_block[t].contains(&r) {
+                    continue;
+                }
+                let read_outside = (0..nblocks).any(|b| !in_loop(b) && reads_by_block[b].contains(&r));
+                let read_before_write = (t..first_loop_write[r]).any(|b| reads_by_block[b].contains(&r));
+                if read_outside || read_before_write {
+                    continue;
+                }
+                if !back_edge_releases[bb.id].contains(&r) {
+                    back_edge_releases[bb.id].push(r);
+                }
+            }
+        }
+    }
     for bb in &func.blocks {
         let _ = writeln!(out, "        case {}: {{", bb.id);
         for instr in &bb.instrs {
-            emit_c99_instr(out, instr);
+            emit_c99_instr(out, instr, &mut owned, owned_callees);
         }
         match &bb.terminator {
             Terminator::Jump(target) => {
+                for r in &back_edge_releases[bb.id] {
+                    let _ = writeln!(
+                        out,
+                        "            syla_val_release(regs[{}]); regs[{}] = syla_unit();",
+                        r, r
+                    );
+                }
                 let _ = writeln!(out, "            _bb = {}; break;", target);
             }
             Terminator::Branch {
@@ -518,9 +790,25 @@ fn emit_c99_function(out: &mut String, idx: usize, func: &IrFunction) {
                 );
             }
             Terminator::Return(Some(r)) => {
+                for t in &return_releases {
+                    if t != r {
+                        let _ = writeln!(
+                            out,
+                            "            syla_val_release(regs[{}]); regs[{}] = syla_unit();",
+                            t, t
+                        );
+                    }
+                }
                 let _ = writeln!(out, "            return regs[{}];", r);
             }
             Terminator::Return(None) => {
+                for t in &return_releases {
+                    let _ = writeln!(
+                        out,
+                        "            syla_val_release(regs[{}]); regs[{}] = syla_unit();",
+                        t, t
+                    );
+                }
                 let _ = writeln!(out, "            return syla_unit();");
             }
         }
@@ -536,54 +824,185 @@ fn emit_c99_function(out: &mut String, idx: usize, func: &IrFunction) {
     let _ = writeln!(out, "}}\n");
 }
 
-fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
+/// Register written by an instruction and whether the written value owns a
+/// reference. `None` means the instruction writes no register here (see the
+/// `Move` arm, which transfers the source's ownership flag).
+fn c99_instr_dst(
+    instr: &IrInstr,
+    owned_callees: &std::collections::HashSet<String>,
+) -> Option<(usize, bool)> {
+    match instr {
+        IrInstr::LoadConst { dst, value } => Some((*dst, matches!(value, IrConst::String(_)))),
+        IrInstr::Clone { dst, .. } => Some((*dst, true)),
+        IrInstr::Copy { dst, .. } | IrInstr::Borrow { dst, .. } => Some((*dst, true)),
+        IrInstr::BinOp { dst, .. }
+        | IrInstr::UnaryOp { dst, .. }
+        | IrInstr::Cast { dst, .. }
+        | IrInstr::MakeList { dst, .. }
+        | IrInstr::MakeMap { dst, .. }
+        | IrInstr::MakeTuple { dst, .. }
+        | IrInstr::MakeRecord { dst, .. }
+        | IrInstr::MakeVariant { dst, .. }
+        | IrInstr::MakeClosure { dst, .. } => Some((*dst, true)),
+        // Borrowed results: the value stays owned by its container. Field
+        // reads, unwraps, spawns and awaits point into a container, a signal or
+        // a task, so they are never released here.
+        IrInstr::GetField { dst, .. }
+        | IrInstr::UnwrapVariantField { dst, .. }
+        | IrInstr::UnwrapOrReturn { dst, .. }
+        | IrInstr::Spawn { dst, .. }
+        | IrInstr::Await { dst, .. } => Some((*dst, false)),
+        // A named call owns its result only when the callee provably returns a
+        // value it allocated (see `c99_owned_returning`). Builtins, externs,
+        // methods and dynamic targets may return a reference into a signal,
+        // container or cache (for example `reactive::get`), so they stay
+        // borrowed. A named binding that receives a borrowed value is still
+        // released by its `Drop`; only unnamed temporaries stay in the arena.
+        IrInstr::Call {
+            dst,
+            callee: CallTarget::Named(name),
+            ..
+        } => Some((*dst, owned_callees.contains(name))),
+        IrInstr::Call { dst, .. } | IrInstr::CallMethod { dst, .. } => Some((*dst, false)),
+        IrInstr::IsVariant { dst, .. } => Some((*dst, false)),
+        IrInstr::Drop { reg } => Some((*reg, false)),
+        _ => None,
+    }
+}
+
+/// Registers an instruction reads.
+fn c99_instr_reads(instr: &IrInstr, out: &mut Vec<usize>) {
+    match instr {
+        IrInstr::LoadConst { .. } | IrInstr::Nop => {}
+        IrInstr::Copy { src, .. }
+        | IrInstr::Move { src, .. }
+        | IrInstr::Clone { src, .. }
+        | IrInstr::Borrow { src, .. }
+        | IrInstr::UnaryOp { src, .. }
+        | IrInstr::Cast { src, .. }
+        | IrInstr::IsVariant { src, .. }
+        | IrInstr::UnwrapVariantField { src, .. }
+        | IrInstr::UnwrapOrReturn { src, .. }
+        | IrInstr::Yield { src }
+        | IrInstr::Drop { reg: src }
+        | IrInstr::Assert { cond: src, .. } => out.push(*src),
+        IrInstr::BinOp { left, right, .. } => {
+            out.push(*left);
+            out.push(*right);
+        }
+        IrInstr::MakeList { items, .. } | IrInstr::MakeTuple { items, .. } => out.extend(items),
+        IrInstr::MakeMap { pairs, .. } => {
+            for (k, v) in pairs {
+                out.push(*k);
+                out.push(*v);
+            }
+        }
+        IrInstr::MakeRecord { fields, .. } => out.extend(fields.iter().map(|(_, r)| *r)),
+        IrInstr::MakeVariant { payload, .. } => out.extend(payload),
+        IrInstr::MakeClosure { captures, .. } | IrInstr::Spawn { captures, .. } => out.extend(captures),
+        IrInstr::GetField { obj, .. } => out.push(*obj),
+        IrInstr::SetField { obj, value, .. } => {
+            out.push(*obj);
+            out.push(*value);
+        }
+        IrInstr::GetIndex { obj, index, .. } | IrInstr::SetIndex { obj, index, .. } => {
+            out.push(*obj);
+            out.push(*index);
+        }
+        IrInstr::Call { args, .. } => out.extend(args),
+        IrInstr::CallMethod { receiver, args, .. } => {
+            out.push(*receiver);
+            out.extend(args);
+        }
+        IrInstr::Await { task, .. } => out.push(*task),
+    }
+}
+
+/// Assign `expr` to `regs[dst]`, releasing the value the register held before
+/// when that register may own a reference.
+fn emit_c99_assign(out: &mut String, dst: usize, expr: &str, old_owned: bool) {
+    if old_owned {
+        let _ = writeln!(out, "            regs[{}] = syla_own(regs[{}], {});", dst, dst, expr);
+    } else {
+        let _ = writeln!(out, "            regs[{}] = {};", dst, expr);
+    }
+}
+
+fn emit_c99_instr(
+    out: &mut String,
+    instr: &IrInstr,
+    owned: &mut [bool],
+    owned_callees: &std::collections::HashSet<String>,
+) {
+    let old_owned = c99_instr_dst(instr, owned_callees)
+        .map(|(d, _)| owned.get(d).copied().unwrap_or(false))
+        .unwrap_or(false);
     match instr {
         IrInstr::LoadConst { dst, value } => match value {
             IrConst::Int(i) => {
-                let _ = writeln!(out, "            regs[{}] = syla_int({}LL);", dst, i);
+                emit_c99_assign(out, *dst, &format!("syla_int({}LL)", i), old_owned);
             }
             IrConst::Float(f) => {
                 if f.is_nan() {
                     // `0.0 / 0.0` is a compile-time error under MSVC (C2124); the
                     // C99 `<math.h>` macros are the portable way to name these values.
-                    let _ = writeln!(out, "            regs[{}] = syla_float(NAN);", dst);
+                    emit_c99_assign(out, *dst, "syla_float(NAN)", old_owned);
                 } else if f.is_infinite() {
                     let sign = if f.is_sign_negative() { "-" } else { "" };
-                    let _ = writeln!(out, "            regs[{}] = syla_float({}INFINITY);", dst, sign);
+                    emit_c99_assign(out, *dst, &format!("syla_float({}INFINITY)", sign), old_owned);
                 } else {
-                    let _ = writeln!(out, "            regs[{}] = syla_float({:.17});", dst, f);
+                    emit_c99_assign(out, *dst, &format!("syla_float({:.17})", f), old_owned);
                 }
             }
             IrConst::Bool(b) => {
-                let _ = writeln!(
-                    out,
-                    "            regs[{}] = syla_bool({});",
-                    dst,
-                    if *b { "true" } else { "false" }
-                );
+                emit_c99_assign(out, *dst, &format!("syla_bool({})", if *b { "true" } else { "false" }), old_owned);
             }
             IrConst::Char(c) => {
-                let _ = writeln!(out, "            regs[{}] = syla_char({}U);", dst, *c as u32);
+                emit_c99_assign(out, *dst, &format!("syla_char({}U)", *c as u32), old_owned);
             }
             IrConst::String(s) => {
-                let _ = writeln!(
-                    out,
-                    "            regs[{}] = syla_str({});",
-                    dst,
-                    c_quote(s)
-                );
+                emit_c99_assign(out, *dst, &format!("syla_str({})", c_quote(s)), old_owned);
             }
             IrConst::Nothing => {
-                let _ = writeln!(out, "            regs[{}] = syla_unit();", dst);
+                emit_c99_assign(out, *dst, "syla_unit()", old_owned);
             }
         },
-        IrInstr::Copy { dst, src }
-        | IrInstr::Move { dst, src }
-        | IrInstr::Borrow { dst, src, .. } => {
+        IrInstr::Copy { dst, src } => {
+            if old_owned {
+                // Retain first so `dst == src` cannot free the value it keeps.
+                let _ = writeln!(
+                    out,
+                    "            {{ SylaVal _nv = syla_val_retain(regs[{}]); syla_val_release(regs[{}]); regs[{}] = _nv; }}",
+                    src, dst, dst
+                );
+            } else {
+                let _ = writeln!(out, "            regs[{}] = syla_val_retain(regs[{}]);", dst, src);
+            }
+        }
+        IrInstr::Move { dst, src } => {
             let _ = writeln!(out, "            regs[{}] = regs[{}];", dst, src);
+            // Ownership transfers: the source no longer owns a reference.
+            let moved_owned = owned.get(*src).copied().unwrap_or(false);
+            if let Some(o) = owned.get_mut(*dst) {
+                *o = moved_owned;
+            }
+            if let Some(o) = owned.get_mut(*src) {
+                *o = false;
+            }
+        }
+        IrInstr::Borrow { dst, src, .. } => {
+            if old_owned {
+                let _ = writeln!(
+                    out,
+                    "            {{ SylaVal _nv = syla_val_retain(regs[{}]); syla_val_release(regs[{}]); regs[{}] = _nv; }}",
+                    src, dst, dst
+                );
+            } else {
+                let _ = writeln!(out, "            regs[{}] = syla_val_retain(regs[{}]);", dst, src);
+            }
         }
         IrInstr::Clone { dst, src } => {
-            let _ = writeln!(out, "            regs[{}] = syla_clone(regs[{}]);", dst, src);
+            emit_c99_assign(out, *dst, &format!("syla_clone(regs[{}])", src), old_owned);
         }
         IrInstr::BinOp {
             dst,
@@ -607,10 +1026,11 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                 BinaryOp::And => "SYLA_OP_AND",
                 BinaryOp::Or => "SYLA_OP_OR",
             };
-            let _ = writeln!(
+            emit_c99_assign(
                 out,
-                "            regs[{}] = syla_binop({}, regs[{}], regs[{}]);",
-                dst, op_id, left, right
+                *dst,
+                &format!("syla_binop({}, regs[{}], regs[{}])", op_id, left, right),
+                old_owned,
             );
         }
         IrInstr::UnaryOp { dst, op, src } => {
@@ -618,11 +1038,7 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                 UnaryOp::Neg => "SYLA_UNOP_NEG",
                 UnaryOp::Not => "SYLA_UNOP_NOT",
             };
-            let _ = writeln!(
-                out,
-                "            regs[{}] = syla_unary({}, regs[{}]);",
-                dst, op_id, src
-            );
+            emit_c99_assign(out, *dst, &format!("syla_unary({}, regs[{}])", op_id, src), old_owned);
         }
         IrInstr::Cast { dst, src, target } => {
             let t = match target {
@@ -632,40 +1048,44 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                 CastKind::String => "SYLA_T_STR",
                 CastKind::Char => "SYLA_T_CHAR",
             };
-            let _ = writeln!(
-                out,
-                "            regs[{}] = syla_cast(regs[{}], {});",
-                dst, src, t
-            );
+            emit_c99_assign(out, *dst, &format!("syla_cast(regs[{}], {})", src, t), old_owned);
         }
         IrInstr::MakeList { dst, items } => {
             let _ = writeln!(out, "            {{ SylaVal _l = syla_new_list({});", items.len());
             for r in items {
                 let _ = writeln!(out, "              syla_list_push(_l, regs[{}]);", r);
             }
-            let _ = writeln!(out, "              regs[{}] = _l; }}", dst);
+            if old_owned {
+                let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], _l); }}", dst, dst);
+            } else {
+                let _ = writeln!(out, "              regs[{}] = _l; }}", dst);
+            }
         }
         IrInstr::MakeMap { dst, pairs } => {
             let _ = writeln!(out, "            {{ SylaVal _m = syla_new_map();");
             for (k, v) in pairs {
                 let _ = writeln!(out, "              syla_map_insert(_m, regs[{}], regs[{}]);", k, v);
             }
-            let _ = writeln!(out, "              regs[{}] = _m; }}", dst);
+            if old_owned {
+                let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], _m); }}", dst, dst);
+            } else {
+                let _ = writeln!(out, "              regs[{}] = _m; }}", dst);
+            }
         }
         IrInstr::MakeTuple { dst, items } => {
             if items.is_empty() {
-                let _ = writeln!(out, "            regs[{}] = syla_new_tuple(NULL, 0);", dst);
+                emit_c99_assign(out, *dst, "syla_new_tuple(NULL, 0)", old_owned);
             } else {
                 let _ = writeln!(out, "            {{ SylaVal _tmp[{}] = {{ {} }};",
                     items.len(),
                     items.iter().map(|r| format!("regs[{}]", r)).collect::<Vec<_>>().join(", ")
                 );
-                let _ = writeln!(
-                    out,
-                    "              regs[{}] = syla_new_tuple(_tmp, {}); }}",
-                    dst,
-                    items.len()
-                );
+                let expr = format!("syla_new_tuple(_tmp, {})", items.len());
+                if old_owned {
+                    let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], {}); }}", dst, dst, expr);
+                } else {
+                    let _ = writeln!(out, "              regs[{}] = {}; }}", dst, expr);
+                }
             }
         }
         IrInstr::MakeRecord { dst, name, fields } => {
@@ -678,7 +1098,11 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                     r
                 );
             }
-            let _ = writeln!(out, "              regs[{}] = _r; }}", dst);
+            if old_owned {
+                let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], _r); }}", dst, dst);
+            } else {
+                let _ = writeln!(out, "              regs[{}] = _r; }}", dst);
+            }
         }
         IrInstr::MakeVariant {
             dst,
@@ -687,12 +1111,11 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
             payload,
         } => {
             if payload.is_empty() {
-                let _ = writeln!(
+                emit_c99_assign(
                     out,
-                    "            regs[{}] = syla_new_variant({}, {}, NULL, 0);",
-                    dst,
-                    c_quote(choice),
-                    c_quote(variant)
+                    *dst,
+                    &format!("syla_new_variant({}, {}, NULL, 0)", c_quote(choice), c_quote(variant)),
+                    old_owned,
                 );
             } else {
                 let _ = writeln!(
@@ -701,14 +1124,17 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                     payload.len(),
                     payload.iter().map(|r| format!("regs[{}]", r)).collect::<Vec<_>>().join(", ")
                 );
-                let _ = writeln!(
-                    out,
-                    "              regs[{}] = syla_new_variant({}, {}, _pv, {}); }}",
-                    dst,
+                let expr = format!(
+                    "syla_new_variant({}, {}, _pv, {})",
                     c_quote(choice),
                     c_quote(variant),
                     payload.len()
                 );
+                if old_owned {
+                    let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], {}); }}", dst, dst, expr);
+                } else {
+                    let _ = writeln!(out, "              regs[{}] = {}; }}", dst, expr);
+                }
             }
         }
         IrInstr::MakeClosure {
@@ -717,11 +1143,11 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
             captures,
         } => {
             if captures.is_empty() {
-                let _ = writeln!(
+                emit_c99_assign(
                     out,
-                    "            regs[{}] = syla_new_closure({}, NULL, 0);",
-                    dst,
-                    c_quote(fn_name)
+                    *dst,
+                    &format!("syla_new_closure({}, NULL, 0)", c_quote(fn_name)),
+                    old_owned,
                 );
             } else {
                 let _ = writeln!(
@@ -730,22 +1156,24 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                     captures.len(),
                     captures.iter().map(|r| format!("regs[{}]", r)).collect::<Vec<_>>().join(", ")
                 );
-                let _ = writeln!(
-                    out,
-                    "              regs[{}] = syla_new_closure({}, _cv, {}); }}",
-                    dst,
+                let expr = format!(
+                    "syla_new_closure({}, _cv, {})",
                     c_quote(fn_name),
                     captures.len()
                 );
+                if old_owned {
+                    let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], {}); }}", dst, dst, expr);
+                } else {
+                    let _ = writeln!(out, "              regs[{}] = {}; }}", dst, expr);
+                }
             }
         }
         IrInstr::GetField { dst, obj, field } => {
-            let _ = writeln!(
+            emit_c99_assign(
                 out,
-                "            regs[{}] = syla_get_field(regs[{}], {});",
-                dst,
-                obj,
-                c_quote(field)
+                *dst,
+                &format!("syla_get_field(regs[{}], {})", obj, c_quote(field)),
+                old_owned,
             );
         }
         IrInstr::SetField { obj, field, value } => {
@@ -772,19 +1200,19 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
             );
         }
         IrInstr::IsVariant { dst, src, variant } => {
-            let _ = writeln!(
+            emit_c99_assign(
                 out,
-                "            regs[{}] = syla_bool(syla_is_variant(regs[{}], {}));",
-                dst,
-                src,
-                c_quote(variant)
+                *dst,
+                &format!("syla_bool(syla_is_variant(regs[{}], {}))", src, c_quote(variant)),
+                old_owned,
             );
         }
         IrInstr::UnwrapVariantField { dst, src, index } => {
-            let _ = writeln!(
+            emit_c99_assign(
                 out,
-                "            regs[{}] = syla_variant_field(regs[{}], {});",
-                dst, src, index
+                *dst,
+                &format!("syla_variant_field(regs[{}], {})", src, index),
+                old_owned,
             );
         }
         IrInstr::UnwrapOrReturn { dst, src } => {
@@ -797,12 +1225,7 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
         IrInstr::Call { dst, callee, args } => match callee {
             CallTarget::Named(name) => {
                 if args.is_empty() {
-                    let _ = writeln!(
-                        out,
-                        "            regs[{}] = syla_dispatch({}, NULL, 0);",
-                        dst,
-                        c_quote(name)
-                    );
+                    emit_c99_assign(out, *dst, &format!("syla_dispatch({}, NULL, 0)", c_quote(name)), old_owned);
                 } else {
                     let _ = writeln!(
                         out,
@@ -810,21 +1233,21 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                         args.len(),
                         args.iter().map(|r| format!("regs[{}]", r)).collect::<Vec<_>>().join(", ")
                     );
-                    let _ = writeln!(
-                        out,
-                        "              regs[{}] = syla_dispatch({}, _ca, {}); }}",
-                        dst,
-                        c_quote(name),
-                        args.len()
-                    );
+                    let expr = format!("syla_dispatch({}, _ca, {})", c_quote(name), args.len());
+                    if old_owned {
+                        let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], {}); }}", dst, dst, expr);
+                    } else {
+                        let _ = writeln!(out, "              regs[{}] = {}; }}", dst, expr);
+                    }
                 }
             }
             CallTarget::Dynamic(creg) => {
                 if args.is_empty() {
-                    let _ = writeln!(
+                    emit_c99_assign(
                         out,
-                        "            regs[{}] = syla_call_dynamic(regs[{}], NULL, 0);",
-                        dst, creg
+                        *dst,
+                        &format!("syla_call_dynamic(regs[{}], NULL, 0)", creg),
+                        old_owned,
                     );
                 } else {
                     let _ = writeln!(
@@ -833,13 +1256,12 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                         args.len(),
                         args.iter().map(|r| format!("regs[{}]", r)).collect::<Vec<_>>().join(", ")
                     );
-                    let _ = writeln!(
-                        out,
-                        "              regs[{}] = syla_call_dynamic(regs[{}], _ca, {}); }}",
-                        dst,
-                        creg,
-                        args.len()
-                    );
+                    let expr = format!("syla_call_dynamic(regs[{}], _ca, {})", creg, args.len());
+                    if old_owned {
+                        let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], {}); }}", dst, dst, expr);
+                    } else {
+                        let _ = writeln!(out, "              regs[{}] = {}; }}", dst, expr);
+                    }
                 }
             }
         },
@@ -850,12 +1272,11 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
             args,
         } => {
             if args.is_empty() {
-                let _ = writeln!(
+                emit_c99_assign(
                     out,
-                    "            regs[{}] = syla_method(regs[{}], {}, NULL, 0);",
-                    dst,
-                    receiver,
-                    c_quote(method)
+                    *dst,
+                    &format!("syla_method(regs[{}], {}, NULL, 0)", receiver, c_quote(method)),
+                    old_owned,
                 );
             } else {
                 let _ = writeln!(
@@ -864,14 +1285,17 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                     args.len(),
                     args.iter().map(|r| format!("regs[{}]", r)).collect::<Vec<_>>().join(", ")
                 );
-                let _ = writeln!(
-                    out,
-                    "              regs[{}] = syla_method(regs[{}], {}, _ma, {}); }}",
-                    dst,
+                let expr = format!(
+                    "syla_method(regs[{}], {}, _ma, {})",
                     receiver,
                     c_quote(method),
                     args.len()
                 );
+                if old_owned {
+                    let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], {}); }}", dst, dst, expr);
+                } else {
+                    let _ = writeln!(out, "              regs[{}] = {}; }}", dst, expr);
+                }
             }
         }
         IrInstr::Spawn {
@@ -880,11 +1304,11 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
             captures,
         } => {
             if captures.is_empty() {
-                let _ = writeln!(
+                emit_c99_assign(
                     out,
-                    "            regs[{}] = syla_spawn_fn({}, NULL, 0);",
-                    dst,
-                    c_quote(fn_name)
+                    *dst,
+                    &format!("syla_spawn_fn({}, NULL, 0)", c_quote(fn_name)),
+                    old_owned,
                 );
             } else {
                 let _ = writeln!(
@@ -893,19 +1317,20 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
                     captures.len(),
                     captures.iter().map(|r| format!("regs[{}]", r)).collect::<Vec<_>>().join(", ")
                 );
-                let _ = writeln!(
-                    out,
-                    "              regs[{}] = syla_spawn_fn({}, _sp, {}); }}",
-                    dst,
-                    c_quote(fn_name),
-                    captures.len()
-                );
+                let expr = format!("syla_spawn_fn({}, _sp, {})", c_quote(fn_name), captures.len());
+                if old_owned {
+                    let _ = writeln!(out, "              regs[{}] = syla_own(regs[{}], {}); }}", dst, dst, expr);
+                } else {
+                    let _ = writeln!(out, "              regs[{}] = {}; }}", dst, expr);
+                }
             }
         }
         IrInstr::Await { dst, task } => {
-            let _ = writeln!(out, "            regs[{}] = syla_task_await(regs[{}]);", dst, task);
+            emit_c99_assign(out, *dst, &format!("syla_task_await(regs[{}])", task), old_owned);
         }
         IrInstr::Yield { src } => {
+            // The yielded value may be borrowed (for example `reactive::get`
+            // returns the cached value of a signal), so it is not released here.
             let _ = writeln!(out, "            syla_yield(regs[{}]);", src);
         }
         IrInstr::Assert { cond, message } => {
@@ -918,9 +1343,14 @@ fn emit_c99_instr(out: &mut String, instr: &IrInstr) {
             );
         }
         IrInstr::Drop { reg } => {
-            let _ = writeln!(out, "            regs[{}] = syla_unit();", reg);
+            let _ = writeln!(out, "            syla_val_release(regs[{}]); regs[{}] = syla_unit();", reg, reg);
         }
         IrInstr::Nop => {}
+    }
+    if let Some((d, o)) = c99_instr_dst(instr, owned_callees)
+        && let Some(slot) = owned.get_mut(d)
+    {
+        *slot = o;
     }
 }
 
@@ -1154,6 +1584,92 @@ static void *syla_xalloc(size_t n) {
     return p;
 }
 
+/* Refcounted heap values (P1-01). The seven plain-data containers carry an
+   8-byte header (`size_t` refcount) immediately before the object pointer:
+     SYLA_T_STR, SYLA_T_BYTES, SYLA_T_LIST, SYLA_T_SET, SYLA_T_MAP,
+     SYLA_T_TUPLE, SYLA_T_RECORD, SYLA_T_VARIANT, SYLA_T_CLOSURE.
+   `syla_tracked_alloc` allocates with the header initialised to 1 (the fresh
+   SylaVal owns one reference). Shallow `Copy`/`Borrow` retain; container
+   stores retain; owned `Drop` releases. Concurrency handles (task, channel,
+   signal, future, executor, waker, scope, cancel token) are shared by
+   design and are never tracked or freed here; their values live until the
+   program's arenas end. Every other allocation stays an immortal arena. */
+/* Live-byte accounting for tracked values. `SYLA_MAX_ALLOC_BYTES=<n>` turns
+   the counter into a hard ceiling: the program fails with an explicit
+   message when live bytes exceed it. `SYLA_REPORT_LIVE=1` prints the live
+   and peak totals to stderr at exit. Both are opt-in diagnostics.
+   `syla_live_add` counts object headers, payload buffers (text data, bytes
+   data, list/tuple/set items, map entries, record fields, variant payloads,
+   closure captures) and the bytes of those buffers only; map/record key
+   strings are not counted. */
+static size_t syla_live_bytes = 0;
+static size_t syla_live_peak = 0;
+static size_t syla_live_limit = 0;
+static int syla_live_init_done = 0;
+static void syla_live_report_at_exit(void) {
+    fprintf(stderr, "live_bytes=%zu peak_bytes=%zu\n", syla_live_bytes, syla_live_peak);
+}
+static void syla_live_init(void) {
+    const char *lim = getenv("SYLA_MAX_ALLOC_BYTES");
+    const char *rep = getenv("SYLA_REPORT_LIVE");
+    syla_live_init_done = 1;
+    if (lim && *lim) syla_live_limit = (size_t)strtoull(lim, NULL, 10);
+    if (rep && *rep) atexit(syla_live_report_at_exit);
+}
+static void syla_live_add(size_t n) {
+    if (!syla_live_init_done) syla_live_init();
+    syla_live_bytes += n;
+    if (syla_live_bytes > syla_live_peak) syla_live_peak = syla_live_bytes;
+    if (syla_live_limit && syla_live_bytes > syla_live_limit) {
+        fprintf(stderr, "allocation limit exceeded: live=%zu peak=%zu limit=%zu\n",
+                syla_live_bytes, syla_live_peak, syla_live_limit);
+        exit(1);
+    }
+}
+static void syla_live_sub(size_t n) {
+    if (syla_live_bytes >= n) syla_live_bytes -= n; else syla_live_bytes = 0;
+}
+typedef struct { size_t rc; size_t size; } SylaHdr;
+static void *syla_tracked_alloc(size_t n) {
+    size_t total = sizeof(SylaHdr) + (n ? n : 1);
+    SylaHdr *hdr = (SylaHdr *)malloc(total);
+    if (!hdr) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    hdr->rc = 1;
+    hdr->size = total;
+    syla_live_add(total);
+    return (void *)(hdr + 1);
+}
+static SylaHdr *syla_rc_hdr(void *p) { return ((SylaHdr *)p) - 1; }
+static bool syla_val_tracked(SylaTag tag) {
+    return tag == SYLA_T_STR || tag == SYLA_T_BYTES || tag == SYLA_T_LIST
+        || tag == SYLA_T_SET || tag == SYLA_T_MAP || tag == SYLA_T_TUPLE
+        || tag == SYLA_T_RECORD || tag == SYLA_T_VARIANT || tag == SYLA_T_CLOSURE;
+}
+static void *syla_val_ptr(SylaVal v) {
+    switch (v.tag) {
+        case SYLA_T_STR: return v.u.text;
+        case SYLA_T_LIST: case SYLA_T_SET: case SYLA_T_TUPLE: return v.u.list;
+        case SYLA_T_MAP: return v.u.map;
+        case SYLA_T_RECORD: return v.u.rec;
+        case SYLA_T_VARIANT: return v.u.var;
+        case SYLA_T_CLOSURE: return v.u.clos;
+        case SYLA_T_BYTES: return v.u.bytes;
+        default: return NULL;
+    }
+}
+static SylaVal syla_val_retain(SylaVal v) {
+    void *p = syla_val_ptr(v);
+    if (p) syla_rc_hdr(p)->rc++;
+    return v;
+}
+static void syla_val_release(SylaVal v);
+/* Release the value a register held before it is overwritten by a newly
+   produced value. Untracked tags (ints, bools, unit, ...) are ignored. */
+static SylaVal syla_own(SylaVal oldv, SylaVal newv) {
+    syla_val_release(oldv);
+    return newv;
+}
+
 static char *syla_strdup(const char *s) {
     size_t len = strlen(s ? s : "");
     char *p = (char *)syla_xalloc(len + 1);
@@ -1180,9 +1696,10 @@ static size_t syla_utf8_count_n(const char *s, size_t len);
 static uint32_t syla_utf8_decode(const unsigned char *p, size_t *len);
 
 static SylaText *syla_text_new(const char *data, size_t len) {
-    SylaText *t = (SylaText *)syla_xalloc(sizeof(SylaText));
+    SylaText *t = (SylaText *)syla_tracked_alloc(sizeof(SylaText));
     t->len = len;
     t->data = (char *)syla_xalloc(len + 1);
+    syla_live_add(len + 1);
     if (len && data) memcpy(t->data, data, len);
     t->data[len] = '\0';
     return t;
@@ -1219,9 +1736,10 @@ static bool syla_text_find(const SylaText *hay, const SylaText *needle, size_t *
 }
 static SylaVal syla_bytes_new(const unsigned char *data, size_t len) {
     SylaVal v; v.tag = SYLA_T_BYTES;
-    SylaBytes *b = (SylaBytes *)syla_xalloc(sizeof(SylaBytes));
+    SylaBytes *b = (SylaBytes *)syla_tracked_alloc(sizeof(SylaBytes));
     b->len = len; b->cap = len ? len : 1;
     b->data = (unsigned char *)syla_xalloc(b->cap);
+    syla_live_add(b->cap);
     if (len && data) memcpy(b->data, data, len);
     v.u.bytes = b; return v;
 }
@@ -1366,20 +1884,23 @@ static char *syla_display(SylaVal v) {
 static SylaVal syla_new_list(size_t cap_hint) {
     SylaVal v;
     v.tag = SYLA_T_LIST;
-    v.u.list = (SylaList *)syla_xalloc(sizeof(SylaList));
+    v.u.list = (SylaList *)syla_tracked_alloc(sizeof(SylaList));
     v.u.list->len = 0;
     v.u.list->cap = cap_hint > 4 ? cap_hint : 4;
     v.u.list->items = (SylaVal *)syla_xalloc(sizeof(SylaVal) * v.u.list->cap);
+    syla_live_add(sizeof(SylaVal) * v.u.list->cap);
     return v;
 }
 
 static void syla_list_push(SylaVal list, SylaVal item) {
     SylaList *l = list.u.list;
     if (l->len >= l->cap) {
+        size_t old_cap = l->cap;
         l->cap *= 2;
         l->items = (SylaVal *)realloc(l->items, sizeof(SylaVal) * l->cap);
+        syla_live_add(sizeof(SylaVal) * old_cap);
     }
-    l->items[l->len++] = item;
+    l->items[l->len++] = syla_val_retain(item);
 }
 
 static SylaVal syla_new_tuple(const SylaVal *items, size_t n) {
@@ -1392,10 +1913,11 @@ static SylaVal syla_new_tuple(const SylaVal *items, size_t n) {
 static SylaVal syla_new_map(void) {
     SylaVal v;
     v.tag = SYLA_T_MAP;
-    v.u.map = (SylaMap *)syla_xalloc(sizeof(SylaMap));
+    v.u.map = (SylaMap *)syla_tracked_alloc(sizeof(SylaMap));
     v.u.map->len = 0;
     v.u.map->cap = 8;
     v.u.map->entries = (SylaEntry *)syla_xalloc(sizeof(SylaEntry) * v.u.map->cap);
+    syla_live_add(sizeof(SylaEntry) * v.u.map->cap);
     return v;
 }
 
@@ -1406,7 +1928,8 @@ static void syla_map_insert(SylaVal map, SylaVal key, SylaVal val) {
     for (size_t i = 0; i < m->len; i++) {
         int c = strcmp(m->entries[i].key, ks);
         if (c == 0) {
-            m->entries[i].val = val;
+            syla_val_release(m->entries[i].val);
+            m->entries[i].val = syla_val_retain(val);
             free(ks);
             return;
         }
@@ -1416,39 +1939,48 @@ static void syla_map_insert(SylaVal map, SylaVal key, SylaVal val) {
         }
     }
     if (m->len >= m->cap) {
+        size_t old_cap = m->cap;
         m->cap *= 2;
         m->entries = (SylaEntry *)realloc(m->entries, sizeof(SylaEntry) * m->cap);
+        syla_live_add(sizeof(SylaEntry) * old_cap);
     }
     for (size_t j = m->len; j > pos; j--) {
         m->entries[j] = m->entries[j - 1];
     }
     m->entries[pos].key = ks;
-    m->entries[pos].val = val;
+    m->entries[pos].val = syla_val_retain(val);
     m->len++;
 }
 
 static SylaVal syla_new_record(const char *type_name) {
     SylaVal v;
     v.tag = SYLA_T_RECORD;
-    v.u.rec = (SylaRecord *)syla_xalloc(sizeof(SylaRecord));
+    v.u.rec = (SylaRecord *)syla_tracked_alloc(sizeof(SylaRecord));
     v.u.rec->type_name = syla_strdup(type_name);
     v.u.rec->len = 0;
     v.u.rec->cap = 8;
     v.u.rec->fields = (SylaEntry *)syla_xalloc(sizeof(SylaEntry) * v.u.rec->cap);
+    syla_live_add(sizeof(SylaEntry) * v.u.rec->cap);
     return v;
 }
 
 static void syla_record_set(SylaVal rec, const char *name, SylaVal val) {
     SylaRecord *r = rec.u.rec;
     for (size_t i = 0; i < r->len; i++) {
-        if (strcmp(r->fields[i].key, name) == 0) { r->fields[i].val = val; return; }
+        if (strcmp(r->fields[i].key, name) == 0) {
+            syla_val_release(r->fields[i].val);
+            r->fields[i].val = syla_val_retain(val);
+            return;
+        }
     }
     if (r->len >= r->cap) {
+        size_t old_cap = r->cap;
         r->cap *= 2;
         r->fields = (SylaEntry *)realloc(r->fields, sizeof(SylaEntry) * r->cap);
+        syla_live_add(sizeof(SylaEntry) * old_cap);
     }
     r->fields[r->len].key = syla_strdup(name);
-    r->fields[r->len].val = val;
+    r->fields[r->len].val = syla_val_retain(val);
     r->len++;
 }
 
@@ -1494,22 +2026,57 @@ static void syla_set_index(SylaVal obj, SylaVal index, SylaVal val) {
     if (obj.tag == SYLA_T_LIST) {
         int64_t idx = syla_as_int(index);
         if (idx < 0 || (size_t)idx >= obj.u.list->len) syla_fail("Index out of bounds");
-        obj.u.list->items[idx] = val;
+        syla_val_release(obj.u.list->items[idx]);
+        obj.u.list->items[idx] = syla_val_retain(val);
         return;
     }
     if (obj.tag == SYLA_T_MAP) { syla_map_insert(obj, index, val); return; }
     syla_fail("Invalid index assignment");
 }
 
+/* Zero-payload variants are immutable constants, so every occurrence of the
+   same (choice, variant) pair shares one immortal object. Without this a
+   `Option::None` constant created per call would never be released. */
+typedef struct SylaEmptyVariantNode {
+    char *choice;
+    char *variant;
+    SylaVariant *var;
+    struct SylaEmptyVariantNode *next;
+} SylaEmptyVariantNode;
+static SylaEmptyVariantNode *syla_empty_variants = NULL;
+
+static SylaVal syla_empty_variant(const char *ch, const char *var) {
+    for (SylaEmptyVariantNode *n = syla_empty_variants; n; n = n->next) {
+        if (strcmp(n->choice, ch) == 0 && strcmp(n->variant, var) == 0) {
+            SylaVal v; v.tag = SYLA_T_VARIANT; v.u.var = n->var; return v;
+        }
+    }
+    SylaEmptyVariantNode *node = (SylaEmptyVariantNode *)syla_xalloc(sizeof(SylaEmptyVariantNode));
+    node->choice = syla_strdup(ch);
+    node->variant = syla_strdup(var);
+    node->var = (SylaVariant *)syla_tracked_alloc(sizeof(SylaVariant));
+    /* Shared constant: never drops to zero, so release is a no-op. */
+    syla_rc_hdr(node->var)->rc = (SIZE_MAX / 2);
+    node->var->choice = node->choice;
+    node->var->variant = node->variant;
+    node->var->len = 0;
+    node->var->payload = NULL;
+    node->next = syla_empty_variants;
+    syla_empty_variants = node;
+    SylaVal v; v.tag = SYLA_T_VARIANT; v.u.var = node->var; return v;
+}
+
 static SylaVal syla_new_variant(const char *ch, const char *var, const SylaVal *pv, size_t n) {
+    if (n == 0) return syla_empty_variant(ch, var);
     SylaVal v;
     v.tag = SYLA_T_VARIANT;
-    v.u.var = (SylaVariant *)syla_xalloc(sizeof(SylaVariant));
+    v.u.var = (SylaVariant *)syla_tracked_alloc(sizeof(SylaVariant));
     v.u.var->choice = syla_strdup(ch);
     v.u.var->variant = syla_strdup(var);
     v.u.var->len = n;
-    v.u.var->payload = n ? (SylaVal *)syla_xalloc(sizeof(SylaVal) * n) : NULL;
-    for (size_t i = 0; i < n; i++) v.u.var->payload[i] = pv[i];
+    v.u.var->payload = (SylaVal *)syla_xalloc(sizeof(SylaVal) * n);
+    syla_live_add(sizeof(SylaVal) * n);
+    for (size_t i = 0; i < n; i++) v.u.var->payload[i] = syla_val_retain(pv[i]);
     return v;
 }
 
@@ -1525,11 +2092,12 @@ static SylaVal syla_variant_field(SylaVal v, size_t idx) {
 static SylaVal syla_new_closure(const char *fn_name, const SylaVal *cv, size_t n) {
     SylaVal v;
     v.tag = SYLA_T_CLOSURE;
-    v.u.clos = (SylaClosure *)syla_xalloc(sizeof(SylaClosure));
+    v.u.clos = (SylaClosure *)syla_tracked_alloc(sizeof(SylaClosure));
     v.u.clos->fn_name = syla_strdup(fn_name);
     v.u.clos->len = n;
     v.u.clos->captures = n ? (SylaVal *)syla_xalloc(sizeof(SylaVal) * n) : NULL;
-    for (size_t i = 0; i < n; i++) v.u.clos->captures[i] = cv[i];
+    if (n) syla_live_add(sizeof(SylaVal) * n);
+    for (size_t i = 0; i < n; i++) v.u.clos->captures[i] = syla_val_retain(cv[i]);
     return v;
 }
 
@@ -1557,6 +2125,79 @@ static SylaVal syla_clone(SylaVal v) {
     if (v.tag == SYLA_T_STR) return syla_text_val(v.u.text->data, v.u.text->len);
     if (v.tag == SYLA_T_BYTES) return syla_bytes_new(v.u.bytes->data, v.u.bytes->len);
     return v;
+}
+
+/* Deep release of one owned reference. Only tracked plain-data containers
+   are freed; concurrency handles are shared by design and stay in the
+   program arena. A container's children are released before the container
+   itself, so an owned `Drop` reclaims the whole value graph exactly once. */
+static void syla_val_release(SylaVal v) {
+    if (!syla_val_tracked(v.tag)) return;
+    void *p = syla_val_ptr(v);
+    if (!p) return;
+    SylaHdr *hdr = syla_rc_hdr(p);
+    if (--hdr->rc > 0) return;
+    syla_live_sub(hdr->size);
+    switch (v.tag) {
+        case SYLA_T_STR: {
+            syla_live_sub(v.u.text->len + 1);
+            free(v.u.text->data);
+            free(hdr);
+            break;
+        }
+        case SYLA_T_BYTES: {
+            syla_live_sub(v.u.bytes->cap);
+            free(v.u.bytes->data);
+            free(hdr);
+            break;
+        }
+        case SYLA_T_LIST: case SYLA_T_SET: case SYLA_T_TUPLE: {
+            for (size_t i = 0; i < v.u.list->len; i++) syla_val_release(v.u.list->items[i]);
+            syla_live_sub(sizeof(SylaVal) * v.u.list->cap);
+            free(v.u.list->items);
+            free(hdr);
+            break;
+        }
+        case SYLA_T_MAP: {
+            for (size_t i = 0; i < v.u.map->len; i++) {
+                free(v.u.map->entries[i].key);
+                syla_val_release(v.u.map->entries[i].val);
+            }
+            syla_live_sub(sizeof(SylaEntry) * v.u.map->cap);
+            free(v.u.map->entries);
+            free(hdr);
+            break;
+        }
+        case SYLA_T_RECORD: {
+            for (size_t i = 0; i < v.u.rec->len; i++) {
+                free(v.u.rec->fields[i].key);
+                syla_val_release(v.u.rec->fields[i].val);
+            }
+            syla_live_sub(sizeof(SylaEntry) * v.u.rec->cap);
+            free(v.u.rec->fields);
+            free(v.u.rec->type_name);
+            free(hdr);
+            break;
+        }
+        case SYLA_T_VARIANT: {
+            for (size_t i = 0; i < v.u.var->len; i++) syla_val_release(v.u.var->payload[i]);
+            syla_live_sub(sizeof(SylaVal) * v.u.var->len);
+            free(v.u.var->payload);
+            free(v.u.var->choice);
+            free(v.u.var->variant);
+            free(hdr);
+            break;
+        }
+        case SYLA_T_CLOSURE: {
+            for (size_t i = 0; i < v.u.clos->len; i++) syla_val_release(v.u.clos->captures[i]);
+            syla_live_sub(sizeof(SylaVal) * v.u.clos->len);
+            free(v.u.clos->captures);
+            free(v.u.clos->fn_name);
+            free(hdr);
+            break;
+        }
+        default: break;
+    }
 }
 
 static bool syla_val_eq(SylaVal a, SylaVal b) {
