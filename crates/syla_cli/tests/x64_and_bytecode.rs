@@ -186,7 +186,7 @@ Assert acc == 91.
 "#;
     std::fs::write(&src_path, prog).expect("write x64 program");
 
-    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src_path.to_str().unwrap()], None);
+    let (vm_ok, _vm_out, vm_err) = run_cli(&["run", src_path.to_str().unwrap()], None);
     assert!(vm_ok, "VM execution failed: {vm_err}");
 
     let (build_ok, _bout, berr) = run_cli(
@@ -223,7 +223,7 @@ Assert acc == 91.
             String::from_utf8_lossy(&out.stderr)
         );
         let x64_out = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
-        assert_eq!(x64_out, vm_out, "x64 PE32+ output must match syla VM");
+        assert_eq!(x64_out, _vm_out, "x64 PE32+ output must match syla VM");
     }
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Install SYLA from source. No public release binary has been published yet.">
+  <title>Downloads — SYLA</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%2310b981'/><text x='50' y='72' font-size='64' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>S</text></svg>">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="nav" aria-label="Primary">
+      <a class="brand" href="../" aria-label="SYLA home"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-name">SYLA</span></a>
+      <div class="nav-links">
+        <a href="../#playground">Playground</a>
+        <a href="../learn/">Learn</a>
+        <a href="../docs/">Documentation</a>
+        <a href="./" aria-current="page">Downloads</a>
+        <a href="../status/">Status</a>
+        <a href="https://github.com/MohandasKosanam/syla" rel="noopener">GitHub</a>
+      </div>
+      <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle colour theme"><span id="theme-label">Dark</span></button>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section aria-labelledby="dl-title">
+      <div class="section-head">
+        <h1 id="dl-title">Downloads &amp; installation</h1>
+        <p>
+          SYLA 1.0.0 (Edition 2026) is distributed as source. <strong>No official public
+          release binary has been published.</strong> The recommended path is a local
+          source build with the Rust toolchain; it needs no external crates.
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Channel</th><th scope="col">Status</th><th scope="col">How</th></tr></thead>
+          <tbody>
+            <tr><td>Verified release binaries</td><td>Not published</td><td>None yet — any download claiming to be an official SYLA release binary is unofficial.</td></tr>
+            <tr><td>Source build (recommended)</td><td>Available</td><td><code>cargo build --release --bin syla</code></td></tr>
+            <tr><td>Development snapshot</td><td>Available</td><td>Clone the <code>syle-autonomous-correction</code> branch.</td></tr>
+            <tr><td>Browser playground</td><td>Available</td><td><a href="../#playground">Try it here</a> — no install.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-labelledby="build-title">
+      <h2 id="build-title">Build from source</h2>
+      <p>Requirements: a Rust toolchain (<code>cargo</code>). Optional, for native/C99 targets: <code>rustc</code> (already in the toolchain) and a host C compiler (<code>cc</code>, <code>clang</code>, <code>gcc</code> or MSVC <code>cl</code>).</p>
+      <pre class="inline-code" data-highlight><code>git clone https://github.com/MohandasKosanam/syla.git
+cd syla
+git checkout syle-autonomous-correction
+cargo build --release --bin syla
+./target/release/syla version</code></pre>
+      <p>Expected output: <code>SYLA 1.0.0 (Edition 2026)</code>. Then:</p>
+      <pre class="inline-code" data-highlight><code>syla run examples/01_four_styles.syla
+syla build examples/01_four_styles.syla --target wasm -o app.wasm
+syla test conformance/spec_suite.syla</code></pre>
+    </section>
+
+    <section aria-labelledby="install-scripts-title">
+      <h2 id="install-scripts-title">Installer scripts</h2>
+      <p>The repository contains <code>scripts/install.sh</code> (Linux/macOS) and <code>scripts/install.ps1</code> (Windows) from an earlier packaging pass. They clone the repository and build from source; read them before running, and note that no prebuilt binary is downloaded by this page.</p>
+      <pre class="inline-code" data-highlight><code># Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
+
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex</code></pre>
+      <p>Building from source with Cargo (above) is the path verified for this checkpoint.</p>
+    </section>
+
+    <section aria-labelledby="verify-title">
+      <h2 id="verify-title">Verify your build</h2>
+      <pre class="inline-code" data-highlight><code>cargo check --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast
+cargo build --release --locked --bin syla</code></pre>
+      <p><code>SYLA_REQUIRE_CC=1</code> makes a missing host C compiler a hard failure so the C99 backend is genuinely exercised.</p>
+    </section>
+
+    <section aria-labelledby="unsupported-title">
+      <h2 id="unsupported-title">Unsupported platforms</h2>
+      <p>There are no published binaries for any platform. Source builds are expected to work wherever the Rust toolchain and (optionally) a C compiler are available; the self-hosting bootstrap is verified on Windows, and Linux/macOS bootstrap jobs run in CI. Platforms without a Rust toolchain are unsupported until a release is published.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span class="brand-name">SYLA</span>
+      <nav aria-label="Footer">
+        <a href="../">Home</a><a href="../learn/">Learn</a><a href="../docs/">Documentation</a><a href="../status/">Status</a>
+        <a href="https://github.com/MohandasKosanam/syla" rel="noopener">Repository</a>
+      </nav>
+      <span class="footer-note">Human Expression. Machine Precision. · MIT OR Apache-2.0</span>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+[package]
+name = "syla_web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Browser compiler bridge: compiles SYLA source to genuine WebAssembly inside a Web Worker"
+
+[dependencies]
+syla_diagnostics = { workspace = true }
+syla_lexer = { workspace = true }
+syla_ast = { workspace = true }
+syla_parser = { workspace = true }
+syla_types = { workspace = true }
+syla_sema = { workspace = true }
+syla_safety = { workspace = true }
+syla_ir = { workspace = true }
+syla_opt = { workspace = true }
+syla_codegen = { workspace = true }
+syla_lsp = { workspace = true }
+
+[lib]
+crate-type = ["cdylib", "rlib"]

@@ -218,8 +218,35 @@ for a program that retains every value.
 
 ### Still open
 
-- Isolated Stage 4 (no Stage 0 on `PATH`) independence check not re-run after
-  these edits.
-- Full `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast` was
-  started after the accepted fix; its result is not recorded here.
 - `impl<T> ...` generic impl blocks remain unsupported and are reported.
+
+## SYLA-WEB-001 update (2026-12-14)
+
+- W0 checkpoint `e119d33` pushed to `syle-autonomous-correction` (normal push,
+  remote `ae66516..e119d33`). That push's full gate passed locally before the
+  push: `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast`,
+  384 passed, exit 0. Stage 4 independence was verified at that checkpoint
+  (Stage 3 alone regenerated C at 3,467,015 bytes with the same SHA-256).
+- GitHub Actions run `49345624747` for `e119d33` **failed** (not passed):
+  macOS clippy (`unused variable: vm_out` in `x64_and_bytecode.rs`, a
+  `#[cfg(windows)]`-only use) and Windows tests (`-ldl` link failure in
+  `compile_c_executable` on MinGW). Both are fixed in the SYLA-WEB-001 commit:
+  `_vm_out` rename with the Windows-only parity assert kept, and `-ldl`
+  restricted to Linux (glibc merged libdl; macOS/MinGW need no flag).
+  Self-Host Bootstrap jobs (ubuntu, macos) passed in that run.
+- Website redesigned: restrained editorial system (off-white/charcoal, one
+  accent, system fonts), home + playground, Learn, Documentation, Downloads
+  and Status pages. New crate `syla_web` (cdylib for `wasm32-unknown-unknown`)
+  runs the real SYLA pipeline in a browser worker: compile (WASM + IR + C),
+  format, and token spans; `Use module` is rejected with `module_uses`.
+  Verified in-headless-Chrome: example `01_four_styles` executed printing
+  `2000,2000,60,110`, status `Executed OK`, no page console errors (the only
+  failed request is the expected static-mode `/api/examples` probe).
+  Full gate after the website change: 74 suites ok, 390 passed, exit 0.
+  `cargo check` and clippy `-D warnings` pass.
+- Deployment: `.github/workflows/pages.yml` publishes only on push to `main`
+  or manual dispatch; the dev-branch push does **not** publish the site. The
+  workflow now builds `syla_web` for `wasm32-unknown-unknown` before export,
+  so a future `main` publish ships the browser compiler. No merge, tag or
+  release was made.
+- Remaining: P1-03–P1-05, release packaging/security, then P2 / Phase A–R.

@@ -3,88 +3,388 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SYLA WASM Playground — Human Expression. Machine Precision.</title>
+  <meta name="description" content="SYLA is a deterministic, statically typed general-purpose programming language. Human Expression. Machine Precision.">
+  <title>SYLA — Human Expression. Machine Precision.</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%2310b981'/><text x='50' y='72' font-size='64' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>S</text></svg>">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo">SYLA</span>
-      <span class="tagline">Interactive Browser WASM Playground</span>
-      <span id="mode-badge" class="badge">Live Compiler</span>
-    </div>
-    <div class="controls">
-      <label class="control-label" for="example-select">Example</label>
-      <select id="example-select" aria-label="Choose SYLA Example"></select>
+  <a class="skip-link" href="#main">Skip to content</a>
 
-      <label class="control-label" for="style-select">Style</label>
-      <select id="style-select" aria-label="Formatting Syntax Style">
-        <option value="preserve">Preserve</option>
-        <option value="english">Controlled English</option>
-        <option value="conventional">Conventional</option>
-      </select>
-
-      <button id="btn-format" class="btn secondary" type="button">Format</button>
-      <button id="btn-run" class="btn primary" type="button">Compile &amp; Run WASM</button>
-    </div>
+  <header class="site-header">
+    <nav class="nav" aria-label="Primary">
+      <a class="brand" href="./" aria-label="SYLA home">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <span class="brand-name">SYLA</span>
+      </a>
+      <div class="nav-links">
+        <a href="#playground">Playground</a>
+        <a href="learn/">Learn</a>
+        <a href="docs/">Documentation</a>
+        <a href="downloads/">Downloads</a>
+        <a href="status/">Status</a>
+        <a href="https://github.com/MohandasKosanam/syla" rel="noopener">GitHub</a>
+      </div>
+      <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle colour theme">
+        <span id="theme-label">Dark</span>
+      </button>
+    </nav>
   </header>
 
-  <main class="workspace">
-    <section class="pane editor-pane">
-      <div class="pane-header">
-        <span>Source Editor (<code>.syla</code>)</span>
-        <span id="status-line" class="status-text">Ready</span>
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">SYLA Programming Language</p>
+        <h1>Human Expression.<br>Machine Precision.</h1>
+        <p class="lede">
+          SYLA is a deterministic, statically typed general-purpose language.
+          Controlled English, symbolic, mathematical and conventional statements
+          compile through one checked pipeline to one common intermediate
+          representation — and run on several backends with the same semantics.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#playground">Try SYLA</a>
+          <a class="btn btn-secondary" href="learn/">Get started</a>
+        </div>
+        <p class="hero-note">Edition 2026 &middot; compiler version 1.0.0 &middot; source builds from the repository</p>
       </div>
-      <textarea id="code-editor" spellcheck="false" aria-label="SYLA Source Code">Edition 2026.
+      <div class="hero-example">
+        <div class="code-panel" data-code-panel>
+          <div class="code-panel-head">
+            <span>One program, two equivalent styles</span>
+            <span class="code-panel-meta">verified output below</span>
+          </div>
+          <div class="code-compare">
+            <pre data-highlight><code>Edition 2026.
+
+Let price be 500.
+Let quantity be 4.
+Calculate total as price multiplied by quantity.
+Yield total.</code></pre>
+            <pre data-highlight><code>Edition 2026.
+
+price = 500.
+quantity = 4.
+total = price * quantity.
+Yield total.</code></pre>
+          </div>
+          <div class="code-panel-foot">
+            <span>Both forms lower to the same IR and print <code>2000</code>.</span>
+            <a href="learn/#expressions">Learn expressions</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Playground -->
+    <section id="playground" class="playground-section" aria-labelledby="playground-title">
+      <div class="section-head">
+        <h2 id="playground-title">Playground</h2>
+        <p>
+          The browser compiler is the real SYLA compiler, compiled to WebAssembly
+          and running in a worker. Edit the source, press Run, and the program is
+          compiled to genuine WebAssembly and executed locally — nothing is sent
+          to a server. Multi-file programs (<code>Use module</code>) are refused
+          with an explicit diagnostic; use the <code>syla</code> CLI for those.
+        </p>
+      </div>
+
+      <div id="playground-alert" class="alert" role="alert" hidden></div>
+
+      <div class="play-toolbar" role="toolbar" aria-label="Playground controls">
+        <button id="btn-run" class="btn btn-primary" type="button">Run</button>
+        <button id="btn-check" class="btn btn-secondary" type="button">Check</button>
+        <button id="btn-format" class="btn btn-secondary" type="button">Format</button>
+        <button id="btn-reset" class="btn btn-secondary" type="button">Reset</button>
+        <button id="btn-cancel" class="btn btn-secondary" type="button" disabled>Cancel</button>
+        <span class="toolbar-spacer"></span>
+        <label class="control-label" for="example-select">Example</label>
+        <select id="example-select" aria-label="Choose SYLA example"></select>
+        <button id="btn-copy" class="btn btn-ghost" type="button">Copy source</button>
+        <button id="btn-save" class="btn btn-ghost" type="button">Download .syla</button>
+        <label class="btn btn-ghost file-btn">
+          Import
+          <input id="file-import" type="file" accept=".syla,.txt,text/plain" hidden>
+        </label>
+        <span id="play-status" class="status-text" role="status" aria-live="polite">Loading compiler…</span>
+      </div>
+
+      <p class="profile-note">
+        Browser profile: single-file programs, Edition 2026, standard optimisation.
+        Concurrency constructs that need threads are rejected explicitly by the
+        WebAssembly backend (<code>E0412</code>); files, processes and FFI are not
+        available in the browser. The full <code>syla</code> CLI supports every backend.
+      </p>
+
+      <div class="workbench" id="workbench">
+        <div class="editor-wrap">
+          <div class="pane-head">
+            <span>main.syla</span>
+            <span id="editor-meta" class="meta">0 lines</span>
+          </div>
+          <div class="editor-scroll" id="editor-scroll">
+            <div class="editor-inner">
+              <pre id="line-numbers" class="line-numbers" aria-hidden="true">1</pre>
+              <div class="editor-stack">
+                <pre id="highlight-layer" class="highlight-layer" aria-hidden="true"><code id="highlight-code"></code></pre>
+                <textarea id="code-editor" spellcheck="false" autocomplete="off" autocapitalize="off"
+                  aria-label="SYLA source editor">Edition 2026.
 
 Let name be "SYLA".
 Let x be 20.
 Calculate sum as x + 22.
 Yield "Hello from " + name + "! Answer: ".
-Yield sum.</textarea>
+Yield sum.
+</textarea>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="resizer" id="resizer" role="separator" aria-orientation="vertical"
+             aria-label="Resize editor and output" tabindex="0"></div>
+
+        <div class="output-wrap">
+          <div class="tabs" role="tablist" aria-label="Output views">
+            <button class="tab active" data-tab="output" type="button" role="tab" aria-selected="true">Output</button>
+            <button class="tab" data-tab="diagnostics" type="button" role="tab" aria-selected="false">Diagnostics <span id="diag-count" class="count" hidden>0</span></button>
+            <button class="tab" data-tab="ir" type="button" role="tab" aria-selected="false">IR</button>
+            <button class="tab" data-tab="c" type="button" role="tab" aria-selected="false">Generated C</button>
+            <button class="tab" data-tab="rust" type="button" role="tab" aria-selected="false">Generated Rust (local server)</button>
+          </div>
+
+          <div class="tab-panels">
+            <section id="panel-output" class="panel active" role="tabpanel">
+              <div class="output-meta">
+                <span id="run-stats" class="meta">No run yet</span>
+                <span id="elapsed" class="meta"></span>
+              </div>
+              <pre id="wasm-stdout" class="code-view output-console" aria-label="Program output"></pre>
+            </section>
+
+            <section id="panel-diagnostics" class="panel" role="tabpanel">
+              <pre id="diag-view" class="code-view" aria-label="Compiler diagnostics"></pre>
+            </section>
+
+            <section id="panel-ir" class="panel" role="tabpanel">
+              <pre id="ir-view" class="code-view" aria-label="Common IR"></pre>
+            </section>
+
+            <section id="panel-c" class="panel" role="tabpanel">
+              <div class="output-meta">
+                <span class="meta">ISO C99 emitted by the same IR in the worker</span>
+                <button id="btn-download-c" class="btn btn-ghost" type="button">Download .c</button>
+              </div>
+              <pre id="c-view" class="code-view" aria-label="Generated C source"></pre>
+            </section>
+
+            <section id="panel-rust" class="panel" role="tabpanel">
+              <pre id="rust-view" class="code-view" aria-label="Generated Rust source">Generated Rust is produced by the local <code>syla playground</code> server. In this static browser build it is unavailable; use <code>syla emit rust</code> locally.</pre>
+            </section>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <section class="pane output-pane">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="output" type="button">WASM Output</button>
-        <button class="tab" data-tab="ir" type="button">Common IR</button>
-        <button class="tab" data-tab="graph" type="button">Capabilities Graph</button>
-        <button class="tab" data-tab="rust" type="button">Generated Rust</button>
-        <button class="tab" data-tab="diagnostics" type="button">Diagnostics</button>
+    <!-- Philosophy -->
+    <section aria-labelledby="philosophy-title">
+      <div class="section-head">
+        <h2 id="philosophy-title">Language philosophy</h2>
+        <p>
+          SYLA keeps one semantics and several notations. A statement may be written
+          in controlled English, in mathematical form, or conventionally; the
+          compiler either accepts a precise form or rejects it with a diagnostic.
+          It never guesses at free-form prose.
+        </p>
       </div>
+      <div class="prose-grid">
+        <article>
+          <h3>Determinism first</h3>
+          <p>The same source produces the same IR and the same output on every backend. Ambiguous input is an error, not a coin flip.</p>
+        </article>
+        <article>
+          <h3>Static typing and ownership</h3>
+          <p>Types, moves and borrows are checked before execution. Ownership errors are compile-time diagnostics, not runtime surprises.</p>
+        </article>
+        <article>
+          <h3>Capabilities are explicit</h3>
+          <p>Effectful operations need declared capabilities, checked statically and restricted again by project policy at run time.</p>
+        </article>
+        <article>
+          <h3>Self-hosting, verified</h3>
+          <p>The SYLA/0 compiler compiles itself. Stages 2 and 3 produce byte-identical C, and Stage 4 reproduces it without Stage 0 on the path.</p>
+        </article>
+      </div>
+    </section>
 
-      <div class="tab-panels">
-        <div id="panel-output" class="panel active">
-          <div class="output-toolbar">
-            <span id="wasm-stats" class="meta">No WASM run yet</span>
-            <button id="btn-clear" class="btn small secondary" type="button">Clear</button>
-          </div>
-          <div style="padding:6px 10px;border-bottom:1px solid #222b35;display:flex;gap:8px;align-items:center;">
-            <label for="stdin-input" style="font-size:12px;color:#93c5fd;white-space:nowrap;">Stdin (optional, one line per prompt):</label>
-            <input id="stdin-input" type="text" placeholder="e.g. 42" style="flex:1;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:4px 8px;font-family:var(--mono);font-size:12px;" />
-          </div>
-          <pre id="wasm-stdout" class="code-view output-console"></pre>
-        </div>
+    <!-- Type system -->
+    <section aria-labelledby="types-title">
+      <div class="section-head">
+        <h2 id="types-title">Type system</h2>
+        <p>
+          Integers, floats, booleans, characters and text; lists, tuples, sets and
+          maps; records and choices with pattern matching; <code>Option</code> and
+          <code>Result</code> with <code>?</code> propagation; bounded generics and
+          traits. The checker rejects invalid programs before any backend runs.
+        </p>
+      </div>
+      <div class="code-panel" data-code-panel>
+        <div class="code-panel-head"><span>Records, choices and error handling</span><a href="learn/#records-choices">Learn records and choices</a></div>
+        <pre data-highlight><code>Edition 2026.
 
-        <div id="panel-ir" class="panel">
-          <pre id="ir-view" class="code-view"></pre>
-        </div>
+Define record Rectangle with
+    width: Float,
+    height: Float
+End.
 
-        <div id="panel-graph" class="panel">
-          <div id="graph-svg" class="graph-canvas"></div>
-          <pre id="graph-mermaid" class="code-view"></pre>
-        </div>
+impl Rectangle {
+    fn area(self) -&gt; Float {
+        return self.width * self.height.
+    }
+}
 
-        <div id="panel-rust" class="panel">
-          <pre id="rust-view" class="code-view"></pre>
-        </div>
+Define choice Shape with
+    Circle(Float),
+    Box(Rectangle)
+End.
 
-        <div id="panel-diagnostics" class="panel">
-          <pre id="diag-view" class="code-view"></pre>
-        </div>
+fn describe_shape(s: Shape) -&gt; Float {
+    return match s {
+        Shape::Circle(r) =&gt; 3.14159 * r * r,
+        Shape::Box(rect) =&gt; rect.area(),
+    }.
+}
+
+Let r be Rectangle { width: 4.0, height: 5.0 }.
+Yield describe_shape(Shape::Circle(2.0)).
+Yield describe_shape(Shape::Box(r)).</code></pre>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section aria-labelledby="arch-title">
+      <div class="section-head">
+        <h2 id="arch-title">Compiler architecture</h2>
+        <p>
+          One front end pipeline — lexer, parser, semantic checker, safety verifier,
+          IR lowering and an IR verifier — feeds every backend. If the IR is
+          malformed, compilation stops with an internal error instead of emitting
+          a plausible-looking artifact.
+        </p>
+      </div>
+      <ol class="pipeline">
+        <li><strong>Lex &amp; parse</strong><span>Three dialects, one AST. Ungrammatical prose is rejected (E0105, E0107).</span></li>
+        <li><strong>Check &amp; verify safety</strong><span>Types, ownership, capabilities and safe handles, statically.</span></li>
+        <li><strong>Lower to Common IR</strong><span>Register/CFG IR, structurally verified (E0900 on defects).</span></li>
+        <li><strong>Optimise</strong><span>Standard level by default; constant folding and dead-code removal.</span></li>
+        <li><strong>Emit</strong><span>VM bytecode, WebAssembly, C99, native Rust, direct x86-64.</span></li>
+      </ol>
+    </section>
+
+    <!-- Ownership -->
+    <section aria-labelledby="own-title">
+      <div class="section-head">
+        <h2 id="own-title">Ownership and capabilities</h2>
+        <p>
+          Values move by default. Borrow to share read access, clone to make an
+          independent copy, and declare capabilities for every effect. The checker
+          enforces all three before the program runs.
+        </p>
+      </div>
+      <div class="code-panel" data-code-panel>
+        <div class="code-panel-head"><span>Borrow, clone, mutate</span><a href="learn/#ownership">Learn ownership</a></div>
+        <pre data-highlight><code>Edition 2026.
+
+Let original be [10, 20, 30].
+
+let view1 = Borrow original.
+let view2 = Borrow original.
+Yield view1.
+Yield view2.
+
+Let copy_list be Clone original.
+Yield len(copy_list).
+
+Let mutable scores be [1, 2].
+scores.push(3).
+Yield scores.</code></pre>
+      </div>
+    </section>
+
+    <!-- Profiles -->
+    <section aria-labelledby="profiles-title">
+      <div class="section-head">
+        <h2 id="profiles-title">Execution profiles</h2>
+        <p>The supported backends, stated plainly. Each row links to the backend matrix in the documentation.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Backend</th><th scope="col">Produces</th><th scope="col">Notes</th></tr></thead>
+          <tbody>
+            <tr><td>VM (<code>syla run</code>)</td><td>validated <code>.sylabc</code> bytecode</td><td>Full language surface.</td></tr>
+            <tr><td>Native</td><td>Rust source compiled by host <code>rustc</code></td><td>Widest host surface: files, FFI, threads.</td></tr>
+            <tr><td>C99</td><td>ISO C99 source</td><td>Self-contained; OS threads where supported.</td></tr>
+            <tr><td>WebAssembly</td><td>WASM 1.0 binary</td><td>No threads, files, processes or FFI; console I/O only. This playground.</td></tr>
+            <tr><td>Direct x86-64</td><td>PE32+/ELF64/COFF</td><td>Verified subset only; rejects the rest explicitly.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><a href="docs/#backends">Backend matrix and evidence</a></p>
+    </section>
+
+    <!-- Self-hosting -->
+    <section aria-labelledby="selfhost-title">
+      <div class="section-head">
+        <h2 id="selfhost-title">Self-hosting status</h2>
+        <p>
+          The self-hosted SYLA/0 compiler compiles its own source. Stage 1 is built
+          by the Rust compiler, Stage 2 by Stage 1, Stage 3 by Stage 2; Stages 2 and
+          3 emit byte-identical C (3,467,015 bytes in the last qualification), and
+          Stage 4 — compiled by Stage 3 alone, with no Stage 0 on the path —
+          reproduces the same bytes. All 84 corpus cases pass at Stages 1, 2 and 3.
+          The SYLA/0 profile is a documented subset; unsupported constructs fail
+          with explicit diagnostics.
+        </p>
+      </div>
+      <p><a href="docs/#self-hosting">Bootstrap chain and corpus</a></p>
+    </section>
+
+    <!-- Getting started / status -->
+    <section class="two-col" aria-labelledby="start-title">
+      <div>
+        <h2 id="start-title">Getting started</h2>
+        <p>Build from source with the Rust toolchain (no external crates):</p>
+        <pre class="inline-code" data-highlight><code>cargo build --release --bin syla
+./target/release/syla version
+syla run examples/01_four_styles.syla</code></pre>
+        <p><a href="downloads/">Installation details</a> &middot; <a href="learn/">Learning path</a></p>
+      </div>
+      <div>
+        <h2>Current development status</h2>
+        <p>
+          Compiler 1.0.0 (Edition 2026) is under active development on the
+          <code>syle-autonomous-correction</code> branch. No public release binary
+          has been published; builds are from source. Known limits are listed on
+          the <a href="status/">status page</a> and in the backend matrix.
+        </p>
       </div>
     </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span class="brand-name">SYLA</span>
+      <nav aria-label="Footer">
+        <a href="learn/">Learn</a>
+        <a href="docs/">Documentation</a>
+        <a href="downloads/">Downloads</a>
+        <a href="status/">Status</a>
+        <a href="https://github.com/MohandasKosanam/syla" rel="noopener">Repository</a>
+      </nav>
+      <span class="footer-note">Human Expression. Machine Precision. &middot; MIT OR Apache-2.0</span>
+    </div>
+  </footer>
 
   <script src="app.js"></script>
 </body>

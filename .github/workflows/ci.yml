@@ -66,7 +66,10 @@ jobs:
         run: |
           node --check playground/app.js
           node --check scripts/package-vscode.js
+          rustup target add wasm32-unknown-unknown
+          cargo build -p syla_web --target wasm32-unknown-unknown --release --locked
           ./target/release/syla playground --export-static dist/playground
+          test -f dist/playground/syla_web.wasm
 
   selfhost-bootstrap:
     name: Self-Host Bootstrap (${{ matrix.os }})

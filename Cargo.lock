@@ -146,3 +146,20 @@ dependencies = [
  "syla_stdlib",
  "syla_types",
 ]
+
+[[package]]
+name = "syla_web"
+version = "1.0.0"
+dependencies = [
+ "syla_ast",
+ "syla_codegen",
+ "syla_diagnostics",
+ "syla_ir",
+ "syla_lexer",
+ "syla_lsp",
+ "syla_opt",
+ "syla_parser",
+ "syla_safety",
+ "syla_sema",
+ "syla_types",
+]

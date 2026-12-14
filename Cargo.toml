@@ -16,6 +16,7 @@ members = [
     "crates/syla_ai_bridge",
     "crates/syla_lsp",
     "crates/syla_cli",
+    "crates/syla_web",
 ]
 
 [workspace.package]

@@ -138,7 +138,7 @@ fn playground_server_compiles_and_executes_returned_wasm() {
     // 1. GET /
     let (st, html) = http_request(port, "GET", "/", None);
     assert_eq!(st, 200);
-    assert!(html.contains("SYLA WASM Playground"));
+    assert!(html.contains("SYLA") && html.contains("Playground"));
 
     // 2. GET /api/examples
     let (st, ex_json) = http_request(port, "GET", "/api/examples", None);

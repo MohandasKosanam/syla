@@ -20,6 +20,10 @@ use crate::tools::render_mermaid_for_program;
 const EMBED_INDEX_HTML: &str = include_str!("../../../playground/index.html");
 const EMBED_STYLE_CSS: &str = include_str!("../../../playground/style.css");
 const EMBED_APP_JS: &str = include_str!("../../../playground/app.js");
+const EMBED_LEARN_HTML: &str = include_str!("../../../playground/learn/index.html");
+const EMBED_DOCS_HTML: &str = include_str!("../../../playground/docs/index.html");
+const EMBED_DOWNLOADS_HTML: &str = include_str!("../../../playground/downloads/index.html");
+const EMBED_STATUS_HTML: &str = include_str!("../../../playground/status/index.html");
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -315,6 +319,29 @@ fn export_static_bundle(out_dir: &Path, examples_dir: Option<&Path>) -> Result<u
     fs::write(out_dir.join("app.js"), app_js)
         .map_err(|e| format!("Failed writing app.js: {}", e))?;
 
+    // Subpages (served at learn/, docs/, downloads/, status/).
+    for (sub, embed) in [
+        ("learn", EMBED_LEARN_HTML),
+        ("docs", EMBED_DOCS_HTML),
+        ("downloads", EMBED_DOWNLOADS_HTML),
+        ("status", EMBED_STATUS_HTML),
+    ] {
+        let sub_dir = out_dir.join(sub);
+        fs::create_dir_all(&sub_dir)
+            .map_err(|e| format!("Failed creating `{}`: {}", sub_dir.display(), e))?;
+        let page = load_asset(assets_dir.as_deref(), &format!("{sub}/index.html"), embed);
+        fs::write(sub_dir.join("index.html"), page)
+            .map_err(|e| format!("Failed writing {sub}/index.html: {}", e))?;
+    }
+
+    // Browser compiler asset (genuine SYLA -> WASM compiler in a worker).
+    // Copied when present next to the CLI or in the target tree; the page
+    // degrades to the local-server / precompiled-example paths without it.
+    if let Some(asset) = find_web_compiler_asset() {
+        fs::copy(&asset, out_dir.join("syla_web.wasm"))
+            .map_err(|e| format!("Failed copying browser compiler asset: {}", e))?;
+    }
+
     let dir = find_examples_dir(examples_dir);
     let examples = load_examples(dir.as_deref());
     let mut bundle_items = Vec::new();
@@ -354,6 +381,32 @@ fn load_asset(dir: Option<&Path>, filename: &str, fallback: &str) -> String {
             return s;
         }
     fallback.to_string()
+}
+
+/// Locates a built `syla_web.wasm` browser-compiler artifact: (1) next to
+/// the executable, (2) in `target/wasm32-unknown-unknown/{release,debug}/`,
+/// or (3) in the current directory tree. Returns `None` when absent;
+/// callers then use the local-server or precompiled-example paths.
+fn find_web_compiler_asset() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(d) = exe.parent() {
+            candidates.push(d.join("syla_web.wasm"));
+        }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("syla_web.wasm"));
+        let mut cur = Some(cwd.as_path());
+        while let Some(dir) = cur {
+            candidates.push(dir.join("target/wasm32-unknown-unknown/release/syla_web.wasm"));
+            candidates.push(dir.join("target/wasm32-unknown-unknown/debug/syla_web.wasm"));
+            cur = dir.parent();
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn load_web_compiler_asset() -> Option<Vec<u8>> {
+    find_web_compiler_asset().and_then(|p| fs::read(&p).ok())
 }
 
 struct CompileOutput {
@@ -518,7 +571,7 @@ fn handle_connection(
                 allowed_cors,
             )
         }
-        ("GET", "/style.css") => {
+        ("GET", "/style.css" | "/learn/style.css" | "/docs/style.css" | "/downloads/style.css" | "/status/style.css") => {
             let css = load_asset(assets_dir, "style.css", EMBED_STYLE_CSS);
             write_http_response(
                 &mut stream,
@@ -528,7 +581,7 @@ fn handle_connection(
                 allowed_cors,
             )
         }
-        ("GET", "/app.js") => {
+        ("GET", "/app.js" | "/learn/app.js" | "/docs/app.js" | "/downloads/app.js" | "/status/app.js") => {
             let js = load_asset(assets_dir, "app.js", EMBED_APP_JS);
             write_http_response(
                 &mut stream,
@@ -537,6 +590,40 @@ fn handle_connection(
                 js.as_bytes(),
                 allowed_cors,
             )
+        }
+        ("GET", "/syla_web.wasm") => match load_web_compiler_asset() {
+            Some(bytes) => {
+                write_http_response(
+                    &mut stream,
+                    200,
+                    "application/wasm",
+                    &bytes,
+                    allowed_cors,
+                )
+            }
+            None => write_http_response(
+                &mut stream,
+                404,
+                "text/plain; charset=utf-8",
+                b"Browser compiler asset not built; build syla_web for wasm32-unknown-unknown",
+                allowed_cors,
+            ),
+        },
+        ("GET", "/learn" | "/learn/" | "/learn/index.html") => {
+            let html = load_asset(assets_dir, "learn/index.html", EMBED_LEARN_HTML);
+            write_http_response(&mut stream, 200, "text/html; charset=utf-8", html.as_bytes(), allowed_cors)
+        }
+        ("GET", "/docs" | "/docs/" | "/docs/index.html") => {
+            let html = load_asset(assets_dir, "docs/index.html", EMBED_DOCS_HTML);
+            write_http_response(&mut stream, 200, "text/html; charset=utf-8", html.as_bytes(), allowed_cors)
+        }
+        ("GET", "/downloads" | "/downloads/" | "/downloads/index.html") => {
+            let html = load_asset(assets_dir, "downloads/index.html", EMBED_DOWNLOADS_HTML);
+            write_http_response(&mut stream, 200, "text/html; charset=utf-8", html.as_bytes(), allowed_cors)
+        }
+        ("GET", "/status" | "/status/" | "/status/index.html") => {
+            let html = load_asset(assets_dir, "status/index.html", EMBED_STATUS_HTML);
+            write_http_response(&mut stream, 200, "text/html; charset=utf-8", html.as_bytes(), allowed_cors)
         }
         ("GET", "/api/examples") => {
             let arr: Vec<JsonValue> = load_examples(examples_dir)

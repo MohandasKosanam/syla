@@ -176,7 +176,10 @@ pub fn compile_c_executable(
         for src in sources {
             cmd.arg(src);
         }
-        cmd.arg("-o").arg(output_path).arg("-lm").arg("-ldl").output()
+        cmd.arg("-o").arg(output_path).arg("-lm");
+        #[cfg(target_os = "linux")]
+        cmd.arg("-ldl");
+        cmd.output()
     }
     .map_err(|e| format!("Failed to invoke `{}`: {}", cc_bin.display(), e))?;
     if !out.status.success() {
