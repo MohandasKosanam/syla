@@ -62,6 +62,10 @@ pub struct CheckedProgram {
     pub choices: HashMap<String, ChoiceDef>,
     pub traits: HashMap<String, TraitDef>,
     pub trait_impls: HashSet<(String, String)>,
+    /// Canonical exact trait identities of every impl:
+    /// `(target_type, trait_identity)` where `trait_identity` is
+    /// `Trait<Arg, ...>` with target type parameters instantiated.
+    pub trait_impl_identities: HashSet<(String, String)>,
     pub functions: HashMap<String, FnSig>,
     pub extern_functions: HashMap<String, FnSig>,
     pub extern_libraries: HashMap<String, (String, Option<String>)>,
@@ -98,6 +102,7 @@ pub fn analyze(program: &Program) -> CheckedProgram {
         choices: analyzer.choices,
         traits: analyzer.traits,
         trait_impls: analyzer.trait_impls,
+        trait_impl_identities: analyzer.trait_impl_identities,
         functions: analyzer.functions,
         extern_functions: analyzer.extern_functions,
         extern_libraries: analyzer.extern_libraries,
@@ -119,6 +124,7 @@ struct SemanticAnalyzer {
     choices: HashMap<String, ChoiceDef>,
     traits: HashMap<String, TraitDef>,
     trait_impls: HashSet<(String, String)>,
+    trait_impl_identities: HashSet<(String, String)>,
     record_bounds: HashMap<String, GenericBounds>,
     choice_bounds: HashMap<String, GenericBounds>,
     fn_bounds: HashMap<String, GenericBounds>,
@@ -136,6 +142,10 @@ struct SemanticAnalyzer {
     diagnostics: Vec<Diagnostic>,
     current_return_type: Option<Type>,
     current_generic_bounds: HashMap<String, Vec<String>>,
+    /// Declared bounds of the function being checked, keyed by type
+    /// parameter. Values are canonical bound identities; `self` refers to
+    /// the declaring function's type parameter.
+    active_generic_bounds: HashMap<String, Vec<TraitBound>>,
     /// Type parameters of the function whose body is being checked, so body
     /// annotations such as `List<T>` resolve instead of reporting `T` unknown.
     active_type_params: Vec<String>,
@@ -157,6 +167,7 @@ impl SemanticAnalyzer {
             choices: HashMap::new(),
             traits: HashMap::new(),
             trait_impls: HashSet::new(),
+            trait_impl_identities: HashSet::new(),
             record_bounds: HashMap::new(),
             choice_bounds: HashMap::new(),
             fn_bounds: HashMap::new(),
@@ -174,6 +185,7 @@ impl SemanticAnalyzer {
             diagnostics: Vec::new(),
             current_return_type: None,
             current_generic_bounds: HashMap::new(),
+            active_generic_bounds: HashMap::new(),
             active_type_params: Vec::new(),
             current_self_type: None,
             current_file_id: 0,
@@ -1237,7 +1249,9 @@ impl SemanticAnalyzer {
                 }
                 StmtKind::ImplBlock {
                     trait_name,
+                    trait_args,
                     target,
+                    target_args,
                     methods,
                 } => {
                     let canon_target = self.resolve_target_name_in_scope(target, stmt.span);
@@ -1245,8 +1259,39 @@ impl SemanticAnalyzer {
                         self.resolved_symbols
                             .insert(Self::span_key3(stmt.span), canon_target.clone());
                     }
-                    let target_self = self.make_self_type_for_target(&canon_target);
-                    let prev_self = self.current_self_type.replace(target_self);
+                    // Concrete generic impl: `impl Tr<A> for T<B>` instantiates
+                    // the trait's type parameters with `A` and the target's
+                    // with `B`. The impl block is the only generic-impl form
+                    // Stage 0 accepts (`impl<T>` declarations are rejected).
+                    let target_type_params: Vec<String> = self
+                        .records
+                        .get(&canon_target)
+                        .map(|r| r.type_params.clone())
+                        .or_else(|| self.choices.get(&canon_target).map(|c| c.type_params.clone()))
+                        .unwrap_or_default();
+                    let resolved_targs: Vec<Type> = target_args
+                        .iter()
+                        .map(|a| self.resolve_type_expr(a, &target_type_params))
+                        .collect();
+                    let target_subst: HashMap<String, Type> = target_type_params
+                        .iter()
+                        .zip(resolved_targs.iter())
+                        .map(|(p, a)| (p.clone(), a.clone()))
+                        .collect();
+                    let target_self = if target_args.is_empty() {
+                        self.make_self_type_for_target(&canon_target)
+                    } else if self.choices.contains_key(&canon_target) {
+                        Type::Choice {
+                            name: canon_target.clone(),
+                            type_args: resolved_targs.clone(),
+                        }
+                    } else {
+                        Type::Record {
+                            name: canon_target.clone(),
+                            type_args: resolved_targs.clone(),
+                        }
+                    };
+                    let prev_self = self.current_self_type.replace(target_self.clone());
                     let owner_bounds = self
                         .record_bounds
                         .get(&canon_target)
@@ -1262,7 +1307,17 @@ impl SemanticAnalyzer {
                         }
                         self.method_bounds
                             .insert((canon_target.clone(), m.name.clone()), mbounds);
-                        let sig = self.build_fn_sig(m, Some(&canon_target));
+                        let mut sig = self.build_fn_sig(m, Some(&canon_target));
+                        if !target_subst.is_empty() {
+                            sig.params = sig
+                                .params
+                                .iter()
+                                .map(|(pn, own, pty)| {
+                                    (pn.clone(), *own, pty.substitute(&target_subst))
+                                })
+                                .collect();
+                            sig.ret = sig.ret.substitute(&target_subst);
+                        }
                         if let std::collections::hash_map::Entry::Vacant(entry) =
                             self.methods.entry((canon_target.clone(), m.name.clone()))
                         {
@@ -1282,6 +1337,33 @@ impl SemanticAnalyzer {
                     }
                     if let Some(tr_name) = trait_name {
                         let canon_tr = self.resolve_target_name_in_scope(tr_name, stmt.span);
+                        let identity_subst: HashMap<String, Type> = {
+                            let mut m: HashMap<String, Type> = HashMap::new();
+                            let trait_tparams: Vec<String> = self
+                                .traits
+                                .get(&canon_tr)
+                                .map(|d| d.type_params.clone())
+                                .unwrap_or_default();
+                            for (tp, ta) in trait_tparams.iter().zip(trait_args.iter()) {
+                                m.insert(tp.clone(), self.resolve_type_expr(ta, &target_type_params));
+                            }
+                            m
+                        };
+                        let exact_identity = {
+                            let mut base = canon_tr.clone();
+                            if !trait_args.is_empty() {
+                                let mut parts: Vec<String> = Vec::new();
+                                for a in trait_args.iter() {
+                                    let arg_ty = self.resolve_type_expr(a, &target_type_params);
+                                    let subbed = arg_ty.substitute(&identity_subst);
+                                    parts.push(self.tctx.resolve(&subbed).to_string());
+                                }
+                                base = format!("{}<{}>", canon_tr, parts.join(", "));
+                            }
+                            base
+                        };
+                        self.trait_impl_identities
+                            .insert((canon_target.clone(), exact_identity.clone()));
                         if !self.trait_impls.insert((canon_target.clone(), canon_tr.clone())) {
                             self.error(
                                 "E0226",
@@ -1296,8 +1378,17 @@ impl SemanticAnalyzer {
                                 if !seen_methods.contains(dm_name)
                                     && let Some(req_sig) = tr_def.methods.get(dm_name)
                                 {
-                                    let self_concrete = self.make_self_type_for_target(&canon_target);
-                                    let subst = HashMap::from([("Self".to_string(), self_concrete.clone())]);
+                                    let self_concrete = target_self.clone();
+                                    let mut subst = HashMap::from([(
+                                        "Self".to_string(),
+                                        self_concrete.clone(),
+                                    )]);
+                                    for (tp, ta) in tr_def.type_params.iter().zip(trait_args.iter()) {
+                                        subst.insert(
+                                            tp.clone(),
+                                            self.resolve_type_expr(ta, &target_type_params),
+                                        );
+                                    }
                                     let def_fn = FnDecl {
                                         name: dm_name.clone(),
                                         is_async: false,
@@ -2002,12 +2093,37 @@ impl SemanticAnalyzer {
 
             StmtKind::ImplBlock {
                 trait_name,
+                trait_args,
                 target,
+                target_args,
                 methods,
             } => {
                 let prev_fid = self.current_file_id;
                 self.current_file_id = stmt.span.file_id.0;
                 let canon_target = self.resolve_target_name_in_scope(target, stmt.span);
+                let target_type_params: Vec<String> = self
+                    .records
+                    .get(&canon_target)
+                    .map(|r| r.type_params.clone())
+                    .or_else(|| self.choices.get(&canon_target).map(|c| c.type_params.clone()))
+                    .unwrap_or_default();
+                let resolved_targs: Vec<Type> = target_args
+                    .iter()
+                    .map(|a| self.resolve_type_expr(a, &target_type_params))
+                    .collect();
+                let target_self_concrete = if target_args.is_empty() {
+                    self.make_self_type_for_target(&canon_target)
+                } else if self.choices.contains_key(&canon_target) {
+                    Type::Choice {
+                        name: canon_target.clone(),
+                        type_args: resolved_targs.clone(),
+                    }
+                } else {
+                    Type::Record {
+                        name: canon_target.clone(),
+                        type_args: resolved_targs.clone(),
+                    }
+                };
                 if !self.records.contains_key(&canon_target) && !self.choices.contains_key(&canon_target) {
                     self.error(
                         "E0210",
@@ -2017,7 +2133,7 @@ impl SemanticAnalyzer {
                         None,
                     );
                 }
-                let self_concrete = self.make_self_type_for_target(&canon_target);
+                let self_concrete = target_self_concrete.clone();
                 let prev_self = self.current_self_type.replace(self_concrete.clone());
                 let owner_bounds = self
                     .record_bounds
@@ -2031,8 +2147,14 @@ impl SemanticAnalyzer {
                     if let Some(tr_def) = self.traits.get(&canon_tr).cloned() {
                         let impl_names: HashSet<&str> =
                             methods.iter().map(|m| m.name.as_str()).collect();
-                        let self_subst =
+                        let mut self_subst =
                             HashMap::from([("Self".to_string(), self_concrete.clone())]);
+                        for (tp, ta) in tr_def.type_params.iter().zip(trait_args.iter()) {
+                            self_subst.insert(
+                                tp.clone(),
+                                self.resolve_type_expr(ta, &target_type_params),
+                            );
+                        }
 
                         for req_name in tr_def.methods.keys() {
                             if !impl_names.contains(req_name.as_str()) {
@@ -2378,9 +2500,10 @@ impl SemanticAnalyzer {
         }
     }
 
-    fn check_fn_body(&mut self, f: &FnDecl, sig: &FnSig, generic_bounds: &[(String, Vec<String>)]) {
+    fn check_fn_body(&mut self, f: &FnDecl, sig: &FnSig, generic_bounds: &[(String, Vec<TraitBound>)]) {
         let prev_ret = self.current_return_type.clone();
         let prev_bounds = self.current_generic_bounds.clone();
+        let prev_active = self.active_generic_bounds.clone();
         let prev_async = self.in_async_depth;
         self.in_async_depth = if f.is_async { 1 } else { 0 };
         let body_expected_ret = if f.is_async {
@@ -2392,15 +2515,26 @@ impl SemanticAnalyzer {
             sig.ret.clone()
         };
         self.current_return_type = Some(body_expected_ret.clone());
-        let mut active_bounds = HashMap::new();
+        let mut active_bounds: HashMap<String, Vec<String>> = HashMap::new();
+        let own_subst = self.fn_param_subst(f);
+        let mut active_declared: HashMap<String, Vec<TraitBound>> = HashMap::new();
         for (tp, bs) in generic_bounds {
-            let entry: &mut Vec<String> = active_bounds.entry(tp.clone()).or_default();
+            let entry: &mut Vec<TraitBound> = active_declared.entry(tp.clone()).or_default();
             for b in bs {
-                if !entry.contains(b) {
+                let already = entry.iter().any(|e| e.name == b.name && e.args == b.args);
+                if !already {
                     entry.push(b.clone());
                 }
             }
+            let ids: &mut Vec<String> = active_bounds.entry(tp.clone()).or_default();
+            for b in bs {
+                let id = self.canon_bound_identity(b, &own_subst);
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
         }
+        self.active_generic_bounds = active_declared.clone();
         self.current_generic_bounds = active_bounds;
         let prev_type_params = std::mem::take(&mut self.active_type_params);
         self.active_type_params = f.type_params.clone();
@@ -2449,6 +2583,7 @@ impl SemanticAnalyzer {
         self.in_async_depth = prev_async;
         self.current_return_type = prev_ret;
         self.current_generic_bounds = prev_bounds;
+        self.active_generic_bounds = prev_active;
         self.active_type_params = prev_type_params;
     }
 
@@ -3823,16 +3958,50 @@ impl SemanticAnalyzer {
         }
 
         if let Type::GenericParam(gp) = &inner
+            && let Some(bound_identity_subst) = self.fn_param_subst_for(gp)
             && let Some(bound_traits) = self.current_generic_bounds.get(gp).cloned()
         {
+            let gp_declared = self
+                .active_generic_bounds
+                .get(gp)
+                .cloned()
+                .unwrap_or_default();
             for tr in &bound_traits {
-                if let Some(tr_sig) = self
+                let tr_base = Self::bound_base_name(tr);
+                let Some(tr_sig) = self
                     .traits
-                    .get(tr)
+                    .get(tr_base)
                     .and_then(|td| td.methods.get(method))
                     .cloned()
+                else {
+                    continue;
+                };
                 {
                     let mut subst = HashMap::from([("Self".to_string(), inner.clone())]);
+                    // Bind the trait's type parameters from the exact
+                    // declared bound when one exists, so the method
+                    // signature is the concrete instantiation the caller
+                    // promised, not a fresh inference variable.
+                    let decl_bound = gp_declared.iter().find(|b| {
+                        let id = self.canon_bound_identity(b, &bound_identity_subst);
+                        Self::bound_base_name(&id) == tr_base
+                    });
+                    let tr_tparams: Vec<String> = self
+                        .traits
+                        .get(tr_base)
+                        .map(|d| d.type_params.clone())
+                        .unwrap_or_default();
+                    if let Some(decl) = decl_bound {
+                        let arg_params: Vec<String> =
+                            bound_identity_subst.keys().cloned().collect();
+                        for (tp, arg) in tr_tparams.iter().zip(decl.args.iter()) {
+                            let arg_ty = self.resolve_type_expr(arg, &arg_params);
+                            subst.insert(
+                                tp.clone(),
+                                arg_ty.substitute(&bound_identity_subst),
+                            );
+                        }
+                    }
                     for tp in &tr_sig.type_params {
                         subst
                             .entry(tp.clone())
@@ -4892,9 +5061,84 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Canonical exact identity of a declared bound `Trait<Args>` after
+    /// `subst` is applied to each argument type. The base trait name is
+    /// never enough when the trait is generic: `Container<Integer>` and
+    /// `Container<Boolean>` are different identities.
+    fn exact_bound_identity(
+        &mut self,
+        name: &str,
+        args: &[TypeExpr],
+        subst: &HashMap<String, Type>,
+    ) -> String {
+        let canon_name = self.resolve_target_name_in_scope(name, Span::dummy());
+        if args.is_empty() {
+            return canon_name;
+        }
+        let arg_params: Vec<String> = subst.keys().cloned().collect();
+        let parts: Vec<String> = args
+            .iter()
+            .map(|a| {
+                let arg_ty = self.resolve_type_expr(a, &arg_params);
+                self.tctx.resolve(&arg_ty.substitute(subst)).to_string()
+            })
+            .collect();
+        format!("{}<{}>", canon_name, parts.join(", "))
+    }
+
+    fn canon_bound_identity(
+        &mut self,
+        bound: &TraitBound,
+        subst: &HashMap<String, Type>,
+    ) -> String {
+        self.exact_bound_identity(&bound.name, &bound.args, subst)
+    }
+
+    /// Base trait name of a canonical bound identity.
+    fn bound_base_name(identity: &str) -> &str {
+        identity.split('<').next().unwrap_or(identity)
+    }
+
+    /// True when `target` carries an impl whose exact trait identity is
+    /// `identity`. A plain (non-generic) bound `Trait` is satisfied by
+    /// any instantiation of `Trait`; a parameterized bound
+    /// `Trait<Args>` requires the exact instantiation.
+    fn target_satisfies_bound(&self, target: &str, identity: &str) -> bool {
+        if identity.contains('<') {
+            self.trait_impl_identities
+                .contains(&(target.to_string(), identity.to_string()))
+        } else {
+            self.trait_impls
+                .iter()
+                .any(|(t, tr)| t == target && tr == identity)
+        }
+    }
+
+    /// Identity substitution for one type parameter of the function being
+    /// checked (used to canonicalize its declared bounds).
+    fn fn_param_subst_for(&self, tp: &str) -> Option<HashMap<String, Type>> {
+        if self.active_type_params.iter().any(|p| p == tp) {
+            Some(HashMap::from([(
+                tp.to_string(),
+                Type::GenericParam(tp.to_string()),
+            )]))
+        } else {
+            None
+        }
+    }
+
+    /// Substitution entries that turn this function's own type parameters
+    /// into the generic parameters seen inside its body.
+    fn fn_param_subst(&self, f: &FnDecl) -> HashMap<String, Type> {
+        f.type_params
+            .iter()
+            .map(|tp| (tp.clone(), Type::GenericParam(tp.clone())))
+            .collect()
+    }
+
     fn verify_generic_bounds(
         &mut self,
-        bounds: &[(String, Vec<String>)],
+        bounds: &[(String, Vec<TraitBound>)],
         subst: &HashMap<String, Type>,
         span: Span,
     ) {
@@ -4911,50 +5155,58 @@ impl SemanticAnalyzer {
                         .get(gp)
                         .cloned()
                         .unwrap_or_default();
-                    for tr in req_traits {
-                        if !avail.contains(tr) {
+                    for bound in req_traits {
+                        let identity = self.canon_bound_identity(bound, subst);
+                        let satisfied = avail.contains(&identity)
+                            || (!identity.contains('<')
+                                && avail
+                                    .iter()
+                                    .any(|a| Self::bound_base_name(a) == identity.as_str()));
+                        if !satisfied {
                             self.error(
                                 "E0224",
                                 "Trait bound not satisfied",
                                 format!(
                                     "Type parameter `{}` does not satisfy required trait bound `{}` for `{}`.",
-                                    gp, tr, tp
+                                    gp, identity, tp
                                 ),
                                 span,
-                                Some(&format!("Add `: {}` bound to type parameter `{}`.", tr, gp)),
+                                Some(&format!("Add `: {}` bound to type parameter `{}`.", identity, gp)),
                             );
                         }
                     }
                 }
                 Type::Record { name, .. } | Type::Choice { name, .. } => {
-                    for tr in req_traits {
-                        if !self.trait_impls.contains(&(name.clone(), tr.clone())) {
+                    for bound in req_traits {
+                        let identity = self.canon_bound_identity(bound, subst);
+                        if !self.target_satisfies_bound(name, &identity) {
                             self.error(
                                 "E0224",
                                 "Trait bound not satisfied",
                                 format!(
                                     "Type `{}` does not implement trait `{}` required by type parameter `{}`.",
-                                    name, tr, tp
+                                    name, identity, tp
                                 ),
                                 span,
-                                Some(&format!("Implement `{}` via `impl {} for {} {{ ... }}`.", tr, tr, name)),
+                                Some(&format!("Implement `{}` via `impl {} for {} {{ ... }}`.", identity, identity, name)),
                             );
                         }
                     }
                 }
                 other => {
-                    for tr in req_traits {
+                    for bound in req_traits {
+                        let identity = self.canon_bound_identity(bound, subst);
                         self.error(
                             "E0224",
                             "Trait bound not satisfied",
                             format!(
                                 "Type `{}` does not implement trait `{}` required by type parameter `{}`.",
-                                other, tr, tp
+                                other, identity, tp
                             ),
                             span,
                             Some(&format!(
                                 "Pass a record or choice type that implements `{}`, or relax bound `{}: {}`.",
-                                tr, tp, tr
+                                identity, tp, identity
                             )),
                         );
                     }
@@ -5373,6 +5625,67 @@ let _v = r3.unwrap_or(0).
              _s = render(p).\n",
         );
         assert_eq!(bad_bound.diagnostics[0].code, "E0224");
+
+        // Wrong generic trait instantiation must not satisfy a bound:
+        // `Container<Boolean>` does not satisfy `C: Container<Integer>`.
+        let wrong_inst = check_src(
+            "trait Container<T> { fn first(self) -> T. }\n\
+             Define record Box<T> with item: T End.\n\
+             impl Container<Boolean> for Box<Boolean> { fn first(self) -> Boolean { return self.item. } }\n\
+             fn get_first<C: Container<Integer>>(b: C) -> Integer { return b.first(). }\n\
+             bb = Box { item: true }.\n\
+             _s = get_first(bb).\n",
+        );
+        assert!(
+            wrong_inst
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0224" && d.message.contains("Container<Integer>")),
+            "{:?}",
+            wrong_inst.diagnostics
+        );
+
+        // Correct generic trait instantiation satisfies the bound.
+        let right_inst = check_src(
+            "trait Container<T> { fn first(self) -> T. }\n\
+             Define record Box<T> with item: T End.\n\
+             impl Container<Integer> for Box<Integer> { fn first(self) -> Integer { return self.item. } }\n\
+             fn get_first<C: Container<Integer>>(b: C) -> Integer { return b.first(). }\n\
+             bb = Box { item: 42 }.\n\
+             _s = get_first(bb).\n",
+        );
+        assert!(right_inst.diagnostics.is_empty(), "{:?}", right_inst.diagnostics);
+
+        // Two instantiations of the same trait for one record must not
+        // be accepted silently: the method table is keyed by the base
+        // receiver name, so a second `first` for `Box` is a genuine
+        // duplicate (E0226), not a silent overwrite.
+        let two_inst = check_src(
+            "trait Container<T> { fn first(self) -> T. }\n\
+             Define record Box<T> with item: T End.\n\
+             impl Container<Integer> for Box<Integer> { fn first(self) -> Integer { return self.item. } }\n\
+             impl Container<String> for Box<String> { fn first(self) -> String { return self.item. } }\n\
+             bi = Box { item: 1 }.\n\
+             bs = Box { item: \"x\" }.\n\
+             let _a: Integer = bi.first().\n\
+             let _b: String = bs.first().\n",
+        );
+        assert!(
+            two_inst
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0226")
+                && two_inst.trait_impl_identities.contains(&(
+                    "Box".to_string(),
+                    "Container<String>".to_string()
+                ))
+                && two_inst.trait_impl_identities.contains(&(
+                    "Box".to_string(),
+                    "Container<Integer>".to_string()
+                )),
+            "{:?}",
+            two_inst.diagnostics
+        );
 
         // Match where all arms are guarded requires an unguarded catch-all -> E0222
         let guarded_non_exhaustive = check_src(

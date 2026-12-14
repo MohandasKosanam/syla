@@ -3,6 +3,35 @@
 use syla_ast::*;
 
 /// Formats a parsed SYLA program using canonical 4-space indentation.
+fn type_expr_name(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { name, generics, .. } => {
+            if generics.is_empty() {
+                name.clone()
+            } else {
+                let gs: Vec<String> = generics.iter().map(type_expr_name).collect();
+                format!("{}<{}>", name, gs.join(", "))
+            }
+        }
+        TypeExpr::Reference { mutable, inner, .. } => {
+            if *mutable {
+                format!("&mut {}", type_expr_name(inner))
+            } else {
+                format!("&{}", type_expr_name(inner))
+            }
+        }
+        TypeExpr::Tuple { elements, .. } => {
+            let es: Vec<String> = elements.iter().map(type_expr_name).collect();
+            format!("({})", es.join(", "))
+        }
+        TypeExpr::Function { params, ret, .. } => {
+            let ps: Vec<String> = params.iter().map(type_expr_name).collect();
+            format!("fn({}) -> {}", ps.join(", "), type_expr_name(ret))
+        }
+        TypeExpr::Unit(_) => "Unit".to_string(),
+    }
+}
+
 pub fn format_program(program: &Program) -> String {
     format_program_with_indent(program, "    ")
 }
@@ -624,13 +653,27 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
         }
         StmtKind::ImplBlock {
             trait_name,
+            trait_args,
             target,
+            target_args,
             methods,
         } => {
-            if let Some(tr) = trait_name {
-                out.push_str(&format!("{}impl {} for {} {{\n", pad, tr, target));
+            let targs = if trait_args.is_empty() {
+                String::new()
             } else {
-                out.push_str(&format!("{}impl {} {{\n", pad, target));
+                let gs: Vec<String> = trait_args.iter().map(type_expr_name).collect();
+                format!("<{}>", gs.join(", "))
+            };
+            let aargs = if target_args.is_empty() {
+                String::new()
+            } else {
+                let gs: Vec<String> = target_args.iter().map(type_expr_name).collect();
+                format!("<{}>", gs.join(", "))
+            };
+            if let Some(tr) = trait_name {
+                out.push_str(&format!("{}impl {}{} for {}{} {{\n", pad, tr, targs, target, aargs));
+            } else {
+                out.push_str(&format!("{}impl {}{} {{\n", pad, target, aargs));
             }
             for (i, m) in methods.iter().enumerate() {
                 if i > 0 {

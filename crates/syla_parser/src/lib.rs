@@ -2023,16 +2023,47 @@ impl<'a> Parser<'a> {
 
     fn parse_impl_block(&mut self, start: Span) -> Option<Stmt> {
         self.advance(); // impl
+        if self.eat(&TokenKind::Lt) {
+            // `impl<T> Trait<T> for Type<T>` declarations are not supported:
+            // generic implementations must name concrete type arguments
+            // (`impl Trait<Integer> for Box<Integer>`).
+            let mut params = Vec::new();
+            while !self.is_eof() && !matches!(self.peek(), TokenKind::Gt) {
+                if let Some(p) = self.expect_ident("type parameter") {
+                    params.push(p);
+                } else {
+                    break;
+                }
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            let _ = self.expect_token(TokenKind::Gt, "`>`");
+            self.error(
+                "E0104",
+                "Generic `impl<T>` declarations are not supported",
+                "Generic type parameters on `impl` blocks are not supported. Use a concrete instantiation such as `impl Container<Integer> for Box<Integer>`.",
+                start.merge(self.peek_span()),
+                Some(&format!(
+                    "For example: `impl Container<Integer> for Box<Integer> {{ ... }}` (type parameters `<{}>` cannot be declared on `impl`).",
+                    params.join(", ")
+                )),
+            );
+            // Recover by parsing the remainder as a concrete impl if present.
+            return self.parse_impl_body(start);
+        }
         self.parse_impl_body(start)
     }
 
     fn parse_impl_body(&mut self, start: Span) -> Option<Stmt> {
         let first = self.expect_ident("trait or type name")?;
-        let (trait_name, target) = if self.eat(&TokenKind::KwFor) {
+        let first_args = self.parse_impl_type_args();
+        let (trait_name, trait_args, target, target_args) = if self.eat(&TokenKind::KwFor) {
             let tgt = self.expect_ident("target type name")?;
-            (Some(first), tgt)
+            let tgt_args = self.parse_impl_type_args();
+            (Some(first), first_args, tgt, tgt_args)
         } else {
-            (None, first)
+            (None, Vec::new(), first, first_args)
         };
         let use_braces = self.eat(&TokenKind::LBrace);
         if !use_braces {
@@ -2072,7 +2103,9 @@ impl<'a> Parser<'a> {
         Some(Stmt {
             kind: StmtKind::ImplBlock {
                 trait_name,
+                trait_args,
                 target,
+                target_args,
                 methods,
             },
             span: start.merge(self.peek_span()),
@@ -2315,13 +2348,7 @@ impl<'a> Parser<'a> {
             while !self.is_eof() && !matches!(self.peek(), TokenKind::Gt) {
                 if let Some(p) = self.expect_ident("type parameter") {
                     if self.eat(&TokenKind::Colon) {
-                        let mut pbounds = Vec::new();
-                        while let Some(b) = self.expect_ident("trait bound") {
-                            pbounds.push(b);
-                            if !self.eat(&TokenKind::Plus) {
-                                break;
-                            }
-                        }
+                        let pbounds = self.parse_bound_list_types();
                         if !pbounds.is_empty() {
                             bounds.push((p.clone(), pbounds));
                         }
@@ -2339,6 +2366,52 @@ impl<'a> Parser<'a> {
         (params, bounds)
     }
 
+    /// Parses `Trait + Trait<Arg>` as one bound, keeping the exact type
+    /// arguments. The bound identity is `Trait<Arg>` in canonical form.
+    fn parse_bound_list_types(&mut self) -> Vec<TraitBound> {
+        let mut pbounds = Vec::new();
+        while let Some(b) = self.expect_ident("trait bound") {
+            let bspan = self.peek_span();
+            let mut args = Vec::new();
+            if self.eat(&TokenKind::Lt) {
+                while !self.is_eof() && !matches!(self.peek(), TokenKind::Gt) {
+                    match self.parse_type_expr() {
+                        Some(a) => args.push(a),
+                        None => break,
+                    }
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                let _ = self.expect_token(TokenKind::Gt, "`>`");
+            }
+            pbounds.push(TraitBound { name: b, args, span: bspan });
+            if !self.eat(&TokenKind::Plus) {
+                break;
+            }
+        }
+        pbounds
+    }
+
+    /// Parses `<Type, Type>` type arguments after an `impl` name. Returns
+    /// an empty vector when no `<` follows.
+    fn parse_impl_type_args(&mut self) -> Vec<TypeExpr> {
+        let mut args = Vec::new();
+        if self.eat(&TokenKind::Lt) {
+            while !self.is_eof() && !matches!(self.peek(), TokenKind::Gt) {
+                match self.parse_type_expr() {
+                    Some(a) => args.push(a),
+                    None => break,
+                }
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            let _ = self.expect_token(TokenKind::Gt, "`>`");
+        }
+        args
+    }
+
     fn parse_where_bounds(&mut self, bounds: &mut GenericBounds) {
         if !self.check_ident_ci("where") {
             return;
@@ -2354,17 +2427,11 @@ impl<'a> Parser<'a> {
             if !self.eat(&TokenKind::Colon) {
                 break;
             }
-            let mut tbounds = Vec::new();
-            while let Some(b) = self.expect_ident("trait bound") {
-                tbounds.push(b);
-                if !self.eat(&TokenKind::Plus) {
-                    break;
-                }
-            }
+            let tbounds = self.parse_bound_list_types();
             if !tbounds.is_empty() {
                 if let Some((_, existing)) = bounds.iter_mut().find(|(p, _)| p == &tp) {
                     for tb in tbounds {
-                        if !existing.contains(&tb) {
+                        if !existing.iter().any(|e| e.name == tb.name && e.args == tb.args) {
                             existing.push(tb);
                         }
                     }

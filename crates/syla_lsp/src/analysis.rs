@@ -1519,6 +1519,7 @@ impl SymbolIndex {
                     trait_name,
                     target,
                     methods,
+                    ..
                 } => {
                     if let Some(tr) = trait_name {
                         let pair = (tr.clone(), target.clone());
@@ -2396,7 +2397,7 @@ impl<'a> ResolveCtx<'a> {
                 }
                 None
             }
-            StmtKind::ImplBlock { trait_name, target, methods } => {
+            StmtKind::ImplBlock { trait_name, target, methods, .. } => {
                 if let Some(tr) = trait_name
                     && let Some(tspan) =
                         find_decl_name_span(&self.analysis.primary_tokens, stmt.span, tr, &["impl", "implement", "trait"])

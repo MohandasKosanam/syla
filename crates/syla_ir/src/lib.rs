@@ -244,17 +244,24 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
             StmtKind::ImplBlock {
                 trait_name,
                 target,
+                target_args,
                 methods,
+                ..
             } => {
                 let canon_target = checked
                     .resolved_symbols
                     .get(&(stmt.span.file_id.0, stmt.span.start, stmt.span.end))
                     .map(String::as_str)
                     .unwrap_or(target.as_str());
+                // Method functions are mangled `{Type}::{method}` where the
+                // type name is the runtime record/choice name (type arguments
+                // are a static instantiation detail of the impl header).
+                let concrete_target = canon_target.to_string();
+                let _ = &target_args;
                 let mut seen_methods = HashSet::new();
                 for m in methods {
                     seen_methods.insert(m.name.clone());
-                    let mangled = format!("{}::{}", canon_target, m.name);
+                    let mangled = format!("{}::{}", concrete_target, m.name);
                     let ir_fn = if m.is_async {
                         builder.lower_async_function(&mangled, &m.params, &[], &m.body)
                     } else {
@@ -267,7 +274,7 @@ pub fn lower(checked: &CheckedProgram) -> IrModule {
                 {
                     for dm in defaults {
                         if !seen_methods.contains(&dm.name) {
-                            let mangled = format!("{}::{}", canon_target, dm.name);
+                            let mangled = format!("{}::{}", concrete_target, dm.name);
                             let ir_fn = if dm.is_async {
                                 builder.lower_async_function(&mangled, &dm.params, &[], &dm.body)
                             } else {
@@ -658,6 +665,28 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         }
     }
 
+    /// Drop every live owned binding of every open scope before a `return`.
+    /// A natural fallthrough runs `emit_scope_drops` at the end of the body;
+    /// an explicit `return` leaves its scopes early, so it must release the
+    /// same locals here or the C99 refcount never reaches zero. `keep` is the
+    /// register that carries the returned value: its ownership transfers to
+    /// the caller, so it is not released.
+    fn emit_return_drops(&mut self, keep: Option<Reg>) {
+        let mut drops: Vec<Reg> = Vec::new();
+        for regs in self.owned_regs_stack.iter().rev() {
+            for (r, is_copy) in regs.iter().rev() {
+                if !*is_copy && !drops.contains(r) {
+                    drops.push(*r);
+                }
+            }
+        }
+        for r in drops {
+            if Some(r) != keep {
+                self.emit(IrInstr::Drop { reg: r });
+            }
+        }
+    }
+
     fn bind_var(&mut self, name: String, reg: Reg, track_drop: bool) {
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name, reg);
@@ -872,6 +901,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 } else {
                     opt_expr.as_ref().map(|e| self.lower_expr(e))
                 };
+                self.emit_return_drops(r);
                 self.terminate(Terminator::Return(r));
                 let dead_bb = self.new_block();
                 self.cur_bb = dead_bb;

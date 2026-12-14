@@ -1890,6 +1890,7 @@ pub fn compute_document_symbols(analysis: &DocumentAnalysis) -> JsonValue {
                 trait_name,
                 target,
                 methods,
+                ..
             } => {
                 let label = match trait_name {
                     Some(tr) => format!("impl {} for {}", tr, target),

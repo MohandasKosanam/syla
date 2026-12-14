@@ -85,8 +85,18 @@ pub struct ChoiceVariant {
     pub span: Span,
 }
 
-/// Optional per-type-parameter trait bounds: `(type_param, [TraitA, TraitB])`.
-pub type GenericBounds = Vec<(String, Vec<String>)>;
+/// One trait bound in a generic declaration. `args` keeps the declared type
+/// arguments (`Container<Integer>`); it is empty for a plain `Container`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitBound {
+    pub name: String,
+    pub args: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+/// Optional per-type-parameter trait bounds:
+/// `(type_param, [TraitA, TraitB<Arg>])`.
+pub type GenericBounds = Vec<(String, Vec<TraitBound>)>;
 
 /// Method signature or default implementation declared inside a `trait` / `Define trait` block.
 #[derive(Debug, Clone, PartialEq)]
@@ -228,7 +238,9 @@ pub enum StmtKind {
     },
     ImplBlock {
         trait_name: Option<String>,
+        trait_args: Vec<TypeExpr>,
         target: String,
+        target_args: Vec<TypeExpr>,
         methods: Vec<FnDecl>,
     },
     Yield(Expr),
