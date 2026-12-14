@@ -167,3 +167,59 @@ cold 1.295 s, warm 0.213 s — warm is 6.1× faster and the output is byte-ident
 - **Remote Push**: Local commits (`14` commits ahead of `origin/syle-autonomous-correction`) remain unpushed per `AGENTS.md` ("Never push to a remote without explicit authorization.").
 - **Native PE Timestamp Non-Determinism**: Stage 2 (`78859f77...`) and Stage 3 (`a704510d...`) Windows PE binaries differ in COFF timestamps despite byte-identical Stage 2/3 generated C (`eadc9f29...`).
 - **Scope Honesty**: Combined `1cc4bd6` passes `cargo check` and `cargo clippy`, while full combined workspace tests, release build, and 81-case bootstrap remain pending execution on `1cc4bd6`. M4 remains `IN_PROGRESS` until `task-830` finishes cleanly, M4 is merged onto `1cc4bd6` without regressing M5/M6, and all 4 gates pass together.
+
+---
+
+## Current Milestone Qualification (2026-12-14, branch `syle-autonomous-correction`)
+
+**Checkpoints in this segment:** `c582f36` (Stage 0 exact generic trait
+identity, IR return drops), `e0e4384` (C99 refcount reclamation with
+owned/borrowed call results), `b185bfa` (SYLA/0 generic trait impls + corpus).
+All are local; nothing was pushed, merged, tagged or published.
+
+### Verified on this tree
+
+| Item | Result |
+| --- | --- |
+| `syla check selfhost/syla0/compiler.syla` (release) | pass |
+| `cargo check --workspace --locked` | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass, 0 warnings |
+| `cargo build --release --locked --bin syla` | pass |
+| Stage 1 (from this `compiler.syla`) | 29,209,088 bytes, 1,342,886 ms |
+| Corpus conformance Stage 1 | **84/84** (51 PASS, 33 PASS(reject)), exit 0 |
+| Stage 2 conformance | **84/84**, exit 0 |
+| Stage 2 vs Stage 3 generated C | identical, 3,467,015 bytes, `sha256 2f4ecef8c8d89aa90ef8f1631f9b128bba7ffe15470f9be5c461ac3d827b132e` |
+| `c99_reclamation` | 3/3 (churn, owned call results, ceiling) |
+| `reactive` / `async_executor` / `m4_cross_backend` | 7/7 / 4/4 / 3/3 |
+| `structured_concurrency` / `bounded_channels` / `text_semantics` / `console_io` | 7/7 / 7/7 / 8/8 / 4/4 |
+
+Heap-pressure probe: live bytes at exit fell from **22,960,048** to about
+**720,000** over 20,000 iterations. The new call-result test runs a
+200,000-iteration loop that allocates a fresh string per iteration under a
+2 MB live-byte ceiling, and a companion case proves the ceiling still fires
+for a program that retains every value.
+
+### Ownership model in the C99 backend (current)
+
+- Every named call result is owned only when the callee provably returns a
+  value it allocated: a fixpoint over the IR that excludes parameter aliases
+  and field reads. A verified builtin list (`to_string`, `range`,
+  `text::join`, `text::replace`, `text::chars`, `text::split_once`,
+  `sys::read_line*`, `Map::new`, `Set::new`, `Some`/`Ok`/`Err`, ...) is
+  owned. Methods, dynamic calls, externs, `Spawn`, `Await` and async state
+  machines stay borrowed.
+- Owned registers are released on overwrite, at loop back edges, at explicit
+  `return` (IR `emit_return_drops`) and by a conservative frame sweep at
+  return for functions that make only owned calls. The sweep is skipped for
+  async state machines and for frames that call concurrency, task-scope or
+  signal builtins.
+- Known limitation: a call result from a borrowed callee that is discarded
+  inside a hot loop still leaks (deliberate: correctness before reclamation).
+
+### Still open
+
+- Isolated Stage 4 (no Stage 0 on `PATH`) independence check not re-run after
+  these edits.
+- Full `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast` was
+  started after the accepted fix; its result is not recorded here.
+- `impl<T> ...` generic impl blocks remain unsupported and are reported.
