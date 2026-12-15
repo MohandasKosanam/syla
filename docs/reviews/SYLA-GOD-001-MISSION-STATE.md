@@ -412,3 +412,13 @@ for a program that retains every value.
 - Remaining: P1-03–P1-05, release packaging/security, then P2 /
   Phase A–R; the next GOD objective is the remaining runtime
   memory-lifetime and generic-semantics qualification.
+- Final CI confirmation: GitHub Actions run `49578683988` for commit
+  `12eff6e` completed with conclusion `success`: `ubuntu-latest`,
+  `windows-latest`, `macos-latest`, `Self-Host Bootstrap (ubuntu-latest)`
+  and `Self-Host Bootstrap (macos-latest)` all passed. Run
+  `49575951859` (commit `3cd7082`) had Ubuntu and Windows green, but its
+  `macos-latest` job was cancelled before a runner was assigned; the
+  check-run annotation says "The job was not acquired by Runner of type
+  hosted even after multiple attempts" with a GitHub notice about macOS
+  arm64 runner capacity. Commit `eada690` only adds the four live-site
+  screenshots under `docs/reviews/web-qualification/`.
