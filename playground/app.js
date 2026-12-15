@@ -26,94 +26,104 @@
     lastResult: null,
     lastC: "",
     highlightSeq: 0,
-    stdinLines: []
+    activeExampleId: null
   };
 
   function el(id) { return document.getElementById(id); }
   function escapeHtml(s) {
-    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\"/g, "&quot;");
   }
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+  function prefersReducedMotion() {
+    try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { return false; }
+  }
+
+  /* Resolve a site-root asset from the app.js script URL so pages work both at
+     the domain root and under a repository subpath (GitHub Pages /syla/). */
+  function scriptBase() {
+    try {
+      var scripts = document.querySelectorAll('script[src$="app.js"]');
+      for (var i = 0; i < scripts.length; i++) {
+        if (scripts[i].src) return new URL("./", scripts[i].src).href;
+      }
+    } catch (e) { /* ignore */ }
+    return new URL("./", window.location.href).href;
+  }
+  function siteAsset(name) {
+    try { return new URL(name, scriptBase()).href; } catch (e) { return name; }
+  }
 
   /* ---------------- theme ---------------- */
+  var THEME_SYSTEM_DARK = null;
+  function systemDark() {
+    try { return window.matchMedia("(prefers-color-scheme: dark)").matches; } catch (e) { return false; }
+  }
+  function themePref() {
+    try { return localStorage.getItem(THEME_KEY) || "auto"; } catch (e) { return "auto"; }
+  }
   function applyTheme(pref) {
+    pref = pref === "light" || pref === "dark" ? pref : "auto";
+    var dark = pref === "dark" || (pref === "auto" && systemDark());
     var root = document.documentElement;
-    var dark = pref === "dark" ||
-      (pref !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    if (pref === "light" || pref === "dark") root.setAttribute("data-theme", pref);
-    else root.removeAttribute("data-theme");
+    root.setAttribute("data-theme", dark ? "dark" : "light");
+    root.setAttribute("data-theme-pref", pref);
+    document.querySelectorAll("select[data-theme-select]").forEach(function (sel) {
+      if (sel.value !== pref) sel.value = pref;
+    });
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", dark ? "#101820" : "#f7f8fa");
     var label = el("theme-label");
     if (label) label.textContent = dark ? "Light" : "Dark";
     return dark ? "dark" : "light";
   }
   function initTheme() {
-    var saved = null;
-    try { saved = localStorage.getItem(THEME_KEY); } catch (e) { /* ignore */ }
-    applyTheme(saved || "auto");
+    applyTheme(themePref());
+    document.querySelectorAll("select[data-theme-select]").forEach(function (sel) {
+      sel.addEventListener("change", function () {
+        var pref = sel.value;
+        try { localStorage.setItem(THEME_KEY, pref); } catch (e) { /* ignore */ }
+        applyTheme(pref);
+      });
+    });
+    try {
+      THEME_SYSTEM_DARK = window.matchMedia("(prefers-color-scheme: dark)");
+      var onChange = function () { if (themePref() === "auto") applyTheme("auto"); };
+      if (THEME_SYSTEM_DARK.addEventListener) THEME_SYSTEM_DARK.addEventListener("change", onChange);
+      else if (THEME_SYSTEM_DARK.addListener) THEME_SYSTEM_DARK.addListener(onChange);
+    } catch (e) { /* ignore */ }
+    // legacy toggle button on older pages
     var btn = el("theme-toggle");
     if (btn) btn.addEventListener("click", function () {
       var cur = document.documentElement.getAttribute("data-theme");
-      var isDark = cur === "dark" ||
-        (!cur && window.matchMedia("(prefers-color-scheme: dark)").matches);
-      var next = isDark ? "light" : "dark";
+      var next = cur === "dark" ? "light" : "dark";
       try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
       applyTheme(next);
     });
   }
 
-  /* ---------------- status / alert ---------------- */
-  function setStatus(text, kind) {
-    var s = el("play-status");
-    if (!s) return;
-    s.textContent = text;
-    s.className = "status-text" + (kind ? " " + kind : "");
-  }
-  function showAlert(msg) {
-    var a = el("playground-alert");
-    if (!a) return;
-    if (!msg) { a.hidden = true; a.textContent = ""; return; }
-    a.hidden = false;
-    a.textContent = msg;
-  }
-  function setBusy(busy) {
-    state.busy = busy;
-    ["btn-run", "btn-check", "btn-format", "btn-reset", "btn-copy", "btn-save"].forEach(function (id) {
-      var b = el(id); if (b) b.disabled = busy;
+  /* ---------------- header navigation ---------------- */
+  function initNav() {
+    var btn = el("nav-toggle");
+    var links = el("nav-links");
+    if (!btn || !links) return;
+    function setOpen(open) {
+      links.classList.toggle("open", open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      btn.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
+    }
+    btn.addEventListener("click", function () { setOpen(!links.classList.contains("open")); });
+    links.addEventListener("click", function (e) {
+      if (e.target && e.target.tagName === "A") setOpen(false);
     });
-    var ex = el("example-select"); if (ex) ex.disabled = busy;
-    var cancel = el("btn-cancel"); if (cancel) cancel.disabled = !busy;
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && links.classList.contains("open")) { setOpen(false); btn.focus(); }
+    });
+    window.addEventListener("resize", function () { if (window.innerWidth > 920) setOpen(false); });
   }
 
-  /* ---------------- editor: lines, highlight, cursor ---------------- */
-  function editorEl() { return el("code-editor"); }
-  function updateLineNumbers() {
-    var ed = editorEl(); var ln = el("line-numbers");
-    if (!ed || !ln) return;
-    var count = ed.value.split("\n").length;
-    var html = "";
-    for (var i = 1; i <= count; i++) html += i + "<br>";
-    ln.innerHTML = html;
-    syncScroll();
-  }
-  function syncScroll() {
-    var ed = editorEl();
-    if (!ed) return;
-    var hl = el("highlight-layer");
-    var ln = el("line-numbers");
-    if (hl) { hl.scrollTop = ed.scrollTop; hl.scrollLeft = ed.scrollLeft; }
-    if (ln) ln.scrollTop = ed.scrollTop;
-  }
-  function updateCursorMeta() {
-    var ed = editorEl(); var meta = el("editor-meta");
-    if (!ed || !meta) return;
-    var upTo = ed.value.slice(0, ed.selectionStart || 0);
-    var line = upTo.split("\n").length;
-    var lines = ed.value.split("\n").length;
-    meta.textContent = lines + (lines === 1 ? " line" : " lines") + " · line " + line;
-  }
-
+  /* ---------------- syntax highlighting ---------------- */
   var KEYWORDS = {};
-  ("Edition Let Set Calculate Yield Print If Then Else While For Repeat Do End Return Break Continue Define fn Struct Enum Impl Match Case Use Import Module Require Extend Extern Test Assert Mut Const Spawn Await And Or Not as be from to inclusive given returning with trait choice record impl where loop each in is mutably borrow own public private async await true false nothing").split(" ").forEach(function (w) { KEYWORDS[w] = true; });
+  ("Edition Let Set Calculate Yield Print If Then Else While For Repeat Do End Return Break Continue Define fn Struct Enum Impl Match Case Use Import Module Require Extend Extern Test Assert Mut Const Spawn Await And Or Not as be from to inclusive given returning with trait choice record impl where loop each in is mutably borrow own public private async await true false nothing To given by".split(" ")).forEach(function (w) { KEYWORDS[w] = true; });
 
   // Display-only fallback highlighter (worker token spans are preferred).
   // This never affects compilation semantics.
@@ -131,6 +141,307 @@
       } else out += escapeHtml(m[0]);
     }
     return out;
+  }
+
+  function highlightStaticBlocks() {
+    document.querySelectorAll("[data-highlight] code, .inline-code code").forEach(function (code) {
+      if (code.closest("#highlight-layer")) return;
+      var src = code.textContent;
+      code.innerHTML = fallbackHighlight(src);
+    });
+  }
+
+  function addCopyButtons() {
+    document.querySelectorAll(".code-block, .code-window, .code-window-output").forEach(function (block) {
+      if (block.querySelector(".code-copy")) return;
+      var pre = block.querySelector("pre");
+      if (!pre) return;
+      var target = block.querySelector(".code-block-head") || block.querySelector(".code-window-bar") || block.querySelector(".code-window-output");
+      if (!target) return;
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "code-copy";
+      btn.textContent = "Copy";
+      btn.setAttribute("aria-label", "Copy code to clipboard");
+      btn.addEventListener("click", function () {
+        var text = (pre.querySelector("code") || pre).textContent;
+        function done(ok) {
+          btn.textContent = ok ? "Copied" : "Copy failed";
+          btn.classList.toggle("copied", ok);
+          setTimeout(function () { btn.textContent = "Copy"; btn.classList.remove("copied"); }, 1600);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+        } else { done(false); }
+      });
+      target.appendChild(btn);
+    });
+  }
+
+  /* ---------------- homepage: expression demonstration ---------------- */
+  // Every snippet and output below was compiled and executed with the SYLA
+  // 1.0.0 toolchain (Edition 2026). Each computes 500 * 4 = 2000.
+  var EXPR_DEMOS = [
+    {
+      key: "english",
+      label: "Controlled English",
+      source: "Edition 2026.\n\nLet price be 500.\nLet quantity be 4.\nCalculate total as price multiplied by quantity.\nYield total.",
+      output: "2000"
+    },
+    {
+      key: "conventional",
+      label: "Conventional",
+      source: "Edition 2026.\n\nprice = 500.\nquantity = 4.\ntotal = price * quantity.\nYield total.",
+      output: "2000"
+    },
+    {
+      key: "math",
+      label: "Mathematical",
+      source: "Edition 2026.\n\nLet price be 500.\nLet quantity be 4.\nYield price times quantity.",
+      output: "2000"
+    },
+    {
+      key: "hybrid",
+      label: "Hybrid",
+      source: "Edition 2026.\n\nLet price be 500.\nqty = 4.\nYield if price > 0 then price times qty else 0.",
+      output: "2000"
+    }
+  ];
+  var exprIndex = 0;
+  function renderExprSource(source) {
+    var code = el("expr-code");
+    if (!code) return;
+    var lines = source.split("\n");
+    code.innerHTML = lines.map(function (line) {
+      return '<span class="line">' + (line ? fallbackHighlight(line) : " ") + "</span>";
+    }).join("");
+  }
+  function showExpr(index, animate) {
+    var demo = EXPR_DEMOS[index];
+    if (!demo) return;
+    exprIndex = index;
+    document.querySelectorAll(".expr-tab").forEach(function (b) {
+      var on = b.dataset.expr === demo.key;
+      b.setAttribute("aria-selected", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
+    });
+    var panel = el("expr-panel");
+    var outVal = el("expr-output-value");
+    function commit() {
+      renderExprSource(demo.source);
+      if (outVal) outVal.textContent = demo.output;
+      var accepted = el("expr-input-style");
+      if (accepted) accepted.textContent = demo.label;
+    }
+    if (animate && panel && !prefersReducedMotion()) {
+      panel.classList.remove("transforming");
+      void panel.offsetWidth;
+      if (outVal) outVal.textContent = "…";
+      panel.classList.add("transforming");
+      setTimeout(function () { commit(); panel.classList.remove("transforming"); }, 420);
+    } else {
+      commit();
+    }
+  }
+  function initExpressionDemo() {
+    var wrap = el("expr-demo");
+    if (!wrap) return;
+    var tabs = Array.prototype.slice.call(wrap.querySelectorAll(".expr-tab"));
+    tabs.forEach(function (btn, idx) {
+      btn.addEventListener("click", function () { showExpr(idx, true); });
+      btn.addEventListener("keydown", function (e) {
+        var next = null;
+        if (e.key === "ArrowRight") next = tabs[(idx + 1) % tabs.length];
+        else if (e.key === "ArrowLeft") next = tabs[(idx - 1 + tabs.length) % tabs.length];
+        if (next) { next.focus(); showExpr(tabs.indexOf(next), true); e.preventDefault(); }
+      });
+    });
+    showExpr(0, false);
+    var transformBtn = el("expr-transform");
+    if (transformBtn) transformBtn.addEventListener("click", function () {
+      showExpr((exprIndex + 1) % EXPR_DEMOS.length, true);
+    });
+    // One restrained, one-time transformation when the section first becomes
+    // visible (never required to read the content).
+    if ("IntersectionObserver" in window && !prefersReducedMotion()) {
+      var seen = false;
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting && !seen) {
+            seen = true;
+            setTimeout(function () { showExpr(1, true); }, 600);
+            io.disconnect();
+          }
+        });
+      }, { threshold: 0.35 });
+      io.observe(wrap);
+    }
+  }
+
+  /* ---------------- homepage: compiler pipeline visualisation ---------------- */
+  function initPipeline() {
+    var strip = el("pipeline");
+    if (!strip) return;
+    var steps = Array.prototype.slice.call(strip.querySelectorAll(".pipeline-step"));
+    if (!steps.length) return;
+    function activateAll() { steps.forEach(function (s) { s.classList.add("active"); }); }
+    if (prefersReducedMotion() || !("IntersectionObserver" in window)) { activateAll(); return; }
+    steps.forEach(function (s) { s.classList.remove("active"); });
+    var started = false;
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting || started) return;
+        started = true;
+        io.disconnect();
+        steps.forEach(function (step, i) {
+          setTimeout(function () { step.classList.add("active"); }, 180 * i);
+        });
+      });
+    }, { threshold: 0.4 });
+    io.observe(strip);
+  }
+
+  /* ---------------- documentation / learn helpers ---------------- */
+  function slugify(text) {
+    return String(text).toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  }
+  function initDocLinks() {
+    document.querySelectorAll(".docs-content h2, .docs-content h3").forEach(function (h) {
+      if (!h.id) h.id = slugify(h.textContent);
+      if (h.querySelector(".heading-anchor")) return;
+      var a = document.createElement("a");
+      a.className = "heading-anchor";
+      a.href = "#" + h.id;
+      a.setAttribute("aria-label", "Link to section: " + h.textContent.trim());
+      a.textContent = "#";
+      h.appendChild(a);
+    });
+    var sidebarDetails = el("docs-sidebar-details");
+    if (sidebarDetails && window.innerWidth <= 860) sidebarDetails.removeAttribute("open");
+  }
+  function initDocsSearch() {
+    var input = el("docs-search");
+    if (!input) return;
+    var out = el("docs-search-results");
+    var sections = Array.prototype.slice.call(document.querySelectorAll("[data-searchable]"));
+    if (!sections.length) return;
+    input.addEventListener("input", function () {
+      var q = input.value.trim().toLowerCase();
+      var hits = [];
+      sections.forEach(function (s) {
+        var hit = !q || s.textContent.toLowerCase().indexOf(q) !== -1;
+        s.style.display = hit ? "" : "none";
+        if (hit && q) {
+          var h = s.querySelector("h2, h3, h1");
+          if (h && h.id) hits.push({ id: h.id, label: h.textContent.replace(/#$/, "").trim() });
+        }
+      });
+      if (!out) return;
+      out.textContent = "";
+      if (!q) return;
+      if (!hits.length) { out.textContent = "No matching sections."; return; }
+      var ul = document.createElement("ul");
+      hits.slice(0, 8).forEach(function (hit) {
+        var li = document.createElement("li");
+        var a = document.createElement("a");
+        a.href = "#" + hit.id;
+        a.textContent = hit.label;
+        li.appendChild(a);
+        ul.appendChild(li);
+      });
+      out.appendChild(document.createTextNode(hits.length + (hits.length === 1 ? " matching section" : " matching sections")));
+      out.appendChild(ul);
+    });
+  }
+  function initLearnNavSelect() {
+    var sel = el("learn-nav-select");
+    if (!sel) return;
+    sel.addEventListener("change", function () {
+      var t = document.getElementById(sel.value);
+      if (t) { t.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" }); }
+    });
+  }
+  function initSectionSpy() {
+    var links = Array.prototype.slice.call(document.querySelectorAll(".docs-sidebar nav a[href^='#'], .docs-toc a[href^='#']"));
+    if (!links.length || !("IntersectionObserver" in window)) return;
+    var map = {};
+    links.forEach(function (a) { map[a.getAttribute("href").slice(1)] = a; });
+    var targets = Object.keys(map).map(function (id) { return document.getElementById(id); }).filter(Boolean);
+    if (!targets.length) return;
+    function setActive(id) {
+      links.forEach(function (a) {
+        var on = a.getAttribute("href") === "#" + id;
+        a.classList.toggle("active", on);
+        if (on) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current");
+      });
+    }
+    var io = new IntersectionObserver(function (entries) {
+      var visible = entries.filter(function (e) { return e.isIntersecting; });
+      if (visible.length) setActive(visible[0].target.id);
+    }, { rootMargin: "-72px 0px -70% 0px", threshold: 0 });
+    targets.forEach(function (t) { io.observe(t); });
+  }
+
+  /* ---------------- playground: status / alert ---------------- */
+  function setStatus(text, kind) {
+    var s = el("play-status");
+    if (!s) return;
+    s.textContent = text;
+    s.className = "status-text" + (kind ? " " + kind : "");
+  }
+  function showAlert(msg) {
+    var a = el("playground-alert");
+    if (!a) return;
+    if (!msg) { a.hidden = true; a.textContent = ""; return; }
+    a.hidden = false;
+    a.textContent = msg;
+  }
+  function setBusy(busy) {
+    state.busy = busy;
+    ["btn-run", "btn-check", "btn-format", "btn-reset", "btn-copy", "btn-save", "btn-examples"].forEach(function (id) {
+      var b = el(id); if (b) b.disabled = busy;
+    });
+    var ex = el("example-select"); if (ex) ex.disabled = busy;
+    var cancel = el("btn-cancel"); if (cancel) cancel.disabled = !busy;
+  }
+
+  /* ---------------- playground: editor ---------------- */
+  function editorEl() { return el("code-editor"); }
+  function updateLineNumbers() {
+    var ed = editorEl(); var ln = el("line-numbers");
+    if (!ed || !ln) return;
+    var count = ed.value.split("\n").length;
+    var html = "";
+    for (var i = 1; i <= count; i++) html += i + (i < count ? "<br>" : "");
+    ln.innerHTML = html;
+    syncScroll();
+  }
+  function syncScroll() {
+    var ed = editorEl();
+    if (!ed) return;
+    var hl = el("highlight-layer");
+    var ln = el("line-numbers");
+    if (hl) { hl.scrollTop = ed.scrollTop; hl.scrollLeft = ed.scrollLeft; }
+    if (ln) ln.scrollTop = ed.scrollTop;
+    updateActiveLine();
+  }
+  function updateActiveLine() {
+    var ed = editorEl(); var bar = el("editor-active-line");
+    if (!ed || !bar) return;
+    var upTo = ed.value.slice(0, ed.selectionStart || 0);
+    var line = upTo.split("\n").length;
+    bar.style.top = (14 + (line - 1) * 22 - ed.scrollTop) + "px";
+  }
+  function updateCursorMeta() {
+    var ed = editorEl(); var meta = el("editor-meta");
+    if (!ed || !meta) return;
+    var upTo = ed.value.slice(0, ed.selectionStart || 0);
+    var parts = upTo.split("\n");
+    var line = parts.length;
+    var col = parts[parts.length - 1].length + 1;
+    var lines = ed.value.split("\n").length;
+    meta.textContent = lines + (lines === 1 ? " line" : " lines") + " · Ln " + line + ", Col " + col;
+    updateActiveLine();
   }
 
   function byteToIndexMap(source) {
@@ -210,7 +521,6 @@
     "  }",
     "  return loadPromise;",
     "}",
-    "function freshView(ptr, len) { return new Uint8Array(compilerCtx.memory.buffer, ptr, len); }",
     "function callCompiler(fn, reqObj) {",
     "  const data = new TextEncoder().encode(JSON.stringify(reqObj));",
     "  const cap = compilerCtx.syla_input_capacity();",
@@ -290,20 +600,10 @@
   ].join("\n");
 
   function compilerUrl() {
-    // The compiler asset lives at the site root. Pages under learn/, docs/,
-    // downloads/ and status/ load app.js from the root via an absolute path
-    // fallback, so resolve relative to the app.js script URL when present;
-    // on the home page this is simply ./syla_web.wasm. This works both at
-    // the domain root and under a repository subpath (GitHub Pages).
-    try {
-      var scripts = document.querySelectorAll('script[src$="app.js"]');
-      for (var i = 0; i < scripts.length; i++) {
-        var src = scripts[i].src;
-        if (src) return new URL("syla_web.wasm", src).href;
-      }
-    } catch (e) { /* fall through */ }
-    try { return new URL("syla_web.wasm", window.location.href).href; }
-    catch (e) { return "syla_web.wasm"; }
+    // The compiler asset lives at the site root; resolve it relative to the
+    // app.js script URL so pages in subpaths (learn/, docs/, playground/)
+    // and GitHub Pages repository subpaths all work.
+    return siteAsset("syla_web.wasm");
   }
 
   function ensureWorker() {
@@ -402,6 +702,23 @@
   // Returns a normalised result: {ok, diagnostics, ir, wasm_base64, c_source, rust_source, fmt_source}
   async function compileSource(source, token) {
     showAlert("");
+    // 0. Static bundle: an exact precompiled example runs without fetching
+    //    the 2.6 MB browser compiler (lazy loading preserved).
+    if (state.mode === "static") {
+      var matched = findStaticExample(source);
+      if (matched && matched.wasm_base64) {
+        return {
+          ok: true,
+          diagnostics: matched.diagnostics || [],
+          ir: matched.ir || "",
+          wasm_base64: matched.wasm_base64,
+          c_source: "",
+          rust_source: matched.rust_source || "",
+          fmt_source: matched.fmt_source || "",
+          staticExample: true
+        };
+      }
+    }
     // 1. Browser compiler in a worker (genuine, works in static hosting).
     try {
       var r = await workerCall("compile", { source: source }, COMPILE_TIMEOUT_MS);
@@ -420,16 +737,16 @@
       return r2;
     }
     // 3. Static bundle: only exact precompiled examples are runnable.
-    var matched = findStaticExample(source);
-    if (matched) {
+    var matched2 = findStaticExample(source);
+    if (matched2) {
       return {
         ok: true,
-        diagnostics: matched.diagnostics || [],
-        ir: matched.ir || "",
-        wasm_base64: matched.wasm_base64 || "",
+        diagnostics: matched2.diagnostics || [],
+        ir: matched2.ir || "",
+        wasm_base64: matched2.wasm_base64 || "",
         c_source: "",
-        rust_source: matched.rust_source || "",
-        fmt_source: matched.fmt_source || "",
+        rust_source: matched2.rust_source || "",
+        fmt_source: matched2.fmt_source || "",
         staticExample: true
       };
     }
@@ -493,12 +810,9 @@
       if (d.line) {
         var btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "btn btn-ghost";
-        btn.style.padding = "0 6px";
-        btn.style.minHeight = "auto";
+        btn.className = "btn btn-ghost btn-sm";
         btn.textContent = "Go to line " + d.line;
         btn.addEventListener("click", function () { goToLine(d.line, d.col || 1); });
-        row.appendChild(document.createTextNode(" "));
         row.appendChild(btn);
       }
       view.appendChild(row);
@@ -520,9 +834,9 @@
     idx += Math.max(0, (col || 1) - 1);
     ed.focus();
     try { ed.setSelectionRange(idx, idx); } catch (e) { /* ignore */ }
-    var lineHeight = 20;
-    ed.scrollTop = Math.max(0, (line - 1) * lineHeight - 40);
+    ed.scrollTop = Math.max(0, (line - 1) * 22 - 60);
     updateCursorMeta();
+    syncScroll();
   }
 
   function activateTab(name) {
@@ -530,6 +844,7 @@
       var on = b.dataset.tab === name;
       b.classList.toggle("active", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
     });
     document.querySelectorAll(".panel").forEach(function (p) {
       p.classList.toggle("active", p.id === "panel-" + name);
@@ -589,9 +904,9 @@
       var warnings = diags.filter(function (d) { return d.severity === "warning"; }).length;
 
       if (!result.ok) {
-        el("wasm-stdout").textContent = "";
-        var stats = el("run-stats");
-        if (stats) stats.textContent = "Compilation failed — see Diagnostics";
+        var so0 = el("wasm-stdout"); if (so0) so0.textContent = "";
+        var stats0 = el("run-stats");
+        if (stats0) stats0.textContent = "Compilation failed — see Diagnostics";
         setStatus(errors ? ("Compile error (" + errors + (errors === 1 ? " error" : " errors") + ")") : "Compile error", "err");
         activateTab("diagnostics");
         return;
@@ -607,24 +922,15 @@
 
       // Run
       if (!result.wasm_base64) {
-        el("wasm-stdout").textContent = "No WebAssembly was produced for this program.";
+        var so1 = el("wasm-stdout"); if (so1) so1.textContent = "No WebAssembly was produced for this program.";
         setStatus("No WASM output", "err");
         activateTab("output");
         return;
       }
       setStatus("Executing…");
-      var execRes;
-      try {
-        execRes = await workerCall("execute", { wasmBase64: result.wasm_base64, stdinLines: stdinLinesFromUi() }, EXECUTE_TIMEOUT_MS);
-      } catch (e) {
-        if (token !== state.runToken) return;
-        // Never fall back to the main thread for execution errors: a stuck or
-        // trapped program would freeze the page. A timeout already restarted
-        // the worker; a trap is a real runtime error and must be shown.
-        throw e;
-      }
+      var execRes = await workerCall("execute", { wasmBase64: result.wasm_base64, stdinLines: stdinLinesFromUi() }, EXECUTE_TIMEOUT_MS);
       if (token !== state.runToken) return;
-      el("wasm-stdout").textContent = execRes.lines.join("\n");
+      var stdout = el("wasm-stdout"); if (stdout) stdout.textContent = execRes.lines.join("\n");
       var rs = el("run-stats");
       if (rs) rs.textContent = "WASM " + execRes.sizeBytes + " bytes · output " + execRes.lines.length + (execRes.lines.length === 1 ? " line" : " lines");
       var elap = el("elapsed");
@@ -635,16 +941,17 @@
       if (token !== state.runToken) return;
       if (e && e.cancelled) { setStatus("Cancelled"); return; }
       var msg = String((e && e.message) || e);
+      var stdoutErr = el("wasm-stdout");
       if (e && e.isCompileAssetError) {
         showAlert(msg);
         setStatus("Browser compiler unavailable", "err");
       } else if (/timed out|restarted/.test(msg)) {
         showAlert(msg + ". The worker was restarted; run again.");
         setStatus("Timed out", "err");
-        el("wasm-stdout").textContent = msg;
+        if (stdoutErr) stdoutErr.textContent = msg;
       } else {
         // Runtime trap or execution error: show it, never hide it.
-        el("wasm-stdout").textContent = "Runtime error: " + msg;
+        if (stdoutErr) stdoutErr.textContent = "Runtime error: " + msg;
         var rs2 = el("run-stats");
         if (rs2) rs2.textContent = "WASM execution failed";
         setStatus("Runtime error", "err");
@@ -661,7 +968,7 @@
     terminateWorker();
     setBusy(false);
     setStatus("Cancelled — worker restarted");
-    el("wasm-stdout").textContent = "";
+    var out = el("wasm-stdout"); if (out) out.textContent = "";
     var rs = el("run-stats"); if (rs) rs.textContent = "Cancelled";
   }
 
@@ -721,21 +1028,67 @@
   function populateExamples(examples) {
     state.examples = examples || [];
     var sel = el("example-select");
-    if (!sel) return;
-    sel.innerHTML = "";
-    state.examples.forEach(function (ex) {
-      var opt = document.createElement("option");
-      opt.value = ex.id;
-      opt.textContent = ex.name || ex.filename || ex.id;
-      sel.appendChild(opt);
-    });
+    if (sel) {
+      sel.innerHTML = "";
+      state.examples.forEach(function (ex) {
+        var opt = document.createElement("option");
+        opt.value = ex.id;
+        opt.textContent = ex.name || ex.filename || ex.id;
+        sel.appendChild(opt);
+      });
+    }
+    var list = el("examples-list");
+    if (list) {
+      list.innerHTML = "";
+      state.examples.forEach(function (ex) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "example-item";
+        b.dataset.example = ex.id;
+        b.innerHTML = escapeHtml(ex.name || ex.filename || ex.id) + "<small>" + escapeHtml(ex.filename || "") + "</small>";
+        b.addEventListener("click", function () { chooseExample(ex.id); closeDrawer(); });
+        list.appendChild(b);
+      });
+    }
+    syncExampleSelection();
   }
-
+  function syncExampleSelection() {
+    document.querySelectorAll(".example-item").forEach(function (b) {
+      b.classList.toggle("active", b.dataset.example === state.activeExampleId);
+    });
+    var sel = el("example-select");
+    if (sel && state.activeExampleId) sel.value = state.activeExampleId;
+  }
   function setEditorSource(src) {
     editorEl().value = src;
     updateLineNumbers(); updateCursorMeta();
     renderHighlight(fallbackHighlight(src));
     scheduleHighlight();
+  }
+  function chooseExample(id) {
+    var ex = state.examples.find(function (x) { return x.id === id; });
+    if (!ex) return;
+    state.activeExampleId = id;
+    syncExampleSelection();
+    setEditorSource(ex.source);
+    clearAutosave();
+    runAction("run");
+  }
+  function openDrawer() {
+    var d = el("examples-drawer"), b = el("examples-backdrop"), btn = el("btn-examples");
+    if (!d) return;
+    d.classList.add("open");
+    d.setAttribute("aria-hidden", "false");
+    if (b) b.hidden = false;
+    if (btn) btn.setAttribute("aria-expanded", "true");
+  }
+  function closeDrawer() {
+    var d = el("examples-drawer"), b = el("examples-backdrop"), btn = el("btn-examples");
+    if (!d) return;
+    d.classList.remove("open");
+    d.setAttribute("aria-hidden", "true");
+    if (b) b.hidden = true;
+    if (btn) { btn.setAttribute("aria-expanded", "false"); btn.focus(); }
   }
 
   /* ---------------- resizer ---------------- */
@@ -752,6 +1105,7 @@
     rz.setAttribute("aria-valuemin", "25"); rz.setAttribute("aria-valuemax", "75"); rz.setAttribute("aria-valuenow", "50");
     var dragging = false;
     rz.addEventListener("pointerdown", function (e) {
+      if (window.innerWidth <= 820) return;
       dragging = true;
       rz.setPointerCapture(e.pointerId);
       e.preventDefault();
@@ -762,18 +1116,13 @@
       applyPct(((e.clientX - r.left) / r.width) * 100);
     });
     rz.addEventListener("pointerup", function () { dragging = false; });
+    rz.addEventListener("pointercancel", function () { dragging = false; });
     rz.addEventListener("keydown", function (e) {
-      var cur = parseFloat(edWrap.style.flexBasis) || 50;
+      var cur = parseFloat(edWrap.style.flex) || 50;
       if (e.key === "ArrowLeft") { applyPct(cur - 2); e.preventDefault(); }
       else if (e.key === "ArrowRight") { applyPct(cur + 2); e.preventDefault(); }
-    });
-  }
-
-  /* ---------------- static page highlighting ---------------- */
-  function highlightStaticBlocks() {
-    document.querySelectorAll("[data-highlight] code, .inline-code code").forEach(function (code) {
-      var src = code.textContent;
-      code.innerHTML = fallbackHighlight(src);
+      else if (e.key === "Home") { applyPct(25); e.preventDefault(); }
+      else if (e.key === "End") { applyPct(75); e.preventDefault(); }
     });
   }
 
@@ -786,6 +1135,8 @@
         var next = null;
         if (e.key === "ArrowRight") next = tabs[(idx + 1) % tabs.length];
         else if (e.key === "ArrowLeft") next = tabs[(idx - 1 + tabs.length) % tabs.length];
+        else if (e.key === "Home") next = tabs[0];
+        else if (e.key === "End") next = tabs[tabs.length - 1];
         if (next) { next.focus(); activateTab(next.dataset.tab); e.preventDefault(); }
       });
     });
@@ -828,7 +1179,7 @@
     var reset = el("btn-reset");
     if (reset) reset.addEventListener("click", function () {
       if (!window.confirm("Reset the editor to the selected example? Your autosaved source will be cleared.")) return;
-      var id = el("example-select").value;
+      var id = state.activeExampleId || (el("example-select") && el("example-select").value);
       var ex = state.examples.find(function (x) { return x.id === id; });
       if (ex) { setEditorSource(ex.source); clearAutosave(); setStatus("Reset to example", "ok"); }
     });
@@ -849,31 +1200,36 @@
       imp.value = "";
     });
     var sel = el("example-select");
-    if (sel) sel.addEventListener("change", function () {
-      var ex = state.examples.find(function (x) { return x.id === sel.value; });
-      if (ex) {
-        setEditorSource(ex.source);
-        clearAutosave();
-        runAction("run");
+    if (sel) sel.addEventListener("change", function () { chooseExample(sel.value); });
+    var exBtn = el("btn-examples");
+    if (exBtn) { exBtn.addEventListener("click", openDrawer); exBtn.setAttribute("aria-expanded", "false"); }
+    var exClose = el("examples-close"); if (exClose) exClose.addEventListener("click", closeDrawer);
+    var exBackdrop = el("examples-backdrop"); if (exBackdrop) exBackdrop.addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        var d = el("examples-drawer");
+        if (d && d.classList.contains("open")) closeDrawer();
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && editorEl() && document.activeElement !== editorEl()) {
+        e.preventDefault(); runAction("run");
       }
     });
   }
 
-  /* ---------------- init ---------------- */
-  async function init() {
-    initTheme();
+  /* ---------------- init playground ---------------- */
+  async function initPlayground() {
+    if (!editorEl()) return;
     initTabs();
     initEditor();
     initControls();
     initResizer();
-    highlightStaticBlocks();
     renderDiagnostics([]);
 
     // Static hosting bundle first (precompiled examples + browser compiler
     // asset). This is the normal path for the hosted site and makes no
     // failing request.
     try {
-      var sresp = await fetch("./static_bundle.json");
+      var sresp = await fetch(siteAsset("static_bundle.json"));
       if (sresp.ok) {
         var bundle = await sresp.json();
         state.mode = "static";
@@ -884,6 +1240,8 @@
           setEditorSource(saved2);
           setStatus("Autosaved source restored");
         } else if (bundle.examples && bundle.examples.length) {
+          state.activeExampleId = bundle.examples[0].id;
+          syncExampleSelection();
           setEditorSource(bundle.examples[0].source);
           // Precompiled example: run it without loading the 2.6 MB compiler.
           runAction("run");
@@ -902,7 +1260,11 @@
         populateExamples(list);
         var saved = loadAutosave();
         if (saved) setEditorSource(saved);
-        else if (list.length) setEditorSource(list[0].source);
+        else if (list.length) {
+          state.activeExampleId = list[0].id;
+          syncExampleSelection();
+          setEditorSource(list[0].source);
+        }
         setStatus("Local server compiler ready");
         return;
       }
@@ -912,8 +1274,28 @@
     showAlert("Could not load the SYLA examples or browser compiler. Serve this folder over HTTP (for example with `syla playground`, or any static file server) and reload.");
   }
 
+  function initSite() {
+    initTheme();
+    initNav();
+    highlightStaticBlocks();
+    addCopyButtons();
+    initExpressionDemo();
+    initPipeline();
+    initDocLinks();
+    initDocsSearch();
+    initLearnNavSelect();
+    initSectionSpy();
+    // Reveal animation for the wordmark is a one-time class added by markup;
+    // nothing else to start.
+  }
+
+  function boot() {
+    initSite();
+    initPlayground();
+  }
+
   if (typeof window !== "undefined" && typeof document !== "undefined") {
-    if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", init);
-    else init();
+    if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", boot);
+    else boot();
   }
 })();

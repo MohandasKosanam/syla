@@ -3,100 +3,199 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Install SYLA from source. No public release binary has been published yet.">
+  <meta name="description" content="Install SYLA from source. No public release binary has been published yet; build the compiler with the Rust toolchain.">
   <title>Downloads — SYLA</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%2310b981'/><text x='50' y='72' font-size='64' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>S</text></svg>">
+  <meta name="theme-color" content="#f7f8fa">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../style.css">
+  <script>(function(){try{var p=localStorage.getItem('syla-theme')||'auto';var d=p==='dark'||(p!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');document.documentElement.setAttribute('data-theme-pref',p);}catch(e){}})();</script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
+
   <header class="site-header">
     <nav class="nav" aria-label="Primary">
-      <a class="brand" href="../" aria-label="SYLA home"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-name">SYLA</span></a>
-      <div class="nav-links">
-        <a href="../#playground">Playground</a>
+      <a class="brand" href="../" aria-label="SYLA home">
+        <svg class="brand-wordmark" viewBox="0 0 190 74" role="img" aria-label="SYLA">
+          <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+            <path d="M44 16 H16 V34 H44 V58 H16"/>
+            <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+            <path d="M104 16 V58 H130"/>
+            <path d="M142 58 L160 16 L178 58"/>
+          </g>
+          <path d="M148 44 H172" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="butt"/>
+        </svg>
+      </a>
+      <div class="nav-links" id="nav-links">
         <a href="../learn/">Learn</a>
         <a href="../docs/">Documentation</a>
+        <a href="../playground/">Playground</a>
         <a href="./" aria-current="page">Downloads</a>
-        <a href="../status/">Status</a>
+        <a href="../community/">Community</a>
         <a href="https://github.com/MohandasKosanam/syla" rel="noopener">GitHub</a>
       </div>
-      <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle colour theme"><span id="theme-label">Dark</span></button>
+      <span class="nav-spacer"></span>
+      <div class="nav-actions">
+        <select class="theme-select" data-theme-select aria-label="Colour theme">
+          <option value="auto">Auto</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="nav-links">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+        </button>
+      </div>
     </nav>
   </header>
 
   <main id="main">
-    <section aria-labelledby="dl-title">
-      <div class="section-head">
-        <h1 id="dl-title">Downloads &amp; installation</h1>
-        <p>
-          SYLA 1.0.0 (Edition 2026) is distributed as source. <strong>No official public
-          release binary has been published.</strong> The recommended path is a local
-          source build with the Rust toolchain; it needs no external crates.
+    <div class="page-band">
+      <div class="container">
+        <nav class="breadcrumbs" aria-label="Breadcrumb">
+          <a href="../">Home</a><span aria-hidden="true">/</span><span aria-current="page">Downloads</span>
+        </nav>
+        <h1>Downloads &amp; installation</h1>
+        <p class="lead">
+          SYLA 1.0.0 (Edition 2026) is distributed as source. No official public release
+          binary has been published. The recommended path is a local source build with
+          the Rust toolchain; it needs no external crates.
         </p>
       </div>
+    </div>
 
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th scope="col">Channel</th><th scope="col">Status</th><th scope="col">How</th></tr></thead>
-          <tbody>
-            <tr><td>Verified release binaries</td><td>Not published</td><td>None yet — any download claiming to be an official SYLA release binary is unofficial.</td></tr>
-            <tr><td>Source build (recommended)</td><td>Available</td><td><code>cargo build --release --bin syla</code></td></tr>
-            <tr><td>Development snapshot</td><td>Available</td><td>Clone the <code>syle-autonomous-correction</code> branch.</td></tr>
-            <tr><td>Browser playground</td><td>Available</td><td><a href="../#playground">Try it here</a> — no install.</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <div class="wide-layout">
+      <div class="prose">
+        <h2 id="channels">Distribution channels</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Channel</th><th scope="col">Status</th><th scope="col">How</th></tr></thead>
+            <tbody>
+              <tr><td>Verified release binaries</td><td>Not published</td><td>None yet — any download claiming to be an official SYLA release binary is unofficial.</td></tr>
+              <tr><td>Source build (recommended)</td><td>Available</td><td><code>cargo build --release --locked --bin syla</code></td></tr>
+              <tr><td>Development snapshot</td><td>Available</td><td>Clone the <code>syle-autonomous-correction</code> branch.</td></tr>
+              <tr><td>Browser playground</td><td>Available</td><td><a href="../playground/">Try it online</a> — no install.</td></tr>
+            </tbody>
+          </table>
+        </div>
 
-    <section aria-labelledby="build-title">
-      <h2 id="build-title">Build from source</h2>
-      <p>Requirements: a Rust toolchain (<code>cargo</code>). Optional, for native/C99 targets: <code>rustc</code> (already in the toolchain) and a host C compiler (<code>cc</code>, <code>clang</code>, <code>gcc</code> or MSVC <code>cl</code>).</p>
-      <pre class="inline-code" data-highlight><code>git clone https://github.com/MohandasKosanam/syla.git
+        <h2 id="build">Build from source</h2>
+        <p>Requirements: a Rust toolchain (<code>cargo</code> and <code>rustc</code>). Optional, for the native and C99 targets: a host C compiler (<code>cc</code>, <code>clang</code>, <code>gcc</code> or MSVC <code>cl</code>). The native target emits Rust and compiles it with <code>rustc</code> from the same toolchain.</p>
+        <div class="code-block">
+          <div class="code-block-head"><span class="code-label">terminal</span></div>
+          <pre data-highlight><code>git clone https://github.com/MohandasKosanam/syla.git
 cd syla
 git checkout syle-autonomous-correction
-cargo build --release --bin syla
+cargo build --release --locked --bin syla
 ./target/release/syla version</code></pre>
-      <p>Expected output: <code>SYLA 1.0.0 (Edition 2026)</code>. Then:</p>
-      <pre class="inline-code" data-highlight><code>syla run examples/01_four_styles.syla
-syla build examples/01_four_styles.syla --target wasm -o app.wasm
-syla test conformance/spec_suite.syla</code></pre>
-    </section>
+        </div>
+        <p>Expected output: <code>SYLA 1.0.0 (Edition 2026)</code>. Then run the bundled examples:</p>
+        <div class="code-block">
+          <div class="code-block-head"><span class="code-label">terminal</span></div>
+          <pre data-highlight><code>./target/release/syla run examples/01_four_styles.syla
+./target/release/syla build examples/01_four_styles.syla --target wasm -o app.wasm
+./target/release/syla test conformance/spec_suite.syla</code></pre>
+        </div>
 
-    <section aria-labelledby="install-scripts-title">
-      <h2 id="install-scripts-title">Installer scripts</h2>
-      <p>The repository contains <code>scripts/install.sh</code> (Linux/macOS) and <code>scripts/install.ps1</code> (Windows) from an earlier packaging pass. They clone the repository and build from source; read them before running, and note that no prebuilt binary is downloaded by this page.</p>
-      <pre class="inline-code" data-highlight><code># Linux / macOS
+        <h2 id="install-scripts">Installer scripts</h2>
+        <p>The repository contains <code>scripts/install.sh</code> (Linux/macOS) and <code>scripts/install.ps1</code> (Windows) from an earlier packaging pass. They clone the repository and build from source; read them before running. No prebuilt binary is downloaded.</p>
+        <div class="code-block">
+          <div class="code-block-head"><span class="code-label">terminal</span></div>
+          <pre data-highlight><code># Linux / macOS
 curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
 
 # Windows (PowerShell)
 irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex</code></pre>
-      <p>Building from source with Cargo (above) is the path verified for this checkpoint.</p>
-    </section>
+        </div>
+        <div class="callout"><p>Building from source with Cargo is the path verified for the current development checkpoint. The installer scripts are convenience wrappers around that path.</p></div>
 
-    <section aria-labelledby="verify-title">
-      <h2 id="verify-title">Verify your build</h2>
-      <pre class="inline-code" data-highlight><code>cargo check --workspace --locked
+        <h2 id="verify">Verify your build</h2>
+        <div class="code-block">
+          <div class="code-block-head"><span class="code-label">terminal</span></div>
+          <pre data-highlight><code>cargo check --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast
 cargo build --release --locked --bin syla</code></pre>
-      <p><code>SYLA_REQUIRE_CC=1</code> makes a missing host C compiler a hard failure so the C99 backend is genuinely exercised.</p>
-    </section>
+        </div>
+        <p><code>SYLA_REQUIRE_CC=1</code> makes a missing host C compiler a hard failure, so the C99 backend is genuinely exercised rather than skipped.</p>
 
-    <section aria-labelledby="unsupported-title">
-      <h2 id="unsupported-title">Unsupported platforms</h2>
-      <p>There are no published binaries for any platform. Source builds are expected to work wherever the Rust toolchain and (optionally) a C compiler are available; the self-hosting bootstrap is verified on Windows, and Linux/macOS bootstrap jobs run in CI. Platforms without a Rust toolchain are unsupported until a release is published.</p>
-    </section>
+        <h2 id="browser-build">Browser compiler asset</h2>
+        <p>The playground uses the real compiler compiled to WebAssembly. To rebuild it and export a static copy of the site:</p>
+        <div class="code-block">
+          <div class="code-block-head"><span class="code-label">terminal</span></div>
+          <pre data-highlight><code>rustup target add wasm32-unknown-unknown
+cargo build --release --locked -p syla_web --target wasm32-unknown-unknown
+./target/release/syla playground --export-static dist/playground</code></pre>
+        </div>
+
+        <h2 id="platforms">Platform support</h2>
+        <p>There are no published binaries for any platform. Source builds are expected to work wherever the Rust toolchain and (optionally) a C compiler are available. Workspace qualification runs on Ubuntu, Windows and macOS in GitHub Actions, and self-host bootstrap jobs run on Ubuntu and macOS. Platforms without a Rust toolchain are unsupported until a release is published.</p>
+
+        <nav class="prev-next" aria-label="Pagination">
+          <a href="../docs/"><span class="pager-label">Previous</span>Documentation</a>
+          <a href="../status/"><span class="pager-label">Next</span>Status</a>
+        </nav>
+      </div>
+    </div>
   </main>
 
   <footer class="site-footer">
-    <div class="footer-inner">
-      <span class="brand-name">SYLA</span>
-      <nav aria-label="Footer">
-        <a href="../">Home</a><a href="../learn/">Learn</a><a href="../docs/">Documentation</a><a href="../status/">Status</a>
-        <a href="https://github.com/MohandasKosanam/syla" rel="noopener">Repository</a>
-      </nav>
-      <span class="footer-note">Human Expression. Machine Precision. · MIT OR Apache-2.0</span>
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <svg class="brand-wordmark" viewBox="0 0 190 74" role="img" aria-label="SYLA">
+            <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+              <path d="M44 16 H16 V34 H44 V58 H16"/>
+              <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+              <path d="M104 16 V58 H130"/>
+              <path d="M142 58 L160 16 L178 58"/>
+            </g>
+            <path d="M148 44 H172" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="butt"/>
+          </svg>
+          <p>A statically typed programming language with readable expression styles and one deterministic compiler model.</p>
+        </div>
+        <div class="footer-col">
+          <h3>Language</h3>
+          <ul>
+            <li><a href="../learn/">Learn</a></li>
+            <li><a href="../playground/">Playground</a></li>
+            <li><a href="./">Downloads</a></li>
+            <li><a href="../status/">Status</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Documentation</h3>
+          <ul>
+            <li><a href="../docs/#overview">Overview</a></li>
+            <li><a href="../docs/#cli">Command-line interface</a></li>
+            <li><a href="../docs/#backends">Backends</a></li>
+            <li><a href="../docs/#self-hosting">Self-hosting</a></li>
+            <li><a href="../docs/#security">Security</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Development</h3>
+          <ul>
+            <li><a href="https://github.com/MohandasKosanam/syla" rel="noopener">Source repository</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/LANGUAGE_SPEC.md" rel="noopener">Language specification</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/GRAMMAR.ebnf" rel="noopener">Grammar (EBNF)</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/BACKENDS.md" rel="noopener">Backend matrix</a></li>
+            <li><a href="../docs/#limits">Known limits</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Community</h3>
+          <ul>
+            <li><a href="../community/">Community &amp; contributing</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/issues" rel="noopener">Issue tracker</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/CONTRIBUTING.md" rel="noopener">Contributing guide</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/LICENSE" rel="noopener">License (MIT OR Apache-2.0)</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>SYLA — Human Expression. Machine Precision.</span>
+        <span>Edition 2026 &middot; compiler 1.0.0 &middot; MIT OR Apache-2.0 &middot; development preview</span>
+      </div>
     </div>
   </footer>
 

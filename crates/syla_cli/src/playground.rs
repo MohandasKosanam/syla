@@ -24,6 +24,18 @@ const EMBED_LEARN_HTML: &str = include_str!("../../../playground/learn/index.htm
 const EMBED_DOCS_HTML: &str = include_str!("../../../playground/docs/index.html");
 const EMBED_DOWNLOADS_HTML: &str = include_str!("../../../playground/downloads/index.html");
 const EMBED_STATUS_HTML: &str = include_str!("../../../playground/status/index.html");
+const EMBED_PLAYGROUND_HTML: &str = include_str!("../../../playground/playground/index.html");
+const EMBED_COMMUNITY_HTML: &str = include_str!("../../../playground/community/index.html");
+
+/// Sub-pages exported to static hosting, in addition to the root index.
+const SUBPAGES: [(&str, &str); 6] = [
+    ("learn", EMBED_LEARN_HTML),
+    ("docs", EMBED_DOCS_HTML),
+    ("downloads", EMBED_DOWNLOADS_HTML),
+    ("status", EMBED_STATUS_HTML),
+    ("playground", EMBED_PLAYGROUND_HTML),
+    ("community", EMBED_COMMUNITY_HTML),
+];
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -319,19 +331,22 @@ fn export_static_bundle(out_dir: &Path, examples_dir: Option<&Path>) -> Result<u
     fs::write(out_dir.join("app.js"), app_js)
         .map_err(|e| format!("Failed writing app.js: {}", e))?;
 
-    // Subpages (served at learn/, docs/, downloads/, status/).
-    for (sub, embed) in [
-        ("learn", EMBED_LEARN_HTML),
-        ("docs", EMBED_DOCS_HTML),
-        ("downloads", EMBED_DOWNLOADS_HTML),
-        ("status", EMBED_STATUS_HTML),
-    ] {
+    // Subpages (served at learn/, docs/, downloads/, status/, playground/, community/).
+    for (sub, embed) in SUBPAGES {
         let sub_dir = out_dir.join(sub);
         fs::create_dir_all(&sub_dir)
             .map_err(|e| format!("Failed creating `{}`: {}", sub_dir.display(), e))?;
         let page = load_asset(assets_dir.as_deref(), &format!("{sub}/index.html"), embed);
         fs::write(sub_dir.join("index.html"), page)
             .map_err(|e| format!("Failed writing {sub}/index.html: {}", e))?;
+    }
+
+    // Brand assets: logos, favicon, social card and locally hosted fonts.
+    if let Some(dir) = assets_dir.as_deref()
+        && dir.join("assets").is_dir()
+    {
+        copy_dir_all(&dir.join("assets"), &out_dir.join("assets"))
+            .map_err(|e| format!("Failed copying site assets: {}", e))?;
     }
 
     // Browser compiler asset (genuine SYLA -> WASM compiler in a worker).
@@ -373,6 +388,44 @@ fn export_static_bundle(out_dir: &Path, examples_dir: Option<&Path>) -> Result<u
         .map_err(|e| format!("Failed writing static_bundle.json: {}", e))?;
 
     Ok(examples.len())
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_all(&path, &target)?;
+        } else {
+            fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a request path below `/assets/` to a file inside the assets
+/// directory, rejecting traversal attempts and directories.
+fn resolve_asset_file(assets_dir: Option<&Path>, path: &str) -> Option<PathBuf> {
+    let rel = path.strip_prefix("/assets/")?;
+    if rel.is_empty() || rel.contains("..") || rel.contains('\\') || rel.contains(':') {
+        return None;
+    }
+    let base = assets_dir?.join("assets");
+    let candidate = base.join(rel);
+    if candidate.is_file() { Some(candidate) } else { None }
+}
+
+fn asset_content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "svg" => "image/svg+xml",
+        "woff2" => "font/woff2",
+        "css" => "text/css; charset=utf-8",
+        "png" => "image/png",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
 }
 
 fn load_asset(dir: Option<&Path>, filename: &str, fallback: &str) -> String {
@@ -571,7 +624,7 @@ fn handle_connection(
                 allowed_cors,
             )
         }
-        ("GET", "/style.css" | "/learn/style.css" | "/docs/style.css" | "/downloads/style.css" | "/status/style.css") => {
+        ("GET", "/style.css" | "/learn/style.css" | "/docs/style.css" | "/downloads/style.css" | "/status/style.css" | "/playground/style.css" | "/community/style.css") => {
             let css = load_asset(assets_dir, "style.css", EMBED_STYLE_CSS);
             write_http_response(
                 &mut stream,
@@ -581,7 +634,7 @@ fn handle_connection(
                 allowed_cors,
             )
         }
-        ("GET", "/app.js" | "/learn/app.js" | "/docs/app.js" | "/downloads/app.js" | "/status/app.js") => {
+        ("GET", "/app.js" | "/learn/app.js" | "/docs/app.js" | "/downloads/app.js" | "/status/app.js" | "/playground/app.js" | "/community/app.js") => {
             let js = load_asset(assets_dir, "app.js", EMBED_APP_JS);
             write_http_response(
                 &mut stream,
@@ -625,6 +678,27 @@ fn handle_connection(
             let html = load_asset(assets_dir, "status/index.html", EMBED_STATUS_HTML);
             write_http_response(&mut stream, 200, "text/html; charset=utf-8", html.as_bytes(), allowed_cors)
         }
+        ("GET", "/playground" | "/playground/" | "/playground/index.html") => {
+            let html = load_asset(assets_dir, "playground/index.html", EMBED_PLAYGROUND_HTML);
+            write_http_response(&mut stream, 200, "text/html; charset=utf-8", html.as_bytes(), allowed_cors)
+        }
+        ("GET", "/community" | "/community/" | "/community/index.html") => {
+            let html = load_asset(assets_dir, "community/index.html", EMBED_COMMUNITY_HTML);
+            write_http_response(&mut stream, 200, "text/html; charset=utf-8", html.as_bytes(), allowed_cors)
+        }
+        ("GET", p) if p.starts_with("/assets/") => match resolve_asset_file(assets_dir, p) {
+            Some(file) => match fs::read(&file) {
+                Ok(bytes) => write_http_response(
+                    &mut stream,
+                    200,
+                    asset_content_type(&file),
+                    &bytes,
+                    allowed_cors,
+                ),
+                Err(_) => write_http_response(&mut stream, 404, "text/plain; charset=utf-8", b"Not Found", allowed_cors),
+            },
+            None => write_http_response(&mut stream, 404, "text/plain; charset=utf-8", b"Not Found", allowed_cors),
+        },
         ("GET", "/api/examples") => {
             let arr: Vec<JsonValue> = load_examples(examples_dir)
                 .into_iter()

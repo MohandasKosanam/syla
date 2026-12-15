@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="SYLA community and contributing: source repository, issue tracker, contributing guide, license and how to report problems.">
+  <title>Community — SYLA</title>
+  <meta name="theme-color" content="#f7f8fa">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+  <script>(function(){try{var p=localStorage.getItem('syla-theme')||'auto';var d=p==='dark'||(p!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');document.documentElement.setAttribute('data-theme-pref',p);}catch(e){}})();</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav" aria-label="Primary">
+      <a class="brand" href="../" aria-label="SYLA home">
+        <svg class="brand-wordmark" viewBox="0 0 190 74" role="img" aria-label="SYLA">
+          <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+            <path d="M44 16 H16 V34 H44 V58 H16"/>
+            <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+            <path d="M104 16 V58 H130"/>
+            <path d="M142 58 L160 16 L178 58"/>
+          </g>
+          <path d="M148 44 H172" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="butt"/>
+        </svg>
+      </a>
+      <div class="nav-links" id="nav-links">
+        <a href="../learn/">Learn</a>
+        <a href="../docs/">Documentation</a>
+        <a href="../playground/">Playground</a>
+        <a href="../downloads/">Downloads</a>
+        <a href="./" aria-current="page">Community</a>
+        <a href="https://github.com/MohandasKosanam/syla" rel="noopener">GitHub</a>
+      </div>
+      <span class="nav-spacer"></span>
+      <div class="nav-actions">
+        <select class="theme-select" data-theme-select aria-label="Colour theme">
+          <option value="auto">Auto</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="nav-links">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <div class="page-band">
+      <div class="container">
+        <nav class="breadcrumbs" aria-label="Breadcrumb">
+          <a href="../">Home</a><span aria-hidden="true">/</span><span aria-current="page">Community</span>
+        </nav>
+        <h1>Community &amp; contributing</h1>
+        <p class="lead">
+          SYLA is developed in the open on GitHub. There is no separate forum or chat
+          server: the issue tracker and the repository are the official channels.
+        </p>
+      </div>
+    </div>
+
+    <div class="wide-layout">
+      <div class="prose">
+        <h2 id="channels">Official channels</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Purpose</th><th scope="col">Where</th></tr></thead>
+            <tbody>
+              <tr><td>Source code and history</td><td><a href="https://github.com/MohandasKosanam/syla" rel="noopener">github.com/MohandasKosanam/syla</a></td></tr>
+              <tr><td>Bug reports and feature requests</td><td><a href="https://github.com/MohandasKosanam/syla/issues" rel="noopener">Issue tracker</a></td></tr>
+              <tr><td>Development branch</td><td><code>syle-autonomous-correction</code></td></tr>
+              <tr><td>Engineering records</td><td><code>docs/reviews/</code> in the repository</td></tr>
+              <tr><td>License</td><td><code>MIT OR Apache-2.0</code> (<a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/LICENSE" rel="noopener">LICENSE</a>)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="contributing">Contributing</h2>
+        <p>Read <a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/CONTRIBUTING.md" rel="noopener">CONTRIBUTING.md</a> before opening a change. The short version:</p>
+        <ul>
+          <li>Build and test locally with the commands on the <a href="../downloads/#verify">downloads page</a>.</li>
+          <li>Keep changes focused and explain <em>why</em> in the change description.</li>
+          <li>Add a regression test for every compiler or tooling defect you fix.</li>
+          <li>Do not weaken checks, skip tests, or hide failures on a platform; fix the cause.</li>
+          <li>Keep specification, documentation and diagnostics in sync with compiler behavior.</li>
+        </ul>
+
+        <h2 id="reporting">Reporting a bug</h2>
+        <p>A useful report includes the compiler version (<code>syla version</code>), the exact program and command line, the diagnostic code or wrong output you saw, and the platform you ran on. Reproducible programs against the current development branch are the most valuable reports.</p>
+        <div class="callout">
+          <p><strong>Security issues.</strong> The threat model and reporting guidance are in <a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/SECURITY.md" rel="noopener">docs/SECURITY.md</a>. Please do not open a public issue with exploit details.</p>
+        </div>
+
+        <h2 id="license">License</h2>
+        <p>SYLA is dual-licensed under <code>MIT OR Apache-2.0</code>. Contributions are accepted under the same terms. The website’s locally hosted fonts are Inter and JetBrains Mono, both under the SIL Open Font License; the notice is included with the site assets.</p>
+
+        <nav class="prev-next" aria-label="Pagination">
+          <a href="../status/"><span class="pager-label">Previous</span>Status</a>
+          <a href="../docs/"><span class="pager-label">Next</span>Documentation</a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <svg class="brand-wordmark" viewBox="0 0 190 74" role="img" aria-label="SYLA">
+            <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+              <path d="M44 16 H16 V34 H44 V58 H16"/>
+              <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+              <path d="M104 16 V58 H130"/>
+              <path d="M142 58 L160 16 L178 58"/>
+            </g>
+            <path d="M148 44 H172" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="butt"/>
+          </svg>
+          <p>A statically typed programming language with readable expression styles and one deterministic compiler model.</p>
+        </div>
+        <div class="footer-col">
+          <h3>Language</h3>
+          <ul>
+            <li><a href="../learn/">Learn</a></li>
+            <li><a href="../playground/">Playground</a></li>
+            <li><a href="../downloads/">Downloads</a></li>
+            <li><a href="../status/">Status</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Documentation</h3>
+          <ul>
+            <li><a href="../docs/#overview">Overview</a></li>
+            <li><a href="../docs/#cli">Command-line interface</a></li>
+            <li><a href="../docs/#backends">Backends</a></li>
+            <li><a href="../docs/#self-hosting">Self-hosting</a></li>
+            <li><a href="../docs/#security">Security</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Development</h3>
+          <ul>
+            <li><a href="https://github.com/MohandasKosanam/syla" rel="noopener">Source repository</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/LANGUAGE_SPEC.md" rel="noopener">Language specification</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/GRAMMAR.ebnf" rel="noopener">Grammar (EBNF)</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/BACKENDS.md" rel="noopener">Backend matrix</a></li>
+            <li><a href="../docs/#limits">Known limits</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Community</h3>
+          <ul>
+            <li><a href="./">Community &amp; contributing</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/issues" rel="noopener">Issue tracker</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/CONTRIBUTING.md" rel="noopener">Contributing guide</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/LICENSE" rel="noopener">License (MIT OR Apache-2.0)</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>SYLA — Human Expression. Machine Precision.</span>
+        <span>Edition 2026 &middot; compiler 1.0.0 &middot; MIT OR Apache-2.0 &middot; development preview</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

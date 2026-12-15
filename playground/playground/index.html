@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="SYLA Playground: compile and run single-file SYLA programs locally in your browser with the real SYLA compiler compiled to WebAssembly.">
+  <title>Playground — SYLA</title>
+  <meta name="theme-color" content="#f7f8fa">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+  <script>(function(){try{var p=localStorage.getItem('syla-theme')||'auto';var d=p==='dark'||(p!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');document.documentElement.setAttribute('data-theme-pref',p);}catch(e){}})();</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav" aria-label="Primary">
+      <a class="brand" href="../" aria-label="SYLA home">
+        <svg class="brand-wordmark" viewBox="0 0 190 74" role="img" aria-label="SYLA">
+          <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+            <path d="M44 16 H16 V34 H44 V58 H16"/>
+            <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+            <path d="M104 16 V58 H130"/>
+            <path d="M142 58 L160 16 L178 58"/>
+          </g>
+          <path d="M148 44 H172" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="butt"/>
+        </svg>
+      </a>
+      <div class="nav-links" id="nav-links">
+        <a href="../learn/">Learn</a>
+        <a href="../docs/">Documentation</a>
+        <a href="./" aria-current="page">Playground</a>
+        <a href="../downloads/">Downloads</a>
+        <a href="../community/">Community</a>
+        <a href="https://github.com/MohandasKosanam/syla" rel="noopener">GitHub</a>
+      </div>
+      <span class="nav-spacer"></span>
+      <div class="nav-actions">
+        <select class="theme-select" data-theme-select aria-label="Colour theme">
+          <option value="auto">Auto</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="nav-links">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main" class="play-shell">
+    <div class="play-head">
+      <h1>SYLA Playground</h1>
+      <p class="play-sub">Genuine SYLA compiler compiled to WebAssembly, running locally in a worker. Single-file programs.</p>
+    </div>
+
+    <div id="playground-alert" class="alert" role="alert" hidden></div>
+
+    <div class="play-toolbar" role="toolbar" aria-label="Playground controls">
+      <span class="toolbar-group">
+        <button id="btn-run" class="btn btn-accent btn-sm" type="button" title="Run (Ctrl+Enter)">Run</button>
+        <button id="btn-check" class="btn btn-secondary btn-sm" type="button">Check</button>
+        <button id="btn-format" class="btn btn-secondary btn-sm" type="button">Format</button>
+        <button id="btn-cancel" class="btn btn-secondary btn-sm" type="button" disabled>Cancel</button>
+        <button id="btn-reset" class="btn btn-ghost btn-sm" type="button">Reset</button>
+      </span>
+      <span class="toolbar-divider" aria-hidden="true"></span>
+      <span class="toolbar-group">
+        <button id="btn-examples" class="btn btn-ghost btn-sm" type="button" aria-controls="examples-drawer" aria-expanded="false">Examples</button>
+        <label class="field-inline">
+          <span class="visually-hidden">Example</span>
+          <select id="example-select" aria-label="Choose SYLA example"></select>
+        </label>
+      </span>
+      <span class="toolbar-spacer"></span>
+      <span class="toolbar-group">
+        <button id="btn-copy" class="btn btn-ghost btn-sm" type="button">Copy</button>
+        <label class="btn btn-ghost btn-sm file-btn">
+          Import
+          <input id="file-import" type="file" accept=".syla,.txt,text/plain" hidden>
+        </label>
+        <button id="btn-save" class="btn btn-ghost btn-sm" type="button">Export</button>
+      </span>
+      <span id="play-status" class="status-text" role="status" aria-live="polite">Loading…</span>
+    </div>
+
+    <p class="profile-note">
+      Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to run. Source is autosaved in this browser only.
+      Browser profile: single-file, Edition 2026, standard optimisation. Module imports, files,
+      processes, FFI and threads are unavailable here and refused explicitly
+      (<code>Use module</code>; <code>E0412</code> for WebAssembly concurrency); use the
+      <code>syla</code> CLI for those.
+    </p>
+
+    <div class="workbench" id="workbench">
+      <div class="editor-wrap">
+        <div class="pane-head">
+          <span>main.syla</span>
+          <span id="editor-meta" class="meta">— lines</span>
+        </div>
+        <div class="editor-scroll" id="editor-scroll">
+          <div class="editor-inner">
+            <pre id="line-numbers" class="line-numbers" aria-hidden="true">1</pre>
+            <div class="editor-stack">
+              <div id="editor-active-line" class="editor-active-line" aria-hidden="true"></div>
+              <pre id="highlight-layer" class="highlight-layer" aria-hidden="true"><code id="highlight-code"></code></pre>
+              <textarea id="code-editor" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
+                aria-label="SYLA source editor">Edition 2026.
+
+Let name be "SYLA".
+Let x be 20.
+Calculate sum as x + 22.
+Yield "Hello from " + name + "! Answer: ".
+Yield sum.
+</textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="resizer" id="resizer" role="separator" aria-orientation="vertical"
+           aria-label="Resize editor and output panes" tabindex="0"></div>
+
+      <div class="output-wrap">
+        <div class="tabs" role="tablist" aria-label="Output views">
+          <button class="tab active" data-tab="output" id="tab-output" type="button" role="tab" aria-selected="true" aria-controls="panel-output">Output</button>
+          <button class="tab" data-tab="diagnostics" id="tab-diagnostics" type="button" role="tab" aria-selected="false" aria-controls="panel-diagnostics">Diagnostics <span id="diag-count" class="count" hidden>0</span></button>
+          <button class="tab" data-tab="ir" id="tab-ir" type="button" role="tab" aria-selected="false" aria-controls="panel-ir">IR</button>
+          <button class="tab" data-tab="c" id="tab-c" type="button" role="tab" aria-selected="false" aria-controls="panel-c">Generated C</button>
+          <button class="tab" data-tab="rust" id="tab-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-rust">Rust (local server)</button>
+        </div>
+
+        <div class="tab-panels">
+          <section id="panel-output" class="panel active" role="tabpanel" aria-labelledby="tab-output">
+            <div class="output-meta">
+              <span id="run-stats" class="meta">No run yet</span>
+              <span id="elapsed" class="meta"></span>
+            </div>
+            <pre id="wasm-stdout" class="code-view output-console" aria-label="Program output" tabindex="0"></pre>
+          </section>
+
+          <section id="panel-diagnostics" class="panel" role="tabpanel" aria-labelledby="tab-diagnostics">
+            <pre id="diag-view" class="code-view" aria-label="Compiler diagnostics" tabindex="0"></pre>
+          </section>
+
+          <section id="panel-ir" class="panel" role="tabpanel" aria-labelledby="tab-ir">
+            <pre id="ir-view" class="code-view" aria-label="Common IR" tabindex="0"></pre>
+          </section>
+
+          <section id="panel-c" class="panel" role="tabpanel" aria-labelledby="tab-c">
+            <div class="output-meta">
+              <span class="meta">ISO C99 emitted by the same IR in the worker</span>
+              <button id="btn-download-c" class="btn btn-ghost btn-sm" type="button">Download .c</button>
+            </div>
+            <pre id="c-view" class="code-view" aria-label="Generated C source" tabindex="0"></pre>
+          </section>
+
+          <section id="panel-rust" class="panel" role="tabpanel" aria-labelledby="tab-rust">
+            <pre id="rust-view" class="code-view" aria-label="Generated Rust source" tabindex="0">Generated Rust is produced by the local `syla playground` server and by `syla emit rust`. It is not available in the static browser build.</pre>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <button id="examples-backdrop" class="drawer-backdrop" type="button" aria-label="Close examples" hidden></button>
+  <aside id="examples-drawer" class="examples-drawer" aria-label="Examples" aria-hidden="true">
+    <div class="examples-drawer-head">
+      <h2>Examples</h2>
+      <button id="examples-close" class="btn btn-ghost btn-sm" type="button">Close</button>
+    </div>
+    <div id="examples-list" class="examples-list"></div>
+  </aside>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-bottom" style="border-top:0;padding-top:0;">
+        <span class="footer-tagline">SYLA — Human Expression. Machine Precision.</span>
+        <span><a href="../docs/">Documentation</a> &middot; <a href="../downloads/">Build the CLI</a> &middot; <a href="https://github.com/MohandasKosanam/syla" rel="noopener">Repository</a> &middot; MIT OR Apache-2.0</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

@@ -3,105 +3,127 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Learn SYLA step by step: first program, types, expressions, functions, collections, ownership, traits and more.">
+  <meta name="description" content="Learn SYLA step by step: first program, types, expressions, conditions, loops, functions, collections, records and choices, generics, traits, modules, ownership, errors, capabilities, concurrency and reactive programming.">
   <title>Learn SYLA — SYLA</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%2310b981'/><text x='50' y='72' font-size='64' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>S</text></svg>">
+  <meta name="theme-color" content="#f7f8fa">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../style.css">
+  <script>(function(){try{var p=localStorage.getItem('syla-theme')||'auto';var d=p==='dark'||(p!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');document.documentElement.setAttribute('data-theme-pref',p);}catch(e){}})();</script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
+
   <header class="site-header">
     <nav class="nav" aria-label="Primary">
-      <a class="brand" href="../" aria-label="SYLA home"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-name">SYLA</span></a>
-      <div class="nav-links">
-        <a href="../#playground">Playground</a>
+      <a class="brand" href="../" aria-label="SYLA home">
+        <svg class="brand-wordmark" viewBox="0 0 190 74" role="img" aria-label="SYLA">
+          <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+            <path d="M44 16 H16 V34 H44 V58 H16"/>
+            <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+            <path d="M104 16 V58 H130"/>
+            <path d="M142 58 L160 16 L178 58"/>
+          </g>
+          <path d="M148 44 H172" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="butt"/>
+        </svg>
+      </a>
+      <div class="nav-links" id="nav-links">
         <a href="./" aria-current="page">Learn</a>
         <a href="../docs/">Documentation</a>
+        <a href="../playground/">Playground</a>
         <a href="../downloads/">Downloads</a>
-        <a href="../status/">Status</a>
+        <a href="../community/">Community</a>
         <a href="https://github.com/MohandasKosanam/syla" rel="noopener">GitHub</a>
       </div>
-      <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle colour theme"><span id="theme-label">Dark</span></button>
+      <span class="nav-spacer"></span>
+      <div class="nav-actions">
+        <select class="theme-select" data-theme-select aria-label="Colour theme">
+          <option value="auto">Auto</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="nav-links">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+        </button>
+      </div>
     </nav>
   </header>
 
-  <main id="main" class="docs-shell">
-    <nav class="docs-mobile-nav" aria-label="Learn sections">
-      <label class="control-label" for="learn-nav-select">Section</label>
-      <select id="learn-nav-select">
-        <option value="first-program">First program</option>
-        <option value="variables">Variables</option>
-        <option value="types">Types</option>
-        <option value="expressions">Expressions</option>
-        <option value="conditions">Conditions</option>
-        <option value="loops">Loops</option>
-        <option value="functions">Functions</option>
-        <option value="collections">Collections</option>
-        <option value="records-choices">Records and choices</option>
-        <option value="generics">Generics</option>
-        <option value="traits">Traits</option>
-        <option value="modules">Modules</option>
-        <option value="ownership">Ownership</option>
-        <option value="errors">Error handling</option>
-        <option value="capabilities">Capabilities</option>
-        <option value="concurrency">Concurrency and async</option>
-        <option value="reactive">Reactive programming</option>
-      </select>
-    </nav>
+  <main id="main">
+    <div class="page-band">
+      <div class="container">
+        <nav class="breadcrumbs" aria-label="Breadcrumb">
+          <a href="../">Home</a><span aria-hidden="true">/</span><span aria-current="page">Learn</span>
+        </nav>
+        <h1>Learn SYLA</h1>
+        <p class="lead">
+          A progressive path through the language, from the first program to generics,
+          ownership and capabilities. Every output shown here was produced by the SYLA
+          1.0.0 toolchain. Try the programs yourself in the
+          <a href="../playground/">playground</a>.
+        </p>
+      </div>
+    </div>
 
-    <aside class="docs-sidebar" aria-label="Learn navigation">
-      <h2>Learn SYLA</h2>
-      <nav>
-        <a href="#first-program">First program</a>
-        <a href="#variables">Variables</a>
-        <a href="#types">Types</a>
-        <a href="#expressions">Expressions</a>
-        <a href="#conditions">Conditions</a>
-        <a href="#loops">Loops</a>
-        <a href="#functions">Functions</a>
-        <a href="#collections">Collections</a>
-        <a href="#records-choices">Records and choices</a>
-        <a href="#generics">Generics</a>
-        <a href="#traits">Traits</a>
-        <a href="#modules">Modules</a>
-        <a href="#ownership">Ownership</a>
-        <a href="#errors">Error handling</a>
-        <a href="#capabilities">Capabilities</a>
-        <a href="#concurrency">Concurrency and async</a>
-        <a href="#reactive">Reactive programming</a>
-      </nav>
-      <h2>Continue</h2>
-      <nav>
-        <a href="../docs/">Documentation</a>
-        <a href="../#playground">Playground</a>
-        <a href="../downloads/">Downloads</a>
-      </nav>
-    </aside>
+    <div class="docs-layout no-toc">
+      <div class="docs-sidebar-col">
+        <details class="docs-sidebar" id="docs-sidebar-details" open>
+          <summary>Learn SYLA contents</summary>
+          <div class="docs-sidebar-inner">
+            <nav aria-label="Learn sections">
+              <a href="#first-program">First program</a>
+              <a href="#variables">Variables</a>
+              <a href="#types">Types</a>
+              <a href="#expressions">Expressions</a>
+              <a href="#conditions">Conditions</a>
+              <a href="#loops">Loops</a>
+              <a href="#functions">Functions</a>
+              <a href="#collections">Collections</a>
+              <a href="#records-choices">Records and choices</a>
+              <a href="#generics">Generics</a>
+              <a href="#traits">Traits</a>
+              <a href="#modules">Modules</a>
+              <a href="#ownership">Ownership</a>
+              <a href="#errors">Error handling</a>
+              <a href="#capabilities">Capabilities</a>
+              <a href="#concurrency">Concurrency and async</a>
+              <a href="#reactive">Reactive programming</a>
+            </nav>
+            <h2>Continue</h2>
+            <nav aria-label="Continue learning">
+              <a href="../docs/">Documentation</a>
+              <a href="../playground/">Playground</a>
+              <a href="../downloads/">Downloads</a>
+            </nav>
+          </div>
+        </details>
+      </div>
 
-    <div class="docs-content">
-      <h1>Learn SYLA</h1>
-      <p class="lead">A progressive path through the language. Every program on this page was compiled and executed with the SYLA 1.0.0 toolchain; outputs are the actual results. Try them in the <a href="../#playground">playground</a>.</p>
-
-      <article id="first-program">
-        <h2>First program</h2>
-        <p>Every SYLA file starts with the edition declaration. <code>Yield</code> writes a value to standard output.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+      <div class="docs-content">
+        <section>
+          <h2 id="first-program">First program</h2>
+          <p>Every SYLA file starts with the edition declaration. <code>Yield</code> writes a value to standard output, one value per line.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">main.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Let name be "SYLA".
 Let x be 20.
 Calculate sum as x + 22.
 Yield "Hello from " + name + "! Answer: ".
 Yield sum.</code></pre>
-        <p>Output:</p>
-        <pre class="inline-code">Hello from SYLA! Answer:
-42</pre>
-        <p>Next: <a href="#variables">Variables</a></p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">Hello from SYLA! Answer:
+42</p>
+          <p>This program sums an integer and prints two lines. Text concatenation uses <code>+</code>; integer arithmetic uses the same operator and is typed statically.</p>
+        </section>
 
-      <article id="variables">
-        <h2>Variables</h2>
-        <p><code>Let</code> binds a value. Add <code>mutable</code> when the binding must change. The same binding can be written mathematically or conventionally.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="variables">Variables</h2>
+          <p><code>Let</code> binds a value. Add <code>mutable</code> when the binding must change. The same binding can be updated in conventional or controlled-English form.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">variables.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Let total be 10.
 Let mutable count be 0.
@@ -109,13 +131,18 @@ count = count + 1.
 Set count to count + 1.
 Yield total.
 Yield count.</code></pre>
-        <p>Output: <code>10</code>, then <code>2</code>.</p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">10
+2</p>
+        </section>
 
-      <article id="types">
-        <h2>Types</h2>
-        <p>SYLA is statically typed. Core types include <code>Integer</code>, <code>Float</code>, <code>Boolean</code>, <code>Character</code> and <code>String</code>, plus lists, tuples, sets, maps, records and choices. Invalid conversions are rejected before execution.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="types">Types</h2>
+          <p>SYLA is statically typed. Core types include <code>Integer</code>, <code>Float</code>, <code>Boolean</code>, <code>Character</code> and <code>String</code>, plus lists, tuples, sets, maps, records and choices. Invalid conversions are rejected before execution.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">types.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Let n: Integer = 7.
 Let ratio: Float = 3.5.
@@ -125,12 +152,20 @@ Yield n.
 Yield ratio.
 Yield flag.
 Yield grade.</code></pre>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">7
+3.5
+true
+A</p>
+        </section>
 
-      <article id="expressions">
-        <h2>Expressions</h2>
-        <p>Controlled English, mathematical, conventional and hybrid statements lower to the same IR. The four styles in one program (<code>examples/01_four_styles.syla</code>) print <code>2000</code>, <code>2000</code>, <code>60</code>, <code>110</code>.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="expressions">Expressions</h2>
+          <p>Controlled English, mathematical, conventional and hybrid statements lower to the same IR. The four styles in one program (<code>examples/01_four_styles.syla</code>) print <code>2000</code>, <code>2000</code>, <code>60</code>, <code>110</code>.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">expressions.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Let price be 500.
 Let quantity be 4.
@@ -144,12 +179,18 @@ Yield total2.
 Let base be 70.
 bonus = 40.
 Yield if base + bonus &gt; 100 then base + bonus else 0.</code></pre>
-        <p>Free-form prose such as <code>Please compute something random.</code> is rejected with <code>E0105</code> — the compiler never guesses.</p>
-      </article>
+          </div>
+          <div class="callout">
+            <p><strong>Not natural language.</strong> Free-form prose such as <code>Please compute something random.</code> is rejected with <code>E0105</code>. The compiler accepts only defined grammatical forms and never guesses.</p>
+          </div>
+        </section>
 
-      <article id="conditions">
-        <h2>Conditions</h2>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="conditions">Conditions</h2>
+          <p>Blocks end with <code>End.</code>. Conditions can span multiple branches.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">conditions.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Let points be 91.
 If points &gt;= 85 then:
@@ -159,12 +200,16 @@ Else if points &gt;= 60 then:
 Else:
     Yield "fail".
 End.</code></pre>
-        <p>Output: <code>distinction</code>.</p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">distinction</p>
+        </section>
 
-      <article id="loops">
-        <h2>Loops</h2>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="loops">Loops</h2>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">loops.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Let mutable total be 0.
 For i from 1 to 10 inclusive do:
@@ -177,13 +222,18 @@ Repeat 3 times:
     Set count to count + 1.
 End.
 Yield count.</code></pre>
-        <p>Output: <code>55</code>, then <code>3</code>.</p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">55
+3</p>
+        </section>
 
-      <article id="functions">
-        <h2>Functions</h2>
-        <p>Functions can be declared in English, conventional or hybrid form, and called directly or piped with <code>|&gt;</code>.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="functions">Functions</h2>
+          <p>Functions can be declared in controlled-English, conventional or hybrid form, and called directly or piped with <code>|&gt;</code>.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">functions.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Define function factorial(n: Integer) returning Integer:
     If n &lt;= 1 then:
@@ -198,24 +248,35 @@ fn double(x: Integer) -&gt; Integer {
 
 Yield factorial(6).
 Yield 21 |&gt; double.</code></pre>
-        <p>Output: <code>720</code>, then <code>42</code>.</p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">720
+42</p>
+        </section>
 
-      <article id="collections">
-        <h2>Collections</h2>
-        <p>Lists support indexing, <code>push</code>/<code>pop</code>, iteration and higher-order operations such as <code>map</code>, <code>filter</code> and <code>fold</code>.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="collections">Collections</h2>
+          <p>Lists support indexing, <code>push</code>/<code>pop</code>, iteration and higher-order operations such as <code>map</code>, <code>filter</code> and <code>fold</code>.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">collections.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Let scores be [1, 2].
 scores.push(3).
 Yield scores.
 Yield len(scores).</code></pre>
-        <p>Output: <code>[1, 2, 3]</code>, then <code>3</code>.</p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">[1, 2, 3]
+3</p>
+        </section>
 
-      <article id="records-choices">
-        <h2>Records and choices</h2>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="records-choices">Records and choices</h2>
+          <p>Records group named fields; choices are tagged unions consumed by exhaustive <code>match</code> expressions. Methods are defined in <code>impl</code> blocks.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">shapes.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Define record Rectangle with
     width: Float,
@@ -243,23 +304,32 @@ fn describe_shape(s: Shape) -&gt; Float {
 Let r be Rectangle { width: 4.0, height: 5.0 }.
 Yield describe_shape(Shape::Circle(2.0)).
 Yield describe_shape(Shape::Box(r)).</code></pre>
-        <p>Output: <code>12.56636</code>, then <code>20.0</code>.</p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">12.56636
+20.0</p>
+        </section>
 
-      <article id="generics">
-        <h2>Generics</h2>
-        <p>Generic functions and types take type parameters; bounds constrain them. Trait bounds are checked exactly.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="generics">Generics</h2>
+          <p>Generic functions and types take type parameters; bounds constrain them and are checked exactly.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">generics.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 fn total_score&lt;T: Summarizable, U&gt;(a: T, b: U) -&gt; Integer where U: Summarizable {
     return a.score() + b.score().
 }</code></pre>
-        <p>See <code>examples/11_traits_and_generics.syla</code> for the full program. Output includes <code>32</code> for the two items shown there.</p>
-      </article>
+          </div>
+          <p>See <code>examples/11_traits_and_generics.syla</code> for the complete program. Output includes <code>32</code> for the two items shown there.</p>
+        </section>
 
-      <article id="traits">
-        <h2>Traits</h2>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="traits">Traits</h2>
+          <p>Traits declare required methods and may provide default implementations.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">traits.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 trait Summarizable {
     fn tag(self) -&gt; String.
@@ -281,22 +351,29 @@ impl Summarizable for TaskItem {
 
 Let t be TaskItem { title: "parser", points: 12 }.
 Yield t.badge().</code></pre>
-        <p>Output: <code>task(parser):12</code>.</p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">task(parser):12</p>
+        </section>
 
-      <article id="modules">
-        <h2>Modules</h2>
-        <p>Multi-file programs use <code>Use module</code>. The browser playground is single-file and refuses this explicitly; use the CLI (<code>syla run</code>, <code>syla build</code>) for module programs such as <code>examples/09_modular_import.syla</code>, which prints <code>144</code>.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="modules">Modules</h2>
+          <p>Multi-file programs use <code>Use module</code>. The browser playground is single-file and refuses this explicitly; use the CLI (<code>syla run</code>, <code>syla build</code>) for module programs such as <code>examples/09_modular_import.syla</code>, which prints <code>144</code>.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">app.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 Use module math_helpers.
 
 Yield square_int(12).</code></pre>
-      </article>
+          </div>
+        </section>
 
-      <article id="ownership">
-        <h2>Ownership</h2>
-        <p>Values move by default. Borrow shares read access; Clone makes an independent copy. The checker reports ownership errors statically (<code>E0301</code>–<code>E0306</code>).</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="ownership">Ownership</h2>
+          <p>Values move by default. <code>Borrow</code> shares read access; <code>Clone</code> makes an independent copy. The checker reports ownership errors statically (<code>E0301</code>–<code>E0306</code>).</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">ownership.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 Let original be [10, 20, 30].
 
@@ -311,13 +388,20 @@ Yield len(copy_list).
 Let mutable scores be [1, 2].
 scores.push(3).
 Yield scores.</code></pre>
-        <p>Output: <code>[10, 20, 30]</code>, <code>[10, 20, 30]</code>, <code>3</code>, <code>[1, 2, 3]</code>.</p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">[10, 20, 30]
+[10, 20, 30]
+3
+[1, 2, 3]</p>
+        </section>
 
-      <article id="errors">
-        <h2>Error handling</h2>
-        <p><code>Option</code> and <code>Result</code> carry failure as values. The <code>?</code> operator propagates errors out of a function.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="errors">Error handling</h2>
+          <p><code>Option</code> and <code>Result</code> carry failure as values. The <code>?</code> operator propagates errors out of a function.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">errors.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 fn safe_divide(a: Integer, b: Integer) -&gt; Result&lt;Integer, String&gt; {
     if b == 0 {
@@ -333,65 +417,121 @@ fn compute_ratio(x: Integer, y: Integer) -&gt; Result&lt;Integer, String&gt; {
 
 Yield compute_ratio(100, 5).unwrap_or(-1).
 Yield compute_ratio(100, 0).unwrap_or(-1).</code></pre>
-        <p>Output: <code>30</code>, then <code>-1</code>.</p>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">30
+-1</p>
+        </section>
 
-      <article id="capabilities">
-        <h2>Capabilities</h2>
-        <p>Effectful operations need declared capabilities (<code>Require capability ...</code>), checked statically and restricted by <code>syla.toml</code> project policy at run time. The browser build has no filesystem, process or FFI host access.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="capabilities">Capabilities</h2>
+          <p>Effectful operations need declared capabilities (<code>Require capability ...</code>), checked statically and restricted by <code>syla.toml</code> project policy at run time. The browser build has no filesystem, process, thread or FFI host access.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">capability.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 Require capability Console.
 
 Yield "capability declared".</code></pre>
-      </article>
+          </div>
+          <p class="output-label">Output</p>
+          <p class="output-sample">capability declared</p>
+        </section>
 
-      <article id="concurrency">
-        <h2>Concurrency and async</h2>
-        <p><code>async fn</code>, <code>await</code>, bounded channels, <code>FutureExecutor</code> and <code>TaskScope</code> are part of the language. On WebAssembly, thread-requiring programs are refused explicitly (<code>E0412</code>) unless the single-threaded execution profile is selected — this playground runs the default profile, so use the VM, native or C99 backends for concurrent programs. See the <a href="../docs/#backends">backend matrix</a>.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="concurrency">Concurrency and async</h2>
+          <p><code>async fn</code>, <code>await</code>, bounded channels, <code>FutureExecutor</code> and <code>TaskScope</code> are part of the language. On WebAssembly, thread-requiring programs are refused explicitly (<code>E0412</code>) in the default profile — the playground runs that profile, so use the VM, native or C99 backends for concurrent programs. See the <a href="../docs/#backends">backend matrix</a>.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">concurrency.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 async fn worker(q: Channel&lt;Integer&gt;) -&gt; Integer {
     Let v be (await q.recv_async()).unwrap().
     return v * 2.
 }</code></pre>
-      </article>
+          </div>
+        </section>
 
-      <article id="reactive">
-        <h2>Reactive programming</h2>
-        <p>Generic <code>Signal&lt;T&gt;</code> values recompute automatically when a dependency changes; cycles are detected and reported. Signals are verified on the VM, native, C99 and single-threaded WASM profiles. See <code>examples/apps/</code> in the repository for reactive programs.</p>
-        <pre class="inline-code" data-highlight><code>Edition 2026.
+        <section>
+          <h2 id="reactive">Reactive programming</h2>
+          <p>Generic <code>Signal&lt;T&gt;</code> values recompute automatically when a dependency changes; cycles are detected and reported. Signals are verified on the VM, native, C99 and single-threaded WebAssembly profiles. Reactive example programs live under <code>examples/apps/</code> in the repository.</p>
+          <div class="code-block">
+            <div class="code-block-head"><span class="code-label">reactive.syla</span></div>
+            <pre data-highlight><code>Edition 2026.
 
 // Signal values recompute when their dependencies change.
 // Full reactive examples live in examples/apps/ in the repository.</code></pre>
-      </article>
+          </div>
+        </section>
 
-      <nav class="prev-next" aria-label="Pagination">
-        <span><a href="../">← Home</a></span>
-        <span><a href="../docs/">Documentation →</a></span>
-      </nav>
+        <nav class="prev-next" aria-label="Pagination">
+          <a href="../"><span class="pager-label">Previous</span>Home</a>
+          <a href="../docs/"><span class="pager-label">Next</span>Documentation</a>
+        </nav>
+      </div>
     </div>
   </main>
 
   <footer class="site-footer">
-    <div class="footer-inner">
-      <span class="brand-name">SYLA</span>
-      <nav aria-label="Footer">
-        <a href="../">Home</a><a href="../docs/">Documentation</a><a href="../downloads/">Downloads</a><a href="../status/">Status</a>
-        <a href="https://github.com/MohandasKosanam/syla" rel="noopener">Repository</a>
-      </nav>
-      <span class="footer-note">Human Expression. Machine Precision. · MIT OR Apache-2.0</span>
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <svg class="brand-wordmark" viewBox="0 0 190 74" role="img" aria-label="SYLA">
+            <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+              <path d="M44 16 H16 V34 H44 V58 H16"/>
+              <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+              <path d="M104 16 V58 H130"/>
+              <path d="M142 58 L160 16 L178 58"/>
+            </g>
+            <path d="M148 44 H172" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="butt"/>
+          </svg>
+          <p>A statically typed programming language with readable expression styles and one deterministic compiler model.</p>
+        </div>
+        <div class="footer-col">
+          <h3>Language</h3>
+          <ul>
+            <li><a href="./">Learn</a></li>
+            <li><a href="../playground/">Playground</a></li>
+            <li><a href="../downloads/">Downloads</a></li>
+            <li><a href="../status/">Status</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Documentation</h3>
+          <ul>
+            <li><a href="../docs/#overview">Overview</a></li>
+            <li><a href="../docs/#cli">Command-line interface</a></li>
+            <li><a href="../docs/#backends">Backends</a></li>
+            <li><a href="../docs/#self-hosting">Self-hosting</a></li>
+            <li><a href="../docs/#security">Security</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Development</h3>
+          <ul>
+            <li><a href="https://github.com/MohandasKosanam/syla" rel="noopener">Source repository</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/LANGUAGE_SPEC.md" rel="noopener">Language specification</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/GRAMMAR.ebnf" rel="noopener">Grammar (EBNF)</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/BACKENDS.md" rel="noopener">Backend matrix</a></li>
+            <li><a href="../docs/#limits">Known limits</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Community</h3>
+          <ul>
+            <li><a href="../community/">Community &amp; contributing</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/issues" rel="noopener">Issue tracker</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/CONTRIBUTING.md" rel="noopener">Contributing guide</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/LICENSE" rel="noopener">License (MIT OR Apache-2.0)</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>SYLA — Human Expression. Machine Precision.</span>
+        <span>Edition 2026 &middot; compiler 1.0.0 &middot; MIT OR Apache-2.0 &middot; development preview</span>
+      </div>
     </div>
   </footer>
 
   <script src="../app.js"></script>
-  <script>
-    (function () {
-      var sel = document.getElementById("learn-nav-select");
-      if (sel) sel.addEventListener("change", function () {
-        var t = document.getElementById(sel.value);
-        if (t) t.scrollIntoView({ behavior: "smooth" });
-      });
-    })();
-  </script>
 </body>
 </html>

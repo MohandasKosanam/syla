@@ -3,95 +3,202 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="SYLA development status: compiler version, backends, bootstrap evidence and known limits.">
+  <meta name="description" content="SYLA development status: compiler version, backend coverage, bootstrap evidence, verification results and known limitations.">
   <title>Status — SYLA</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%2310b981'/><text x='50' y='72' font-size='64' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>S</text></svg>">
+  <meta name="theme-color" content="#f7f8fa">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../style.css">
+  <script>(function(){try{var p=localStorage.getItem('syla-theme')||'auto';var d=p==='dark'||(p!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');document.documentElement.setAttribute('data-theme-pref',p);}catch(e){}})();</script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
+
   <header class="site-header">
     <nav class="nav" aria-label="Primary">
-      <a class="brand" href="../" aria-label="SYLA home"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-name">SYLA</span></a>
-      <div class="nav-links">
-        <a href="../#playground">Playground</a>
+      <a class="brand" href="../" aria-label="SYLA home">
+        <svg class="brand-wordmark" viewBox="0 0 190 74" role="img" aria-label="SYLA">
+          <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+            <path d="M44 16 H16 V34 H44 V58 H16"/>
+            <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+            <path d="M104 16 V58 H130"/>
+            <path d="M142 58 L160 16 L178 58"/>
+          </g>
+          <path d="M148 44 H172" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="butt"/>
+        </svg>
+      </a>
+      <div class="nav-links" id="nav-links">
         <a href="../learn/">Learn</a>
         <a href="../docs/">Documentation</a>
+        <a href="../playground/">Playground</a>
         <a href="../downloads/">Downloads</a>
-        <a href="./" aria-current="page">Status</a>
+        <a href="../community/">Community</a>
         <a href="https://github.com/MohandasKosanam/syla" rel="noopener">GitHub</a>
       </div>
-      <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle colour theme"><span id="theme-label">Dark</span></button>
+      <span class="nav-spacer"></span>
+      <div class="nav-actions">
+        <select class="theme-select" data-theme-select aria-label="Colour theme">
+          <option value="auto">Auto</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="nav-links">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+        </button>
+      </div>
     </nav>
   </header>
 
   <main id="main">
-    <section aria-labelledby="status-title">
-      <div class="section-head">
-        <h1 id="status-title">Language status</h1>
-        <p>
-          This page records the state verified at the current development checkpoint.
-          Numbers below belong to that checkpoint (commit <code>e119d33</code>); they are
-          evidence, not a live dashboard.
+    <div class="page-band">
+      <div class="container">
+        <nav class="breadcrumbs" aria-label="Breadcrumb">
+          <a href="../">Home</a><span aria-hidden="true">/</span><span aria-current="page">Status</span>
+        </nav>
+        <h1>Development status</h1>
+        <p class="lead">
+          The state of the SYLA compiler and website at the current development
+          checkpoint. Figures on this page are recorded evidence, not a live dashboard.
         </p>
       </div>
+    </div>
 
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th scope="col">Item</th><th scope="col">State</th></tr></thead>
-          <tbody>
-            <tr><td>Compiler version</td><td>1.0.0 (Edition 2026), development branch <code>syle-autonomous-correction</code></td></tr>
-            <tr><td>Public release</td><td>None published. Source builds only.</td></tr>
-            <tr><td>Full workspace gate</td><td><code>SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast</code> — 384 tests passed, exit 0 (checkout checkpoint).</td></tr>
-            <tr><td>Conformance</td><td>84/84 cases at Stages 1, 2 and 3.</td></tr>
-            <tr><td>Self-hosting</td><td>Stage 2 and Stage 3 C byte-identical (3,467,015 bytes, SHA-256 <code>2f4ecef8…132e</code>); Stage 4 independence verified without Stage 0.</td></tr>
-            <tr><td>Backends</td><td>VM, native (Rust), C99, WebAssembly, direct x86-64 (verified subset), bytecode. See the <a href="../docs/#backends">matrix</a>.</td></tr>
-            <tr><td>Memory reclamation</td><td>C99 refcount reclamation with owned/borrowed return analysis; the 200,000-iteration regression passes under a 2 MB tracked-memory ceiling.</td></tr>
-            <tr><td>Generic traits</td><td>Exact generic trait identity in Stage 0; generic trait impls in SYLA/0 for concrete instantiations.</td></tr>
-          </tbody>
-        </table>
+    <div class="wide-layout">
+      <div class="status-grid">
+        <div class="status-card">
+          <span class="status-value">compiler 1.0.0 &middot; Edition 2026</span>
+          <h3>Development preview</h3>
+          <p>Active development on <code>syle-autonomous-correction</code>. No public release binary or version tag has been published.</p>
+        </div>
+        <div class="status-card">
+          <span class="status-value">self-host fixed point</span>
+          <h3>Stages 2 and 3 byte-identical</h3>
+          <p>C output: 3,467,015 bytes, SHA-256 <code>2f4ecef8&hellip;132e</code>. Stage 4, built without Stage 0, reproduces the same bytes.</p>
+        </div>
+        <div class="status-card">
+          <span class="status-value">conformance 84 / 84</span>
+          <h3>Corpus passes at Stages 1, 2 and 3</h3>
+          <p>The SYLA/0 self-hosted compiler passes the full corpus conformance suite at each bootstrap stage.</p>
+        </div>
+        <div class="status-card">
+          <span class="status-value">workspace gate</span>
+          <h3>390 tests passing</h3>
+          <p>Full <code>SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast</code> run at checkpoint <code>ff00e38</code>: 74 test suites, 390 passed, exit 0.</p>
+        </div>
       </div>
-    </section>
 
-    <section aria-labelledby="experimental-title">
-      <h2 id="experimental-title">Experimental and partial</h2>
-      <ul>
-        <li><strong>Direct x86-64 backend:</strong> verified subset only (integers, booleans, string literals, direct calls, branches, Yield). Everything else fails explicitly.</li>
-        <li><strong>SYLA/0 self-hosted profile:</strong> a documented subset of the language; generic traits/impls and some patterns are outside it and rejected with diagnostics.</li>
-        <li><strong>Browser playground:</strong> single-file programs; no threads, files, processes or FFI; multi-file modules refused explicitly.</li>
-      </ul>
-    </section>
+      <div class="prose">
+        <h2 id="capabilities">Verified capabilities</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Area</th><th scope="col">State</th></tr></thead>
+            <tbody>
+              <tr><td>Language editions</td><td>Edition 2026; controlled English, mathematical, conventional and hybrid expression styles over one AST and IR.</td></tr>
+              <tr><td>Type system</td><td>Static types, ownership and borrowing, bounded generics, traits with default methods, records, choices, pattern matching, <code>Option</code>/<code>Result</code>.</td></tr>
+              <tr><td>Capabilities</td><td>Static declarations plus runtime <code>syla.toml</code> policy; FFI signatures validated; transitive package capabilities audited.</td></tr>
+              <tr><td>Backends</td><td>VM bytecode, native (Rust), ISO C99, WebAssembly, direct x86-64 (verified subset), validated <code>.sylabc</code>. See the <a href="../docs/#backends">matrix</a>.</td></tr>
+              <tr><td>Memory reclamation</td><td>C99 refcount reclamation with owned/borrowed return analysis; the 200,000-iteration regression passes under a 2 MB tracked-memory ceiling.</td></tr>
+              <tr><td>Self-hosting</td><td>Bootstrap Stages 0–4 verified; SYLA/0 is a documented subset with explicit rejection outside it.</td></tr>
+              <tr><td>Browser compiler</td><td>Genuine compiler compiled to WebAssembly and run in a Web Worker; single-file profile with explicit rejection of unavailable operations.</td></tr>
+            </tbody>
+          </table>
+        </div>
 
-    <section aria-labelledby="limits-title">
-      <h2 id="limits-title">Known limitations</h2>
-      <ul>
-        <li>C99 and native backends allocate heap values without general reclamation on unbounded allocation histories; memory grows until exit there. C99 loop/return reclamation covers the implemented cases.</li>
-        <li>Discarded results of borrowed callees (outside the owned-return analysis) in hot loops can still accumulate memory.</li>
-        <li>WebAssembly concurrency needs the single-threaded execution profile; the default profile refuses concurrent programs with <code>E0412</code>.</li>
-        <li>The native backend reserves a large rustc stack for very large generated programs.</li>
-      </ul>
-    </section>
+        <h2 id="experimental">Experimental and partial</h2>
+        <ul>
+          <li><strong>Direct x86-64 backend:</strong> verified subset only (integers, booleans, string literals, direct calls, branches, <code>Yield</code>). Everything else fails explicitly.</li>
+          <li><strong>SYLA/0 self-hosted profile:</strong> a documented subset of the language; generic traits/impls and some patterns are outside it and rejected with diagnostics.</li>
+          <li><strong>Browser playground:</strong> single-file programs; no threads, files, processes or FFI; multi-file modules refused explicitly.</li>
+        </ul>
 
-    <section aria-labelledby="sources-title">
-      <h2 id="sources-title">Sources and roadmap</h2>
-      <p>
-        Source: <a href="https://github.com/MohandasKosanam/syla" rel="noopener">github.com/MohandasKosanam/syla</a>.
-        Engineering records and the remaining-task backlog live under <code>docs/reviews/</code> in the repository.
-        Next objectives: complete the remaining P1 memory/lifetime and generic-parity qualification,
-        expand direct native/WASM/bytecode coverage, cross-platform and reproducibility qualification,
-        performance and tooling, first-public-release packaging, then the remaining P2 and Phase A–R objectives.
-      </p>
-    </section>
+        <h2 id="limits">Known limitations</h2>
+        <ul>
+          <li>C99 and native backends allocate heap values without general reclamation on unbounded allocation histories; memory grows until exit there. C99 loop/return reclamation covers the implemented cases.</li>
+          <li>Discarded results of borrowed callees (outside the owned-return analysis) in hot loops can still accumulate memory.</li>
+          <li>WebAssembly concurrency needs the single-threaded execution profile; the default profile refuses concurrent programs with <code>E0412</code>.</li>
+          <li>The native backend reserves a large <code>rustc</code> stack for very large generated programs.</li>
+          <li>No prebuilt binaries, installers packaging release artifacts, or version tags exist yet.</li>
+        </ul>
+
+        <h2 id="verification">Verification and records</h2>
+        <p>
+          Engineering records, conformance results and the remaining-task backlog live under
+          <code>docs/reviews/</code> in the repository. Workspace qualification runs in GitHub
+          Actions on Ubuntu, Windows and macOS, with self-host bootstrap jobs on Ubuntu and macOS.
+          The published website is a development preview built from the development branch.
+        </p>
+        <p>
+          Next objectives: complete remaining memory-lifetime and generic-parity qualification,
+          expand direct native/WASM/bytecode coverage, cross-platform and reproducibility
+          qualification, performance and tooling, first-public-release packaging, then the
+          remaining P2 and Phase A–R objectives.
+        </p>
+
+        <nav class="prev-next" aria-label="Pagination">
+          <a href="../downloads/"><span class="pager-label">Previous</span>Downloads</a>
+          <a href="../community/"><span class="pager-label">Next</span>Community</a>
+        </nav>
+      </div>
+    </div>
   </main>
 
   <footer class="site-footer">
-    <div class="footer-inner">
-      <span class="brand-name">SYLA</span>
-      <nav aria-label="Footer">
-        <a href="../">Home</a><a href="../learn/">Learn</a><a href="../docs/">Documentation</a><a href="../downloads/">Downloads</a>
-        <a href="https://github.com/MohandasKosanam/syla" rel="noopener">Repository</a>
-      </nav>
-      <span class="footer-note">Human Expression. Machine Precision. · MIT OR Apache-2.0</span>
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <svg class="brand-wordmark" viewBox="0 0 190 74" role="img" aria-label="SYLA">
+            <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+              <path d="M44 16 H16 V34 H44 V58 H16"/>
+              <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+              <path d="M104 16 V58 H130"/>
+              <path d="M142 58 L160 16 L178 58"/>
+            </g>
+            <path d="M148 44 H172" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="butt"/>
+          </svg>
+          <p>A statically typed programming language with readable expression styles and one deterministic compiler model.</p>
+        </div>
+        <div class="footer-col">
+          <h3>Language</h3>
+          <ul>
+            <li><a href="../learn/">Learn</a></li>
+            <li><a href="../playground/">Playground</a></li>
+            <li><a href="../downloads/">Downloads</a></li>
+            <li><a href="./">Status</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Documentation</h3>
+          <ul>
+            <li><a href="../docs/#overview">Overview</a></li>
+            <li><a href="../docs/#cli">Command-line interface</a></li>
+            <li><a href="../docs/#backends">Backends</a></li>
+            <li><a href="../docs/#self-hosting">Self-hosting</a></li>
+            <li><a href="../docs/#security">Security</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Development</h3>
+          <ul>
+            <li><a href="https://github.com/MohandasKosanam/syla" rel="noopener">Source repository</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/LANGUAGE_SPEC.md" rel="noopener">Language specification</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/GRAMMAR.ebnf" rel="noopener">Grammar (EBNF)</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/BACKENDS.md" rel="noopener">Backend matrix</a></li>
+            <li><a href="../docs/#limits">Known limits</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Community</h3>
+          <ul>
+            <li><a href="../community/">Community &amp; contributing</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/issues" rel="noopener">Issue tracker</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/CONTRIBUTING.md" rel="noopener">Contributing guide</a></li>
+            <li><a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/LICENSE" rel="noopener">License (MIT OR Apache-2.0)</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>SYLA — Human Expression. Machine Precision.</span>
+        <span>Edition 2026 &middot; compiler 1.0.0 &middot; MIT OR Apache-2.0 &middot; development preview</span>
+      </div>
     </div>
   </footer>
 

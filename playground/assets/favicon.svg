@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="SYLA">
+  <rect width="64" height="64" rx="12" fill="#172B43"/>
+  <g transform="translate(7 22.5) scale(0.263)" fill="none" stroke="#F2F5F8" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6">
+    <path d="M44 16 H16 V34 H44 V58 H16"/>
+    <path d="M56 16 L72 36 L88 16 M72 36 V58"/>
+    <path d="M104 16 V58 H130"/>
+    <path d="M142 58 L160 16 L178 58"/>
+  </g>
+  <path d="M7 22.5" fill="none"/>
+  <g transform="translate(7 22.5) scale(0.263)" fill="none" stroke="#56B9A8" stroke-width="9" stroke-linecap="butt">
+    <path d="M148 44 H172"/>
+  </g>
+</svg>
