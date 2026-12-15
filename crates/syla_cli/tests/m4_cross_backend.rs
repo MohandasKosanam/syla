@@ -17,6 +17,13 @@ fn work_dir(tag: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    // A process-local counter makes every directory unique even when two
+    // parallel tests read the same coarse clock value (seen on macOS CI).
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+    let nanos = nanos
+        .wrapping_mul(65536)
+        .wrapping_add(NEXT_DIR.fetch_add(1, Ordering::Relaxed) as u128);
     let dir = std::env::temp_dir().join(format!("syla_m4_{}_{}_{}", tag, std::process::id(), nanos));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create work dir");
@@ -179,7 +186,11 @@ Yield async::block_on(coop_step(ch)).
         }
     }
 
-    // Check gcc / clang with -std=c99 -Wall -Wextra -Werror if on PATH
+    // Check gcc / clang with -std=c99 -Wall -Wextra -Werror if on PATH.
+    // On Windows a bare `clang` on PATH (MinGW) cannot link without the
+    // MSVC environment, and the MSVC `/W3 /WX` path above already covers
+    // the strict compile there, so only run gcc/clang off Windows.
+    #[cfg(not(windows))]
     for cc in ["gcc", "clang"] {
         if Command::new(cc).arg("--version").output().is_ok() {
             let exe = dir.join(format!("strict_{}", cc));

@@ -14,6 +14,13 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    // A process-local counter makes every directory unique even when two
+    // parallel tests read the same coarse clock value (seen on macOS CI).
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+    let nanos = nanos
+        .wrapping_mul(65536)
+        .wrapping_add(NEXT_DIR.fetch_add(1, Ordering::Relaxed) as u128);
     let dir = std::env::temp_dir().join(format!("{}_{}_{}", prefix, std::process::id(), nanos));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -400,4 +407,88 @@ reactive::dispose(Mutably borrow s).
 reactive::set(Mutably borrow s, 20).
 "#;
     assert_all_backends_fail(dispose_set_src, "dispose_set");
+}
+
+/// Parallel tests must never share a temporary directory. On macOS CI a
+/// coarse clock made two tests derive the same `pid + nanos` directory, so
+/// one test's `main.syla` overwrote the other's and a sibling's output
+/// appeared in `dependency_chain_propagates_in_order`.
+#[test]
+fn parallel_temp_dirs_are_unique() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+    let seen = Arc::new(Mutex::new(HashSet::new()));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let seen = Arc::clone(&seen);
+        handles.push(std::thread::spawn(move || {
+            let mut local = Vec::new();
+            for _ in 0..50 {
+                local.push(temp_dir("syla_reactive_unique"));
+            }
+            seen.lock().unwrap().extend(local);
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let count = seen.lock().unwrap().len();
+    assert_eq!(count, 8 * 50, "temp_dir returned duplicate paths under parallel calls");
+    for d in seen.lock().unwrap().iter() {
+        let _ = fs::remove_dir_all(d);
+    }
+}
+
+/// Two different programs that share the same entry file name (`main.syla`)
+/// must keep their own output when run concurrently through the CLI and the
+/// shared incremental cache.
+#[test]
+fn concurrent_same_named_programs_keep_their_own_output() {
+    let dir_a = temp_dir("syla_reactive_iso_a");
+    let dir_b = temp_dir("syla_reactive_iso_b");
+    let prog_a = dir_a.join("main.syla");
+    let prog_b = dir_b.join("main.syla");
+    let src_a = "Edition 2026.
+Let mutable n be reactive::cell(1).
+Let d be reactive::derive(n, |x| x + 1).
+Yield reactive::get(d).
+reactive::set(Mutably borrow n, 2).
+Yield reactive::get(d).
+reactive::set(Mutably borrow n, 2).
+Yield reactive::get(d).
+";
+    let src_b = "Edition 2026.
+Let mutable base be reactive::cell(1).
+Let plus be reactive::derive(base, |x| x + 1).
+Let scaled be reactive::derive(plus, |y| y * 10).
+Yield reactive::get(scaled).
+reactive::set(Mutably borrow base, 4).
+Yield reactive::get(scaled).
+";
+    fs::write(&prog_a, src_a).expect("write a");
+    fs::write(&prog_b, src_b).expect("write b");
+    for round in 0..6 {
+        let child_a = Command::new(syla_bin())
+            .args(["run", prog_a.to_str().unwrap()])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn a");
+        let child_b = Command::new(syla_bin())
+            .args(["run", prog_b.to_str().unwrap()])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn b");
+        let out_a = child_a.wait_with_output().expect("wait a");
+        let out_b = child_b.wait_with_output().expect("wait b");
+        assert!(out_a.status.success(), "a failed: {}", String::from_utf8_lossy(&out_a.stderr));
+        assert!(out_b.status.success(), "b failed: {}", String::from_utf8_lossy(&out_b.stderr));
+        let a_lines = lines(String::from_utf8_lossy(&out_a.stdout).trim());
+        let b_lines = lines(String::from_utf8_lossy(&out_b.stdout).trim());
+        assert_eq!(a_lines, vec!["2", "3", "3"], "round {} program a", round);
+        assert_eq!(b_lines, vec!["20", "50"], "round {} program b", round);
+    }
+    let _ = fs::remove_dir_all(&dir_a);
+    let _ = fs::remove_dir_all(&dir_b);
 }

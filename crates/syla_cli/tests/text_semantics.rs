@@ -21,6 +21,13 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    // A process-local counter makes every directory unique even when two
+    // parallel tests read the same coarse clock value (seen on macOS CI).
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+    let nanos = nanos
+        .wrapping_mul(65536)
+        .wrapping_add(NEXT_DIR.fetch_add(1, Ordering::Relaxed) as u128);
     let dir = std::env::temp_dir().join(format!("{}_{}_{}", prefix, std::process::id(), nanos));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir

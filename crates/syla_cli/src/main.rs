@@ -441,6 +441,20 @@ fn check_wasm_execution_profile(
     }
 }
 
+fn mark_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(perms.mode() | 0o755);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 fn cmd_build(args: &[String]) -> i32 {
     let mut file: Option<String> = None;
     let mut out_path: Option<String> = None;
@@ -544,6 +558,12 @@ fn cmd_build(args: &[String]) -> i32 {
         if let Err(e) = std::fs::write(&final_out, &bytes) {
             eprintln!("Write failed: {}", e);
             return 1;
+        }
+        // A cached native binary written with `fs::write` has no execute
+        // bit on Unix; the caller would then fail with PermissionDenied
+        // (EACCES) when running it. Restore it for executable targets.
+        if matches!(target.as_str(), "native" | "native-c" | "x64" | "x64-elf") {
+            mark_executable(&final_out);
         }
         println!(
             "Built `{}` -> `{}` (target: {}, cached)",

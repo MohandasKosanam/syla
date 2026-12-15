@@ -16,6 +16,20 @@ use syla_stdlib::RuntimePolicy;
 use syla_types::Capability;
 use syla_vm::{execute, run_tests};
 
+/// Unique value for temporary directory names. A process-local counter keeps
+/// names distinct even when parallel tests read the same coarse clock value.
+fn unique_nanos() -> u128 {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    nanos
+        .wrapping_mul(65536)
+        .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed) as u128)
+}
+
 fn compile_full(src: &str, opt: OptLevel) -> Result<(IrModule, SourceMap), (DiagnosticBag, SourceMap)> {
     let mut sm = SourceMap::new();
     let mut bag = DiagnosticBag::new();
@@ -270,10 +284,7 @@ Yield if b > 20 then b else 0.";
     let tmp_dir = std::env::temp_dir().join(format!(
         "syla_conformance_artifacts_{}_{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        unique_nanos()
     ));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).unwrap();
@@ -385,10 +396,7 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
     let tmp_dir = std::env::temp_dir().join(format!(
         "syla_cli_native_rpn_{}_{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        unique_nanos()
     ));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).unwrap();
@@ -418,4 +426,61 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
         .collect();
     assert_eq!(rpn_lines, vec!["60", "2000"]);
     let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+/// A cache hit for a native build must still produce a runnable executable.
+/// `fs::write` of cached bytes creates mode 0644 on Unix; before the fix the
+/// second build produced a file that failed with PermissionDenied (EACCES).
+#[test]
+#[cfg(unix)]
+fn cached_native_build_restores_executable_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let syla_bin = env!("CARGO_BIN_EXE_syla");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "syla_cached_exec_{}_{}",
+        std::process::id(),
+        unique_nanos()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let prog = repo_root.join("examples/08_self_hosting_mini_eval.syla");
+    let first = dir.join("first");
+    let second = dir.join("second");
+    let run_build = |out: &Path| {
+        Command::new(syla_bin)
+            .args([
+                "build",
+                prog.to_str().unwrap(),
+                "--target",
+                "native",
+                "-o",
+                out.to_str().unwrap(),
+            ])
+            .env("SYLA_NO_INCREMENTAL", "0")
+            .output()
+            .expect("build")
+    };
+    let b1 = run_build(&first);
+    assert!(b1.status.success(), "first build failed: {}", String::from_utf8_lossy(&b1.stderr));
+    let b2 = run_build(&second);
+    assert!(b2.status.success(), "second build failed: {}", String::from_utf8_lossy(&b2.stderr));
+    // The same source and target must be a cache hit (the second output is
+    // restored from cache instead of recompiled).
+    let b2_stdout = String::from_utf8_lossy(&b2.stdout);
+    assert!(
+        b2_stdout.contains("cached"),
+        "expected a cache hit for the second build, got: {}",
+        b2_stdout
+    );
+    let mode = fs::metadata(&second).unwrap().permissions().mode();
+    assert!(mode & 0o111 != 0, "cached native binary is not executable: mode {:o}", mode);
+    let run = Command::new(&second).output().expect("run cached executable");
+    assert!(run.status.success());
+    let lines: Vec<String> = String::from_utf8_lossy(&run.stdout)
+        .lines()
+        .map(|s| s.trim().to_string())
+        .collect();
+    assert_eq!(lines, vec!["60", "2000"]);
+    let _ = fs::remove_dir_all(&dir);
 }
