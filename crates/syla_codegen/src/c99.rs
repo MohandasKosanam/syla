@@ -189,6 +189,7 @@ pub fn compile_c_executable(
             String::from_utf8_lossy(&out.stderr)
         ));
     }
+    make_executable(output_path)?;
     Ok(())
 }
 
@@ -447,6 +448,27 @@ pub fn compile_c99_binary(
             String::from_utf8_lossy(&out.stderr)
         ));
     }
+    make_executable(output_path)?;
+    Ok(())
+}
+
+/// `rustc -o` normally writes an executable file, but on some Unix setups
+/// the output lands with mode 0644 and the caller then fails with
+/// `PermissionDenied` (EACCES, code 13) when it tries to run it. Set the
+/// execute bits explicitly so the produced binary is runnable.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(path)
+        .map(|m| m.permissions())
+        .map_err(|e| format!("Failed to stat `{}`: {}", path.display(), e))?;
+    perms.set_mode(perms.mode() | 0o755);
+    std::fs::set_permissions(path, perms)
+        .map_err(|e| format!("Failed to mark `{}` executable: {}", path.display(), e))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
@@ -1359,6 +1381,12 @@ fn emit_c99_instr(
 
 const C99_RUNTIME: &str = r#"
 #ifdef _WIN32
+/* MSVC marks getenv() deprecated (C4996); the strict emitted-C test
+   compiles with /W3 /WX, so silence those warnings for the emitted
+   translation unit instead of rewriting every call site. */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif

@@ -228,6 +228,27 @@ pub fn compile_native_binary(
             String::from_utf8_lossy(&status.stderr)
         ));
     }
+    make_executable(output_path)?;
+    Ok(())
+}
+
+/// `rustc -o` normally writes an executable file, but on some Unix setups
+/// the output lands with mode 0644 and the caller then fails with
+/// `PermissionDenied` (EACCES, code 13) when it tries to run it. Set the
+/// execute bits explicitly so the produced binary is runnable.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(path)
+        .map(|m| m.permissions())
+        .map_err(|e| format!("Failed to stat `{}`: {}", path.display(), e))?;
+    perms.set_mode(perms.mode() | 0o755);
+    std::fs::set_permissions(path, perms)
+        .map_err(|e| format!("Failed to mark `{}` executable: {}", path.display(), e))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
