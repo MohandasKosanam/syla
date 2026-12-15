@@ -216,12 +216,16 @@
     "  const cap = compilerCtx.syla_input_capacity();",
     "  if (data.length > cap) throw new Error('request of ' + data.length + ' bytes exceeds compiler limit ' + cap);",
     "  const ptr = compilerCtx.syla_input_ptr();",
-    "  freshView(ptr, 0).set(data);",
+    "  if (!ptr) throw new Error('compiler input pointer is null');",
+    "  if (ptr < 0 || ptr + data.length > compilerCtx.memory.buffer.byteLength) throw new Error('compiler input out of bounds (ptr=' + ptr + ', mem=' + compilerCtx.memory.buffer.byteLength + ')');",
+    "  new Uint8Array(compilerCtx.memory.buffer, ptr, data.length).set(data);",
     "  return fn(data.length);",
     "}",
     "function readOut(ptrFn, lenFn, freeFn) {",
     "  const ptr = ptrFn(); const len = lenFn();",
-    "  const bytes = new Uint8Array(compilerCtx.memory.buffer, ptr, Math.max(len, 0)).slice();",
+    "  if (len < 0) { if (freeFn) freeFn(); throw new Error('compiler returned negative length ' + len); }",
+    "  if (len > 0 && (!ptr || ptr + len > compilerCtx.memory.buffer.byteLength)) { if (freeFn) freeFn(); throw new Error('compiler output out of bounds (ptr=' + ptr + ', len=' + len + ', mem=' + compilerCtx.memory.buffer.byteLength + ')'); }",
+    "  const bytes = new Uint8Array(compilerCtx.memory.buffer, ptr, len).slice();",
     "  if (freeFn) freeFn();",
     "  return bytes;",
     "}",
@@ -374,39 +378,6 @@
     var inp = el("stdin-input");
     var text = inp ? inp.value : "";
     return text ? text.split(/\r?\n/) : [];
-  }
-
-  /* ---------------- main-thread fallback execution (static examples only if worker unavailable) ---------------- */
-  function decodeB64(b64) {
-    var bin = atob(b64); var bytes = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
-  }
-  function formatFloat(v) { return Number.isInteger(v) && Number.isFinite(v) ? v.toFixed(1) : String(v); }
-  async function executeMainThread(wasmB64, stdinLines) {
-    var bytes = decodeB64(wasmB64);
-    if (bytes.length > MAX_WASM_BYTES) throw new Error("WASM of " + bytes.length + " bytes exceeds limit");
-    var mem = null, lines = [], total = 0;
-    var queue = (stdinLines || []).slice();
-    function push(s) { total += s.length + 1; if (total > MAX_OUTPUT_CHARS) throw new Error("output limit exceeded"); lines.push(s); }
-    var imports = { env: {
-      syla_yield_i64: function (v) { push(v.toString()); },
-      syla_yield_f64: function (v) { push(formatFloat(v)); },
-      syla_yield_bool: function (v) { push(v !== 0 ? "true" : "false"); },
-      syla_yield_str: function (p, l) { push(new TextDecoder().decode(new Uint8Array(mem.buffer, p, l))); },
-      syla_read_line: function (pp, pl, op, oc) {
-        var ans = queue.length ? String(queue.shift()) : "";
-        var enc = new TextEncoder().encode(ans);
-        var n = Math.min(enc.length, oc);
-        new Uint8Array(mem.buffer, op, oc).set(enc.subarray(0, n));
-        return n;
-      }
-    } };
-    var t0 = performance.now();
-    var res = await WebAssembly.instantiate(bytes.buffer, imports);
-    mem = res.instance.exports.memory;
-    if (typeof res.instance.exports._start === "function") res.instance.exports._start();
-    return { lines: lines, elapsedMs: Math.round(performance.now() - t0), sizeBytes: bytes.length };
   }
 
   /* ---------------- compile paths ---------------- */
@@ -647,8 +618,10 @@
         execRes = await workerCall("execute", { wasmBase64: result.wasm_base64, stdinLines: stdinLinesFromUi() }, EXECUTE_TIMEOUT_MS);
       } catch (e) {
         if (token !== state.runToken) return;
-        // Worker unavailable (e.g. no Worker support): fall back to main thread.
-        execRes = await executeMainThread(result.wasm_base64, stdinLinesFromUi());
+        // Never fall back to the main thread for execution errors: a stuck or
+        // trapped program would freeze the page. A timeout already restarted
+        // the worker; a trap is a real runtime error and must be shown.
+        throw e;
       }
       if (token !== state.runToken) return;
       el("wasm-stdout").textContent = execRes.lines.join("\n");
@@ -896,22 +869,9 @@
     highlightStaticBlocks();
     renderDiagnostics([]);
 
-    // Live server mode (local `syla playground`).
-    try {
-      var resp = await fetch("/api/examples");
-      if (resp.ok) {
-        var list = await resp.json();
-        state.mode = "live";
-        populateExamples(list);
-        var saved = loadAutosave();
-        if (saved) setEditorSource(saved);
-        else if (list.length) setEditorSource(list[0].source);
-        setStatus("Local server compiler ready");
-        return;
-      }
-    } catch (e) { /* fall back to static */ }
-
-    // Static hosting bundle (precompiled examples + browser compiler asset).
+    // Static hosting bundle first (precompiled examples + browser compiler
+    // asset). This is the normal path for the hosted site and makes no
+    // failing request.
     try {
       var sresp = await fetch("./static_bundle.json");
       if (sresp.ok) {
@@ -928,6 +888,22 @@
           // Precompiled example: run it without loading the 2.6 MB compiler.
           runAction("run");
         }
+        return;
+      }
+    } catch (e) { /* fall through to live server probe */ }
+
+    // Live server mode (local `syla playground`), only when no static
+    // bundle is present. This avoids a failed request on the hosted site.
+    try {
+      var resp = await fetch("/api/examples");
+      if (resp.ok) {
+        var list = await resp.json();
+        state.mode = "live";
+        populateExamples(list);
+        var saved = loadAutosave();
+        if (saved) setEditorSource(saved);
+        else if (list.length) setEditorSource(list[0].source);
+        setStatus("Local server compiler ready");
         return;
       }
     } catch (e) { /* fall through */ }

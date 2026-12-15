@@ -250,3 +250,57 @@ for a program that retains every value.
   so a future `main` publish ships the browser compiler. No merge, tag or
   release was made.
 - Remaining: P1-03–P1-05, release packaging/security, then P2 / Phase A–R.
+
+## SYLA-WEB-001 qualification update (2026-12-14)
+
+- GitHub Actions run `49355765350` for `26b3dd8` **failed** (not passed):
+  Ubuntu and Windows failed the strict emitted-C test
+  ``c99_emitted_source_compiles_with_zero_warnings_and_full_m4_parity``
+  (`-Werror=misleading-indentation` on the bytes ``slice`` clamp, plus
+  `-Werror=unused-function` for runtime helpers a given program does not
+  call), Ubuntu also failed
+  ``cli_end_to_end_and_native_self_hosting_eval``
+  (`PermissionDenied` running a stale fixed-path native binary), and the
+  macOS jobs were cancelled. Self-Host Bootstrap (ubuntu) passed.
+  Fixes in this commit: split the clamp onto two lines; mark every C99
+  runtime helper definition `SYLA_UNUSED` (`__attribute__((unused))` on
+  GCC/Clang, empty on MSVC) while leaving declarations and the two mutex
+  globals unmarked; give the two fixed-path tests unique per-process temp
+  directories and remove stale executables first. Locally verified:
+  ``m4_cross_backend`` 3/3 and the conformance test pass; emitted C is
+  byte-checked for the split clamp and marked definitions. The strict
+  `gcc -Wall -Wextra -Werror` compile itself was not re-run on Linux
+  here (no gcc on this machine); the next Actions run is the evidence.
+- Browser security qualification (headless Chrome, static bundle):
+  valid example prints `2000,2000,60,110`; malformed source gives
+  `E0108` with line help; `fs::exists` traps at runtime (`unreachable`),
+  never returns a value; an infinite loop times out at 10 s and the
+  worker restarts; a fresh program then prints `42`; 200,000 prints hit
+  the 1,000,000-char output limit; Cancel stops a run and the next run
+  prints `42`; an endless allocation loop times out and the next run
+  prints `3`; a markup string renders as text (no `img` node).
+  Two defects were found and fixed: the worker made a memory view once
+  and reused a stale buffer after memory growth (every edited program
+  failed with ``offset is out of bounds``), and execution errors fell
+  back to the main thread, which froze the page on an infinite loop.
+  The main-thread runner is removed; errors are shown, never hidden.
+  No failed requests and no console errors in the final run.
+- Static-first init: the page now loads ``static_bundle.json`` first and
+  only probes ``/api/examples`` when no bundle exists, so the hosted
+  site makes no failing request.
+- Accessibility audit (all five pages): one `h1`, `lang="en"`, skip link,
+  `main`, labelled navs and controls, no images; no horizontal overflow
+  at 360/390/768/1440 px. Inline text links are 20–23 px tall (below the
+  24 px target size); recorded, not changed. Screenshots:
+  ``docs/reviews/web-qualification/`` (1440 home, 390 home, 360 learn).
+- Deployment (unchanged, still not published): ``pages.yml`` publishes
+  only on push to ``main`` or manual dispatch. Safe preview without
+  touching ``main``: (1) keep work on ``syle-autonomous-correction``;
+  (2) run the CI ``Verify playground JS syntax & static bundle export``
+  step locally (build `syla_web` for wasm32, export, assert
+  ``syla_web.wasm``); (3) serve the exported folder over HTTP for review;
+  (4) if a public preview URL is wanted, upload that folder as a Pages
+  build artifact from a ``workflow_dispatch`` run on the dev branch or
+  deploy it to a separate preview host — do not merge to ``main``.
+  Official publish still needs explicit founder authorization.
+- Remaining: P1-03–P1-05, release packaging/security, then P2 / Phase A–R.

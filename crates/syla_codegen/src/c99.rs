@@ -1543,7 +1543,7 @@ static BOOL CALLBACK syla_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     syla_tls_key = TlsAlloc();
     return TRUE;
 }
-static void syla_ensure_init(void) {
+static SYLA_UNUSED void syla_ensure_init(void) {
     InitOnceExecuteOnce(&syla_init_once_flag, syla_init_cb, NULL, NULL);
 }
 static SylaTls *syla_get_tls(void) {
@@ -1559,12 +1559,12 @@ static SylaTls *syla_get_tls(void) {
 #else
 static pthread_once_t syla_init_once_flag = PTHREAD_ONCE_INIT;
 static pthread_key_t syla_tls_key;
-static void syla_init_cb(void) {
+static SYLA_UNUSED void syla_init_cb(void) {
     syla_mutex_init(&syla_global_mu);
     syla_mutex_init(&syla_yield_mu);
     pthread_key_create(&syla_tls_key, free);
 }
-static void syla_ensure_init(void) {
+static SYLA_UNUSED void syla_ensure_init(void) {
     pthread_once(&syla_init_once_flag, syla_init_cb);
 }
 static SylaTls *syla_get_tls(void) {
@@ -1581,7 +1581,7 @@ static SylaTls *syla_get_tls(void) {
 
 static SylaVal syla_dispatch(const char *name, const SylaVal *args, size_t nargs);
 
-static void *syla_xalloc(size_t n) {
+static SYLA_UNUSED void*syla_xalloc(size_t n) {
     void *p = malloc(n ? n : 1);
     if (!p) { fprintf(stderr, "Out of memory\n"); exit(1); }
     return p;
@@ -1609,17 +1609,17 @@ static size_t syla_live_bytes = 0;
 static size_t syla_live_peak = 0;
 static size_t syla_live_limit = 0;
 static int syla_live_init_done = 0;
-static void syla_live_report_at_exit(void) {
+static SYLA_UNUSED void syla_live_report_at_exit(void) {
     fprintf(stderr, "live_bytes=%zu peak_bytes=%zu\n", syla_live_bytes, syla_live_peak);
 }
-static void syla_live_init(void) {
+static SYLA_UNUSED void syla_live_init(void) {
     const char *lim = getenv("SYLA_MAX_ALLOC_BYTES");
     const char *rep = getenv("SYLA_REPORT_LIVE");
     syla_live_init_done = 1;
     if (lim && *lim) syla_live_limit = (size_t)strtoull(lim, NULL, 10);
     if (rep && *rep) atexit(syla_live_report_at_exit);
 }
-static void syla_live_add(size_t n) {
+static SYLA_UNUSED void syla_live_add(size_t n) {
     if (!syla_live_init_done) syla_live_init();
     syla_live_bytes += n;
     if (syla_live_bytes > syla_live_peak) syla_live_peak = syla_live_bytes;
@@ -1629,11 +1629,11 @@ static void syla_live_add(size_t n) {
         exit(1);
     }
 }
-static void syla_live_sub(size_t n) {
+static SYLA_UNUSED void syla_live_sub(size_t n) {
     if (syla_live_bytes >= n) syla_live_bytes -= n; else syla_live_bytes = 0;
 }
 typedef struct { size_t rc; size_t size; } SylaHdr;
-static void *syla_tracked_alloc(size_t n) {
+static SYLA_UNUSED void*syla_tracked_alloc(size_t n) {
     size_t total = sizeof(SylaHdr) + (n ? n : 1);
     SylaHdr *hdr = (SylaHdr *)malloc(total);
     if (!hdr) { fprintf(stderr, "Out of memory\n"); exit(1); }
@@ -1643,12 +1643,12 @@ static void *syla_tracked_alloc(size_t n) {
     return (void *)(hdr + 1);
 }
 static SylaHdr *syla_rc_hdr(void *p) { return ((SylaHdr *)p) - 1; }
-static bool syla_val_tracked(SylaTag tag) {
+static SYLA_UNUSED bool syla_val_tracked(SylaTag tag) {
     return tag == SYLA_T_STR || tag == SYLA_T_BYTES || tag == SYLA_T_LIST
         || tag == SYLA_T_SET || tag == SYLA_T_MAP || tag == SYLA_T_TUPLE
         || tag == SYLA_T_RECORD || tag == SYLA_T_VARIANT || tag == SYLA_T_CLOSURE;
 }
-static void *syla_val_ptr(SylaVal v) {
+static SYLA_UNUSED void*syla_val_ptr(SylaVal v) {
     switch (v.tag) {
         case SYLA_T_STR: return v.u.text;
         case SYLA_T_LIST: case SYLA_T_SET: case SYLA_T_TUPLE: return v.u.list;
@@ -1660,7 +1660,7 @@ static void *syla_val_ptr(SylaVal v) {
         default: return NULL;
     }
 }
-static SylaVal syla_val_retain(SylaVal v) {
+static SYLA_UNUSED SylaVal syla_val_retain(SylaVal v) {
     void *p = syla_val_ptr(v);
     if (p) syla_rc_hdr(p)->rc++;
     return v;
@@ -1668,19 +1668,19 @@ static SylaVal syla_val_retain(SylaVal v) {
 static void syla_val_release(SylaVal v);
 /* Release the value a register held before it is overwritten by a newly
    produced value. Untracked tags (ints, bools, unit, ...) are ignored. */
-static SylaVal syla_own(SylaVal oldv, SylaVal newv) {
+static SYLA_UNUSED SylaVal syla_own(SylaVal oldv, SylaVal newv) {
     syla_val_release(oldv);
     return newv;
 }
 
-static char *syla_strdup(const char *s) {
+static SYLA_UNUSED char* syla_strdup(const char *s) {
     size_t len = strlen(s ? s : "");
     char *p = (char *)syla_xalloc(len + 1);
     memcpy(p, s ? s : "", len + 1);
     return p;
 }
 
-static void syla_fail(const char *msg) {
+static SYLA_UNUSED void syla_fail(const char *msg) {
     SylaTls *tls = syla_get_tls();
     if (tls->trap_env) {
         tls->trap_msg = syla_strdup(msg ? msg : "Runtime error");
@@ -1690,15 +1690,15 @@ static void syla_fail(const char *msg) {
     exit(1);
 }
 
-static SylaVal syla_unit(void) { SylaVal v; v.tag = SYLA_T_UNIT; v.u.i = 0; return v; }
-static SylaVal syla_int(int64_t i) { SylaVal v; v.tag = SYLA_T_INT; v.u.i = i; return v; }
-static SylaVal syla_float(double f) { SylaVal v; v.tag = SYLA_T_FLOAT; v.u.f = f; return v; }
-static SylaVal syla_bool(bool b) { SylaVal v; v.tag = SYLA_T_BOOL; v.u.b = b; return v; }
-static SylaVal syla_char(uint32_t c) { SylaVal v; v.tag = SYLA_T_CHAR; v.u.ch = c; return v; }
+static SYLA_UNUSED SylaVal syla_unit(void) { SylaVal v; v.tag = SYLA_T_UNIT; v.u.i = 0; return v; }
+static SYLA_UNUSED SylaVal syla_int(int64_t i) { SylaVal v; v.tag = SYLA_T_INT; v.u.i = i; return v; }
+static SYLA_UNUSED SylaVal syla_float(double f) { SylaVal v; v.tag = SYLA_T_FLOAT; v.u.f = f; return v; }
+static SYLA_UNUSED SylaVal syla_bool(bool b) { SylaVal v; v.tag = SYLA_T_BOOL; v.u.b = b; return v; }
+static SYLA_UNUSED SylaVal syla_char(uint32_t c) { SylaVal v; v.tag = SYLA_T_CHAR; v.u.ch = c; return v; }
 static size_t syla_utf8_count_n(const char *s, size_t len);
 static uint32_t syla_utf8_decode(const unsigned char *p, size_t *len);
 
-static SylaText *syla_text_new(const char *data, size_t len) {
+static SYLA_UNUSED SylaText* syla_text_new(const char *data, size_t len) {
     SylaText *t = (SylaText *)syla_tracked_alloc(sizeof(SylaText));
     t->len = len;
     t->data = (char *)syla_xalloc(len + 1);
@@ -1707,26 +1707,26 @@ static SylaText *syla_text_new(const char *data, size_t len) {
     t->data[len] = '\0';
     return t;
 }
-static SylaVal syla_text_val(const char *data, size_t len) {
+static SYLA_UNUSED SylaVal syla_text_val(const char *data, size_t len) {
     SylaVal v; v.tag = SYLA_T_STR; v.u.text = syla_text_new(data, len); return v;
 }
-static SylaVal syla_str(const char *s) { return syla_text_val(s, s ? strlen(s) : 0); }
-static SylaText *syla_as_text(SylaVal v) {
+static SYLA_UNUSED SylaVal syla_str(const char *s) { return syla_text_val(s, s ? strlen(s) : 0); }
+static SYLA_UNUSED SylaText* syla_as_text(SylaVal v) {
     if (v.tag != SYLA_T_STR) syla_fail("Expected Text");
     return v.u.text;
 }
-static bool syla_text_eq(SylaVal a, SylaVal b) {
+static SYLA_UNUSED bool syla_text_eq(SylaVal a, SylaVal b) {
     return a.u.text->len == b.u.text->len
         && memcmp(a.u.text->data, b.u.text->data, a.u.text->len) == 0;
 }
-static int syla_text_cmp(SylaVal a, SylaVal b) {
+static SYLA_UNUSED int syla_text_cmp(SylaVal a, SylaVal b) {
     size_t n = a.u.text->len < b.u.text->len ? a.u.text->len : b.u.text->len;
     int c = n ? memcmp(a.u.text->data, b.u.text->data, n) : 0;
     if (c != 0) return c < 0 ? -1 : 1;
     if (a.u.text->len == b.u.text->len) return 0;
     return a.u.text->len < b.u.text->len ? -1 : 1;
 }
-static bool syla_text_find(const SylaText *hay, const SylaText *needle, size_t *at) {
+static SYLA_UNUSED bool syla_text_find(const SylaText *hay, const SylaText *needle, size_t *at) {
     if (needle->len == 0) { if (at) *at = 0; return true; }
     if (needle->len > hay->len) return false;
     for (size_t i = 0; i + needle->len <= hay->len; i++) {
@@ -1737,7 +1737,7 @@ static bool syla_text_find(const SylaText *hay, const SylaText *needle, size_t *
     }
     return false;
 }
-static SylaVal syla_bytes_new(const unsigned char *data, size_t len) {
+static SYLA_UNUSED SylaVal syla_bytes_new(const unsigned char *data, size_t len) {
     SylaVal v; v.tag = SYLA_T_BYTES;
     SylaBytes *b = (SylaBytes *)syla_tracked_alloc(sizeof(SylaBytes));
     b->len = len; b->cap = len ? len : 1;
@@ -1746,10 +1746,10 @@ static SylaVal syla_bytes_new(const unsigned char *data, size_t len) {
     if (len && data) memcpy(b->data, data, len);
     v.u.bytes = b; return v;
 }
-static SylaVal syla_bytes_empty(void) { return syla_bytes_new(NULL, 0); }
+static SYLA_UNUSED SylaVal syla_bytes_empty(void) { return syla_bytes_new(NULL, 0); }
 
 // RFC 3629 well-formed UTF-8: rejects overlongs, surrogates and > U+10FFFF.
-static bool syla_utf8_valid(const unsigned char *d, size_t n) {
+static SYLA_UNUSED bool syla_utf8_valid(const unsigned char *d, size_t n) {
     size_t i = 0;
     while (i < n) {
         unsigned char c = d[i];
@@ -1771,40 +1771,40 @@ static bool syla_utf8_valid(const unsigned char *d, size_t n) {
     return true;
 }
 
-static int syla_hex_nibble(unsigned char c) {
+static SYLA_UNUSED int syla_hex_nibble(unsigned char c) {
     if (c >= '0' && c <= '9') return (int)(c - '0');
     if (c >= 'a' && c <= 'f') return (int)(c - 'a') + 10;
     if (c >= 'A' && c <= 'F') return (int)(c - 'A') + 10;
     return -1;
 }
 
-static bool syla_as_bool(SylaVal v) {
+static SYLA_UNUSED bool syla_as_bool(SylaVal v) {
     if (v.tag != SYLA_T_BOOL) syla_fail("Expected Boolean");
     return v.u.b;
 }
 
-static int64_t syla_as_int(SylaVal v) {
+static SYLA_UNUSED int64_t syla_as_int(SylaVal v) {
     if (v.tag != SYLA_T_INT) syla_fail("Expected Integer");
     return v.u.i;
 }
 
-static double syla_as_float(SylaVal v) {
+static SYLA_UNUSED double syla_as_float(SylaVal v) {
     if (v.tag == SYLA_T_FLOAT) return v.u.f;
     if (v.tag == SYLA_T_INT) return (double)v.u.i;
     syla_fail("Expected Float");
     return 0.0;
 }
 
-static const char *syla_as_str(SylaVal v) {
+static SYLA_UNUSED const char*syla_as_str(SylaVal v) {
     if (v.tag != SYLA_T_STR) syla_fail("Expected String");
     return v.u.text->data;
 }
-static size_t syla_as_str_len(SylaVal v) {
+static SYLA_UNUSED size_t syla_as_str_len(SylaVal v) {
     if (v.tag != SYLA_T_STR) syla_fail("Expected String");
     return v.u.text->len;
 }
 
-static char *syla_display(SylaVal v) {
+static SYLA_UNUSED char* syla_display(SylaVal v) {
     char buf[128];
     switch (v.tag) {
         case SYLA_T_INT: snprintf(buf, sizeof(buf), "%" PRId64, v.u.i); return syla_strdup(buf);
@@ -1884,7 +1884,7 @@ static char *syla_display(SylaVal v) {
     }
 }
 
-static SylaVal syla_new_list(size_t cap_hint) {
+static SYLA_UNUSED SylaVal syla_new_list(size_t cap_hint) {
     SylaVal v;
     v.tag = SYLA_T_LIST;
     v.u.list = (SylaList *)syla_tracked_alloc(sizeof(SylaList));
@@ -1895,7 +1895,7 @@ static SylaVal syla_new_list(size_t cap_hint) {
     return v;
 }
 
-static void syla_list_push(SylaVal list, SylaVal item) {
+static SYLA_UNUSED void syla_list_push(SylaVal list, SylaVal item) {
     SylaList *l = list.u.list;
     if (l->len >= l->cap) {
         size_t old_cap = l->cap;
@@ -1906,14 +1906,14 @@ static void syla_list_push(SylaVal list, SylaVal item) {
     l->items[l->len++] = syla_val_retain(item);
 }
 
-static SylaVal syla_new_tuple(const SylaVal *items, size_t n) {
+static SYLA_UNUSED SylaVal syla_new_tuple(const SylaVal *items, size_t n) {
     SylaVal v = syla_new_list(n);
     v.tag = SYLA_T_TUPLE;
     for (size_t i = 0; i < n; i++) syla_list_push(v, items[i]);
     return v;
 }
 
-static SylaVal syla_new_map(void) {
+static SYLA_UNUSED SylaVal syla_new_map(void) {
     SylaVal v;
     v.tag = SYLA_T_MAP;
     v.u.map = (SylaMap *)syla_tracked_alloc(sizeof(SylaMap));
@@ -1924,7 +1924,7 @@ static SylaVal syla_new_map(void) {
     return v;
 }
 
-static void syla_map_insert(SylaVal map, SylaVal key, SylaVal val) {
+static SYLA_UNUSED void syla_map_insert(SylaVal map, SylaVal key, SylaVal val) {
     char *ks = syla_display(key);
     SylaMap *m = map.u.map;
     size_t pos = m->len;
@@ -1955,7 +1955,7 @@ static void syla_map_insert(SylaVal map, SylaVal key, SylaVal val) {
     m->len++;
 }
 
-static SylaVal syla_new_record(const char *type_name) {
+static SYLA_UNUSED SylaVal syla_new_record(const char *type_name) {
     SylaVal v;
     v.tag = SYLA_T_RECORD;
     v.u.rec = (SylaRecord *)syla_tracked_alloc(sizeof(SylaRecord));
@@ -1967,7 +1967,7 @@ static SylaVal syla_new_record(const char *type_name) {
     return v;
 }
 
-static void syla_record_set(SylaVal rec, const char *name, SylaVal val) {
+static SYLA_UNUSED void syla_record_set(SylaVal rec, const char *name, SylaVal val) {
     SylaRecord *r = rec.u.rec;
     for (size_t i = 0; i < r->len; i++) {
         if (strcmp(r->fields[i].key, name) == 0) {
@@ -1987,7 +1987,7 @@ static void syla_record_set(SylaVal rec, const char *name, SylaVal val) {
     r->len++;
 }
 
-static SylaVal syla_get_field(SylaVal obj, const char *field) {
+static SYLA_UNUSED SylaVal syla_get_field(SylaVal obj, const char *field) {
     if (obj.tag == SYLA_T_RECORD) {
         for (size_t i = 0; i < obj.u.rec->len; i++) {
             if (strcmp(obj.u.rec->fields[i].key, field) == 0) return obj.u.rec->fields[i].val;
@@ -2002,12 +2002,12 @@ static SylaVal syla_get_field(SylaVal obj, const char *field) {
     return syla_unit();
 }
 
-static void syla_set_field(SylaVal obj, const char *field, SylaVal val) {
+static SYLA_UNUSED void syla_set_field(SylaVal obj, const char *field, SylaVal val) {
     if (obj.tag != SYLA_T_RECORD) syla_fail("Field mutation on non-record");
     syla_record_set(obj, field, val);
 }
 
-static SylaVal syla_get_index(SylaVal obj, SylaVal index) {
+static SYLA_UNUSED SylaVal syla_get_index(SylaVal obj, SylaVal index) {
     if (obj.tag == SYLA_T_LIST || obj.tag == SYLA_T_TUPLE) {
         int64_t idx = syla_as_int(index);
         if (idx < 0 || (size_t)idx >= obj.u.list->len) syla_fail("Index out of bounds");
@@ -2025,7 +2025,7 @@ static SylaVal syla_get_index(SylaVal obj, SylaVal index) {
     return syla_unit();
 }
 
-static void syla_set_index(SylaVal obj, SylaVal index, SylaVal val) {
+static SYLA_UNUSED void syla_set_index(SylaVal obj, SylaVal index, SylaVal val) {
     if (obj.tag == SYLA_T_LIST) {
         int64_t idx = syla_as_int(index);
         if (idx < 0 || (size_t)idx >= obj.u.list->len) syla_fail("Index out of bounds");
@@ -2048,7 +2048,7 @@ typedef struct SylaEmptyVariantNode {
 } SylaEmptyVariantNode;
 static SylaEmptyVariantNode *syla_empty_variants = NULL;
 
-static SylaVal syla_empty_variant(const char *ch, const char *var) {
+static SYLA_UNUSED SylaVal syla_empty_variant(const char *ch, const char *var) {
     for (SylaEmptyVariantNode *n = syla_empty_variants; n; n = n->next) {
         if (strcmp(n->choice, ch) == 0 && strcmp(n->variant, var) == 0) {
             SylaVal v; v.tag = SYLA_T_VARIANT; v.u.var = n->var; return v;
@@ -2069,7 +2069,7 @@ static SylaVal syla_empty_variant(const char *ch, const char *var) {
     SylaVal v; v.tag = SYLA_T_VARIANT; v.u.var = node->var; return v;
 }
 
-static SylaVal syla_new_variant(const char *ch, const char *var, const SylaVal *pv, size_t n) {
+static SYLA_UNUSED SylaVal syla_new_variant(const char *ch, const char *var, const SylaVal *pv, size_t n) {
     if (n == 0) return syla_empty_variant(ch, var);
     SylaVal v;
     v.tag = SYLA_T_VARIANT;
@@ -2083,16 +2083,16 @@ static SylaVal syla_new_variant(const char *ch, const char *var, const SylaVal *
     return v;
 }
 
-static bool syla_is_variant(SylaVal v, const char *var) {
+static SYLA_UNUSED bool syla_is_variant(SylaVal v, const char *var) {
     return v.tag == SYLA_T_VARIANT && strcmp(v.u.var->variant, var) == 0;
 }
 
-static SylaVal syla_variant_field(SylaVal v, size_t idx) {
+static SYLA_UNUSED SylaVal syla_variant_field(SylaVal v, size_t idx) {
     if (v.tag != SYLA_T_VARIANT || idx >= v.u.var->len) return syla_unit();
     return v.u.var->payload[idx];
 }
 
-static SylaVal syla_new_closure(const char *fn_name, const SylaVal *cv, size_t n) {
+static SYLA_UNUSED SylaVal syla_new_closure(const char *fn_name, const SylaVal *cv, size_t n) {
     SylaVal v;
     v.tag = SYLA_T_CLOSURE;
     v.u.clos = (SylaClosure *)syla_tracked_alloc(sizeof(SylaClosure));
@@ -2107,7 +2107,7 @@ static SylaVal syla_new_closure(const char *fn_name, const SylaVal *cv, size_t n
 static SylaVal syla_task_await(SylaVal task);
 static SylaVal syla_spawn_fn(const char *fn_name, const SylaVal *args, size_t nargs);
 
-static SylaVal syla_call_dynamic(SylaVal clos, const SylaVal *args, size_t nargs) {
+static SYLA_UNUSED SylaVal syla_call_dynamic(SylaVal clos, const SylaVal *args, size_t nargs) {
     if (clos.tag != SYLA_T_CLOSURE) syla_fail("Cannot call non-function");
     size_t total = clos.u.clos->len + nargs;
     SylaVal *full = total ? (SylaVal *)syla_xalloc(sizeof(SylaVal) * total) : NULL;
@@ -2118,7 +2118,7 @@ static SylaVal syla_call_dynamic(SylaVal clos, const SylaVal *args, size_t nargs
     return r;
 }
 
-static SylaVal syla_clone(SylaVal v) {
+static SYLA_UNUSED SylaVal syla_clone(SylaVal v) {
     if (v.tag == SYLA_T_LIST || v.tag == SYLA_T_SET) {
         SylaVal out = syla_new_list(v.u.list->len);
         out.tag = v.tag;
@@ -2134,7 +2134,7 @@ static SylaVal syla_clone(SylaVal v) {
    are freed; concurrency handles are shared by design and stay in the
    program arena. A container's children are released before the container
    itself, so an owned `Drop` reclaims the whole value graph exactly once. */
-static void syla_val_release(SylaVal v) {
+static SYLA_UNUSED void syla_val_release(SylaVal v) {
     if (!syla_val_tracked(v.tag)) return;
     void *p = syla_val_ptr(v);
     if (!p) return;
@@ -2203,7 +2203,7 @@ static void syla_val_release(SylaVal v) {
     }
 }
 
-static bool syla_val_eq(SylaVal a, SylaVal b) {
+static SYLA_UNUSED bool syla_val_eq(SylaVal a, SylaVal b) {
     if (a.tag != b.tag) return false;
     switch (a.tag) {
         case SYLA_T_INT: return a.u.i == b.u.i;
@@ -2277,7 +2277,7 @@ static bool syla_val_eq(SylaVal a, SylaVal b) {
     }
 }
 
-static SylaVal syla_binop(SylaBinOp op, SylaVal l, SylaVal r) {
+static SYLA_UNUSED SylaVal syla_binop(SylaBinOp op, SylaVal l, SylaVal r) {
     if (op == SYLA_OP_ADD && l.tag == SYLA_T_STR && r.tag == SYLA_T_STR) {
         size_t ll = l.u.text->len, rl = r.u.text->len;
         char *buf = (char *)syla_xalloc(ll + rl + 1);
@@ -2367,7 +2367,7 @@ static SylaVal syla_binop(SylaBinOp op, SylaVal l, SylaVal r) {
     return syla_unit();
 }
 
-static SylaVal syla_unary(SylaUnOp op, SylaVal v) {
+static SYLA_UNUSED SylaVal syla_unary(SylaUnOp op, SylaVal v) {
     if (op == SYLA_UNOP_NEG) {
         if (v.tag == SYLA_T_INT) return syla_int((int64_t)(0ULL - (uint64_t)v.u.i));
         if (v.tag == SYLA_T_FLOAT) return syla_float(-v.u.f);
@@ -2377,7 +2377,7 @@ static SylaVal syla_unary(SylaUnOp op, SylaVal v) {
     return syla_unit();
 }
 
-static SylaVal syla_cast(SylaVal v, SylaTag target) {
+static SYLA_UNUSED SylaVal syla_cast(SylaVal v, SylaTag target) {
     if (target == SYLA_T_INT) {
         if (v.tag == SYLA_T_INT) return v;
         if (v.tag == SYLA_T_FLOAT) {
@@ -2438,7 +2438,7 @@ static SylaVal syla_cast(SylaVal v, SylaTag target) {
     return v;
 }
 
-static void syla_yield(SylaVal v) {
+static SYLA_UNUSED void syla_yield(SylaVal v) {
     syla_ensure_init();
     syla_mutex_lock(&syla_yield_mu);
     if (v.tag == SYLA_T_STR) {
@@ -2636,7 +2636,7 @@ struct SylaExecutor {
 
 typedef SylaVal (*SylaCatchFn)(void *ctx);
 
-static bool syla_try_call(SylaCatchFn fn, void *ctx, SylaVal *out_val, char **out_err) {
+static SYLA_UNUSED bool syla_try_call(SylaCatchFn fn, void *ctx, SylaVal *out_val, char **out_err) {
     SylaTls *tls = syla_get_tls();
     jmp_buf env;
     jmp_buf *prev_env = tls->trap_env;
@@ -2675,7 +2675,7 @@ typedef struct {
     size_t nargs;
 } SylaClosCallCtx;
 
-static SylaVal syla_clos_call_thunk(void *p) {
+static SYLA_UNUSED SylaVal syla_clos_call_thunk(void *p) {
     SylaClosCallCtx *c = (SylaClosCallCtx *)p;
     return syla_call_dynamic(c->clos, c->args, c->nargs);
 }
@@ -2704,7 +2704,7 @@ static SYLA_UNUSED SylaVal syla_make_err(const char *msg) {
     return syla_new_variant("Result", "Err", &e, 1);
 }
 
-static int64_t syla_global_active_count(void) {
+static SYLA_UNUSED int64_t syla_global_active_count(void) {
     syla_ensure_init();
     syla_mutex_lock(&syla_global_mu);
     int64_t c = syla_global_active_tasks;
@@ -2712,7 +2712,7 @@ static int64_t syla_global_active_count(void) {
     return c;
 }
 
-static bool syla_try_acquire_global_task(void) {
+static SYLA_UNUSED bool syla_try_acquire_global_task(void) {
     syla_ensure_init();
     syla_mutex_lock(&syla_global_mu);
     if (syla_global_active_tasks >= SYLA_MAX_TASKS) {
@@ -2724,7 +2724,7 @@ static bool syla_try_acquire_global_task(void) {
     return true;
 }
 
-static void syla_release_global_task(void) {
+static SYLA_UNUSED void syla_release_global_task(void) {
     syla_ensure_init();
     syla_mutex_lock(&syla_global_mu);
     if (syla_global_active_tasks > 0) syla_global_active_tasks--;
@@ -2750,7 +2750,7 @@ static SylaCancelToken *syla_tok_new(SylaCancelToken *parent) {
     return t;
 }
 
-static bool syla_tok_is_cancelled(SylaCancelToken *t) {
+static SYLA_UNUSED bool syla_tok_is_cancelled(SylaCancelToken *t) {
     for (SylaCancelToken *cur = t; cur != NULL; cur = cur->parent) {
         syla_mutex_lock(&cur->mu);
         bool c = cur->cancelled;
@@ -2760,7 +2760,7 @@ static bool syla_tok_is_cancelled(SylaCancelToken *t) {
     return false;
 }
 
-static void syla_tok_register_waker(SylaCancelToken *t, SylaWaker *w) {
+static SYLA_UNUSED void syla_tok_register_waker(SylaCancelToken *t, SylaWaker *w) {
     if (!t || !w) return;
     syla_mutex_lock(&t->mu);
     if (!t->cancelled) {
@@ -2777,7 +2777,7 @@ static void syla_tok_register_waker(SylaCancelToken *t, SylaWaker *w) {
     syla_mutex_unlock(&t->mu);
 }
 
-static void syla_tok_register_chan(SylaCancelToken *t, syla_cond_t *cv) {
+static SYLA_UNUSED void syla_tok_register_chan(SylaCancelToken *t, syla_cond_t *cv) {
     if (!t || !cv) return;
     syla_mutex_lock(&t->mu);
     for (size_t i = 0; i < t->chan_len; i++) {
@@ -2798,7 +2798,7 @@ static void syla_tok_register_chan(SylaCancelToken *t, syla_cond_t *cv) {
     syla_mutex_unlock(&t->mu);
 }
 
-static void syla_tok_unregister_chan(SylaCancelToken *t, syla_cond_t *cv) {
+static SYLA_UNUSED void syla_tok_unregister_chan(SylaCancelToken *t, syla_cond_t *cv) {
     if (!t || !cv) return;
     syla_mutex_lock(&t->mu);
     for (size_t i = 0; i < t->chan_len; i++) {
@@ -2815,7 +2815,7 @@ static void syla_tok_unregister_chan(SylaCancelToken *t, syla_cond_t *cv) {
     syla_mutex_unlock(&t->mu);
 }
 
-static void syla_tok_notify_tree(SylaCancelToken *root) {
+static SYLA_UNUSED void syla_tok_notify_tree(SylaCancelToken *root) {
     size_t wl_len = 0, wl_cap = 8;
     SylaCancelToken **wl = (SylaCancelToken **)syla_xalloc(sizeof(SylaCancelToken *) * wl_cap);
     wl[wl_len++] = root;
@@ -2856,7 +2856,7 @@ static void syla_tok_notify_tree(SylaCancelToken *root) {
     free(wl);
 }
 
-static bool syla_tok_cancel(SylaCancelToken *t) {
+static SYLA_UNUSED bool syla_tok_cancel(SylaCancelToken *t) {
     if (!t) return false;
     syla_mutex_lock(&t->mu);
     bool was = !t->cancelled;
@@ -2867,7 +2867,7 @@ static bool syla_tok_cancel(SylaCancelToken *t) {
 }
 
 /* Channel */
-static void syla_chan_push_waiter(SylaWaker ***arr, size_t *len, size_t *cap, SylaWaker *w) {
+static SYLA_UNUSED void syla_chan_push_waiter(SylaWaker ***arr, size_t *len, size_t *cap, SylaWaker *w) {
     if (!w) return;
     for (size_t i = 0; i < *len; i++) {
         if ((*arr)[i] == w) return;
@@ -2880,7 +2880,7 @@ static void syla_chan_push_waiter(SylaWaker ***arr, size_t *len, size_t *cap, Sy
     (*arr)[(*len)++] = w;
 }
 
-static void syla_chan_wake_waiters(SylaChannel *ch, bool is_recv, bool wake_all) {
+static SYLA_UNUSED void syla_chan_wake_waiters(SylaChannel *ch, bool is_recv, bool wake_all) {
     for (;;) {
         SylaWaker *w = NULL;
         syla_mutex_lock(&ch->mu);
@@ -2898,7 +2898,7 @@ static void syla_chan_wake_waiters(SylaChannel *ch, bool is_recv, bool wake_all)
     }
 }
 
-static SylaVal syla_chan_new(bool has_bound, int64_t cap) {
+static SYLA_UNUSED SylaVal syla_chan_new(bool has_bound, int64_t cap) {
     if (has_bound && (cap < 1 || cap > SYLA_MAX_CHANNEL_CAP)) {
         char buf[128];
         snprintf(buf, sizeof(buf), "Channel::bounded capacity must be between 1 and %d, got %" PRId64, SYLA_MAX_CHANNEL_CAP, cap);
@@ -2920,7 +2920,7 @@ static SylaVal syla_chan_new(bool has_bound, int64_t cap) {
     return v;
 }
 
-static void syla_chan_enqueue_locked(SylaChannel *c, SylaVal val) {
+static SYLA_UNUSED void syla_chan_enqueue_locked(SylaChannel *c, SylaVal val) {
     if (c->len >= c->buf_cap) {
         size_t ncap = c->buf_cap * 2;
         if (c->has_bound && ncap > c->bound_cap) ncap = c->bound_cap;
@@ -2937,14 +2937,14 @@ static void syla_chan_enqueue_locked(SylaChannel *c, SylaVal val) {
     c->len++;
 }
 
-static SylaVal syla_chan_dequeue_locked(SylaChannel *c) {
+static SYLA_UNUSED SylaVal syla_chan_dequeue_locked(SylaChannel *c) {
     SylaVal out = c->items[c->head];
     c->head = (c->head + 1) % c->buf_cap;
     c->len--;
     return out;
 }
 
-static SylaVal syla_chan_send_impl(SylaChannel *c, SylaVal val, bool as_result) {
+static SYLA_UNUSED SylaVal syla_chan_send_impl(SylaChannel *c, SylaVal val, bool as_result) {
     SylaCancelToken *tok = syla_get_tls()->cancel_top;
     if (tok) syla_tok_register_chan(tok, &c->not_full);
     syla_mutex_lock(&c->mu);
@@ -2974,7 +2974,7 @@ static SylaVal syla_chan_send_impl(SylaChannel *c, SylaVal val, bool as_result) 
     }
 }
 
-static SylaVal syla_chan_recv_impl(SylaChannel *c, bool as_result) {
+static SYLA_UNUSED SylaVal syla_chan_recv_impl(SylaChannel *c, bool as_result) {
     SylaCancelToken *tok = syla_get_tls()->cancel_top;
     if (tok) syla_tok_register_chan(tok, &c->not_empty);
     syla_mutex_lock(&c->mu);
@@ -3005,7 +3005,7 @@ static SylaVal syla_chan_recv_impl(SylaChannel *c, bool as_result) {
 }
 
 /* Task & TaskScope */
-static void syla_scope_record_err(SylaTaskScope *sc, const char *err) {
+static SYLA_UNUSED void syla_scope_record_err(SylaTaskScope *sc, const char *err) {
     if (!sc) return;
     syla_mutex_lock(&sc->mu);
     if (!sc->first_error) sc->first_error = syla_strdup(err ? err : "Task failed");
@@ -3017,13 +3017,13 @@ typedef struct {
     SylaTask *task;
 } SylaTaskCtx;
 
-static SylaVal syla_task_exec_thunk(void *p) {
+static SYLA_UNUSED SylaVal syla_task_exec_thunk(void *p) {
     SylaTask *t = ((SylaTaskCtx *)p)->task;
     if (t->has_clos) return syla_call_dynamic(t->clos, t->args, t->nargs);
     return syla_dispatch(t->fn_name, t->args, t->nargs);
 }
 
-static void syla_task_run(SylaTask *t) {
+static SYLA_UNUSED void syla_task_run(SylaTask *t) {
     SylaTls *tls = syla_get_tls();
     tls->cancel_top = t->parent_tok;
     SylaTaskCtx ctx;
@@ -3057,13 +3057,13 @@ static unsigned __stdcall syla_task_entry_win(void *arg) {
     return 0;
 }
 #else
-static void *syla_task_entry_posix(void *arg) {
+static SYLA_UNUSED void*syla_task_entry_posix(void *arg) {
     syla_task_run((SylaTask *)arg);
     return NULL;
 }
 #endif
 
-static void syla_task_start_thread(SylaTask *t) {
+static SYLA_UNUSED void syla_task_start_thread(SylaTask *t) {
 #ifdef _WIN32
     uintptr_t h = _beginthreadex(NULL, 0, syla_task_entry_win, t, 0, NULL);
     if (h == 0) {
@@ -3092,7 +3092,7 @@ static void syla_task_start_thread(SylaTask *t) {
 #endif
 }
 
-static SylaVal syla_spawn_fn(const char *fn_name, const SylaVal *args, size_t nargs) {
+static SYLA_UNUSED SylaVal syla_spawn_fn(const char *fn_name, const SylaVal *args, size_t nargs) {
     if (!syla_try_acquire_global_task()) {
         char buf[128];
         snprintf(buf, sizeof(buf), "Concurrency limit exceeded: max concurrent tasks (%d)", SYLA_MAX_TASKS);
@@ -3115,7 +3115,7 @@ static SylaVal syla_spawn_fn(const char *fn_name, const SylaVal *args, size_t na
     return v;
 }
 
-static SylaVal syla_task_await(SylaVal task) {
+static SYLA_UNUSED SylaVal syla_task_await(SylaVal task) {
     if (task.tag != SYLA_T_TASK) return task;
     SylaTask *t = task.u.task;
     syla_mutex_lock(&t->mu);
@@ -3142,7 +3142,7 @@ static SylaVal syla_task_await(SylaVal task) {
     return res;
 }
 
-static bool syla_task_join_no_throw(SylaTask *t, char **out_err) {
+static SYLA_UNUSED bool syla_task_join_no_throw(SylaTask *t, char **out_err) {
     syla_mutex_lock(&t->mu);
     while (!t->done) syla_cond_wait(&t->cv, &t->mu);
     bool do_join = t->has_thread && !t->joined;
@@ -3166,7 +3166,7 @@ static bool syla_task_join_no_throw(SylaTask *t, char **out_err) {
     return true;
 }
 
-static SylaVal syla_task_scope_run_impl(bool has_limit, int64_t limit, SylaVal clos) {
+static SYLA_UNUSED SylaVal syla_task_scope_run_impl(bool has_limit, int64_t limit, SylaVal clos) {
     if (has_limit && (limit < 1 || limit > SYLA_MAX_TASKS)) {
         char buf[128];
         snprintf(buf, sizeof(buf), "TaskScope::run_limited limit must be between 1 and %d, got %" PRId64, SYLA_MAX_TASKS, limit);
@@ -3234,7 +3234,7 @@ static SylaVal syla_task_scope_run_impl(bool has_limit, int64_t limit, SylaVal c
 }
 
 /* Dynamic Reactive Signal Graph */
-static void syla_sig_vec_push_uniq(SylaSignal ***arr, size_t *len, size_t *cap, SylaSignal *item) {
+static SYLA_UNUSED void syla_sig_vec_push_uniq(SylaSignal ***arr, size_t *len, size_t *cap, SylaSignal *item) {
     for (size_t i = 0; i < *len; i++) if ((*arr)[i] == item) return;
     if (*len >= *cap) {
         *cap = *cap ? *cap * 2 : 4;
@@ -3244,7 +3244,7 @@ static void syla_sig_vec_push_uniq(SylaSignal ***arr, size_t *len, size_t *cap, 
     (*arr)[(*len)++] = item;
 }
 
-static void syla_sig_vec_remove(SylaSignal **arr, size_t *len, SylaSignal *item) {
+static SYLA_UNUSED void syla_sig_vec_remove(SylaSignal **arr, size_t *len, SylaSignal *item) {
     size_t w = 0;
     for (size_t i = 0; i < *len; i++) {
         if (arr[i] != item) arr[w++] = arr[i];
@@ -3252,7 +3252,7 @@ static void syla_sig_vec_remove(SylaSignal **arr, size_t *len, SylaSignal *item)
     *len = w;
 }
 
-static SylaVal syla_reactive_get(SylaSignal *sig) {
+static SYLA_UNUSED SylaVal syla_reactive_get(SylaSignal *sig) {
     if (!sig) syla_fail("Invalid Signal");
     SylaTls *tls = syla_get_tls();
     if (tls->eval_top) {
@@ -3308,7 +3308,7 @@ static SylaVal syla_reactive_get(SylaSignal *sig) {
     return nv;
 }
 
-static void syla_reactive_invalidate(SylaSignal *root) {
+static SYLA_UNUSED void syla_reactive_invalidate(SylaSignal *root) {
     if (!root || root->subs_len == 0) return;
     size_t wl_len = 0, wl_cap = 8;
     SylaSignal **wl = (SylaSignal **)syla_xalloc(sizeof(SylaSignal *) * wl_cap);
@@ -3327,7 +3327,7 @@ static void syla_reactive_invalidate(SylaSignal *root) {
 }
 
 /* Cooperative Async Runtime */
-static bool syla_waker_wake(SylaWaker *w) {
+static SYLA_UNUSED bool syla_waker_wake(SylaWaker *w) {
     if (!w) return false;
     syla_mutex_lock(&w->mu);
     w->wake_count++;
@@ -3379,14 +3379,14 @@ static SylaFuture *syla_fut_alloc(SylaFutureKind kind) {
     return f;
 }
 
-static SylaVal syla_fut_wrap(SylaFuture *f) {
+static SYLA_UNUSED SylaVal syla_fut_wrap(SylaFuture *f) {
     SylaVal v;
     v.tag = SYLA_T_FUTURE;
     v.u.fut = f;
     return v;
 }
 
-static bool syla_cancel_future(SylaFuture *f) {
+static SYLA_UNUSED bool syla_cancel_future(SylaFuture *f) {
     if (!f) return false;
     syla_mutex_lock(&f->mu);
     if (f->completed) {
@@ -3460,7 +3460,7 @@ static bool syla_cancel_future(SylaFuture *f) {
     return was;
 }
 
-static SylaVal syla_poll_future(SylaFuture *f, SylaWaker *w) {
+static SYLA_UNUSED SylaVal syla_poll_future(SylaFuture *f, SylaWaker *w) {
     if (!f || !w) syla_fail("Invalid Future.poll call");
     syla_mutex_lock(&f->mu);
     if (f->cancelled) {
@@ -3756,7 +3756,7 @@ static SylaJoinSlot *syla_exec_spawn_slot(SylaExecutor *ex, SylaFuture *f, SylaV
     return slot;
 }
 
-static SylaVal syla_exec_spawn_val(SylaExecutor *ex, SylaFuture *f) {
+static SYLA_UNUSED SylaVal syla_exec_spawn_val(SylaExecutor *ex, SylaFuture *f) {
     SylaVal j = syla_unit();
     (void)syla_exec_spawn_slot(ex, f, &j);
     return j;
@@ -3767,12 +3767,12 @@ typedef struct {
     SylaWaker *waker;
 } SylaPollTaskCtx;
 
-static SylaVal syla_poll_task_thunk(void *p) {
+static SYLA_UNUSED SylaVal syla_poll_task_thunk(void *p) {
     SylaPollTaskCtx *c = (SylaPollTaskCtx *)p;
     return syla_poll_future(c->fut, c->waker);
 }
 
-static bool syla_exec_step(SylaExecutor *ex) {
+static SYLA_UNUSED bool syla_exec_step(SylaExecutor *ex) {
     SylaExecTask *picked = NULL;
     syla_mutex_lock(&ex->mu);
     while (ex->rq_len > 0) {
@@ -3879,7 +3879,7 @@ static bool syla_exec_step(SylaExecutor *ex) {
     return true;
 }
 
-static SylaVal syla_exec_block_on(SylaExecutor *ex, SylaFuture *f) {
+static SYLA_UNUSED SylaVal syla_exec_block_on(SylaExecutor *ex, SylaFuture *f) {
     SylaVal j = syla_unit();
     SylaJoinSlot *slot = syla_exec_spawn_slot(ex, f, &j);
     size_t steps = 0;
@@ -3920,7 +3920,7 @@ static SylaVal syla_exec_block_on(SylaExecutor *ex, SylaFuture *f) {
     }
 }
 
-static SylaVal syla_builtin(const char *name, const SylaVal *args, size_t nargs) {
+static SYLA_UNUSED SylaVal syla_builtin(const char *name, const SylaVal *args, size_t nargs) {
     if (strcmp(name, "len") == 0 || strcmp(name, "text::len") == 0) {
         if (args[0].tag == SYLA_T_LIST || args[0].tag == SYLA_T_SET || args[0].tag == SYLA_T_TUPLE)
             return syla_int((int64_t)args[0].u.list->len);
@@ -4555,13 +4555,13 @@ static SylaVal syla_builtin(const char *name, const SylaVal *args, size_t nargs)
 }
 
 /* Number of Unicode scalar values in a UTF-8 string. */
-static size_t syla_utf8_count_n(const char *s, size_t len) {
+static SYLA_UNUSED size_t syla_utf8_count_n(const char *s, size_t len) {
     size_t n = 0;
     for (size_t i = 0; i < len; i++)
         if (((unsigned char)s[i] & 0xC0) != 0x80) n++;
     return n;
 }
-static size_t syla_utf8_count(const char *s) {
+static SYLA_UNUSED size_t syla_utf8_count(const char *s) {
     return syla_utf8_count_n(s, s ? strlen(s) : 0);
 }
 
@@ -4585,7 +4585,7 @@ static uint32_t syla_utf8_decode(const unsigned char *p, size_t *len) {
 }
 
 /* Rust `char::is_whitespace` set, used by `trim`. */
-static int syla_is_space(uint32_t c) {
+static SYLA_UNUSED int syla_is_space(uint32_t c) {
     return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680
         || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029
         || c == 0x202F || c == 0x205F || c == 0x3000;
@@ -4593,7 +4593,7 @@ static int syla_is_space(uint32_t c) {
 
 /* Upper/lower differ for non-ASCII text, which needs Unicode tables; reject
    rather than silently computing a different case mapping. */
-static void syla_ascii_case_guard(const SylaText *t, const char *method) {
+static SYLA_UNUSED void syla_ascii_case_guard(const SylaText *t, const char *method) {
     for (size_t i = 0; i < t->len; i++) {
         if ((unsigned char)t->data[i] >= 0x80) {
             size_t nl = strlen("C99 backend supports `...` only for ASCII text") + strlen(method) + 1;
@@ -4604,7 +4604,7 @@ static void syla_ascii_case_guard(const SylaText *t, const char *method) {
     }
 }
 
-static SylaVal syla_method(SylaVal recv, const char *method, const SylaVal *args, size_t nargs) {
+static SYLA_UNUSED SylaVal syla_method(SylaVal recv, const char *method, const SylaVal *args, size_t nargs) {
     if (recv.tag == SYLA_T_RECORD
         || (recv.tag == SYLA_T_VARIANT
             && strcmp(recv.u.var->choice, "Option") != 0
@@ -4698,7 +4698,8 @@ static SylaVal syla_method(SylaVal recv, const char *method, const SylaVal *args
         }
         if (strcmp(method, "slice") == 0) {
             int64_t s = args[0].u.i, e = args[1].u.i;
-            if (s < 0) s = 0; if (e < 0) e = 0;
+            if (s < 0) s = 0;
+            if (e < 0) e = 0;
             if ((size_t)s > b->len || (size_t)e > b->len || s > e) {
                 SylaVal err = syla_str("invalid byte slice bounds");
                 return syla_new_variant("Result", "Err", &err, 1);

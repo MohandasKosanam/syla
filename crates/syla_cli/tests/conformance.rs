@@ -267,7 +267,15 @@ Yield if b > 20 then b else 0.";
     // 3. Emit real .wasm binary and execute it with Node.js!
     let wasm_bytes = wasm::emit_wasm_binary(&ir);
     assert_eq!(&wasm_bytes[0..4], b"\0asm");
-    let tmp_dir = std::env::temp_dir().join("syla_conformance_artifacts");
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "syla_conformance_artifacts_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).unwrap();
     let wasm_path = tmp_dir.join("test_mod.wasm");
     fs::write(&wasm_path, &wasm_bytes).unwrap();
@@ -371,10 +379,21 @@ fn cli_end_to_end_and_native_self_hosting_eval() {
     assert!(assist_out.status.success());
     assert!(String::from_utf8_lossy(&assist_out.stdout).contains("Deterministic compiler accepted: true"));
 
-    // 6. Native binary compilation of self-hosting RPN evaluator
-    let tmp_dir = std::env::temp_dir().join("syla_cli_native_rpn");
+    // 6. Native binary compilation of self-hosting RPN evaluator.
+    // Use a unique directory per process so parallel CI runs (and a stale
+    // executable left by an earlier run) cannot clash on a fixed path.
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "syla_cli_native_rpn_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).unwrap();
     let exe_path = tmp_dir.join(if cfg!(windows) { "rpn.exe" } else { "rpn" });
+    let _ = fs::remove_file(&exe_path);
     let build_out = Command::new(syla_bin)
         .args([
             "build",
