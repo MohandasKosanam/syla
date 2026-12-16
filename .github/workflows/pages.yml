@@ -1,40 +1,21 @@
 name: Deploy Playground to GitHub Pages
 
+# The official SYLA website is built and deployed from the development branch
+# (`syle-autonomous-correction`) with workflow_dispatch. This historical `main`
+# branch contains the old Syle sources and must never replace the live site.
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
 
 jobs:
-  build-pages:
+  refuse-historical-main:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build release compiler & export static WASM playground
+      - name: Refuse to deploy the historical main branch
         run: |
-          cargo build --release --bin syle
-          ./target/release/syle playground --export-static dist/playground
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist/playground
-
-  deploy:
-    needs: build-pages
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          echo "This branch contains the historical Syle sources, not the current SYLA website." >&2
+          echo "Dispatch 'Deploy Playground to GitHub Pages' from syle-autonomous-correction instead." >&2
+          exit 1

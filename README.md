@@ -7,13 +7,31 @@ historical Syle sources and documentation below. The canonical project is
 **SYLA** (`.syla` sources, `syla` CLI, https://github.com/MohandasKosanam/syla);
 active development is on the `syle-autonomous-correction` branch.
 
-## Installation status
+## Installation
 
-No public SYLA release binary is published yet. The corrected installers in
-`scripts/install.ps1` and `scripts/install.sh` only accept canonical `syla-*`
-release archives, verify their SHA-256 checksum and require the binary to report
-`SYLA`; when no matching SYLA release archive exists they fail with instructions
-instead of downloading or installing a legacy Syle binary.
+SYLA `1.0.0-rc.2` (Edition 2026) is published as a **development-preview
+prerelease**:
+[github.com/MohandasKosanam/syla/releases/tag/v1.0.0-rc.2](https://github.com/MohandasKosanam/syla/releases/tag/v1.0.0-rc.2).
+
+**Windows (PowerShell 5.1 or newer):**
+```powershell
+irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex
+```
+
+**Linux / macOS:**
+```sh
+curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
+```
+
+The installers download a canonical `syla-v1.0.0-rc.2-<target>` archive and its
+SHA-256 sidecar, verify the checksum, and require the executable to report
+`SYLA 1.0.0-rc.2 (Edition 2026)` before installing. Windows installs `syla.exe`
+to `%LOCALAPPDATA%\syla\bin` and adds it to the user PATH. Linux and macOS
+install `syla` to `~/.local/bin` and add it to PATH in `~/.profile`. Legacy
+`syle-*` archives and the historical `v1.0.0` Syle release are rejected; there
+is no fallback to them. Normal VM, bytecode, WASM and C-emission use needs no
+Rust toolchain; the optional Rust `native` backend needs `rustc`, and
+`native-c` needs a host C compiler.
 
 Build the current SYLA compiler from the development branch:
 ```bash
