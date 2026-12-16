@@ -1,33 +1,34 @@
-# SYLE (`.syl`) — v1.0.0 (Edition 2026)
+# SYLA — development branch note
 
-**Human expression. Computational precision.**
+**Human Expression. Machine Precision.**
 
-- **Repository**: [github.com/MohandasKosanam/syle-a](https://github.com/MohandasKosanam/syle-a)
-- **Live Browser WASM Playground**: [mohandaskosanam.github.io/syle-a](https://mohandaskosanam.github.io/syle-a/)
+This `main` branch predates the SYLA identity correction and still contains the
+historical Syle sources and documentation below. The canonical project is
+**SYLA** (`.syla` sources, `syla` CLI, https://github.com/MohandasKosanam/syla);
+active development is on the `syle-autonomous-correction` branch.
 
-Syle is a general-purpose, deterministic, zero-external-dependency compiled programming language implemented in Rust. It unifies **Controlled English**, **mathematical notation**, **conventional syntax**, and **hybrid combinations** on top of a single static type system, non-lexical ownership/borrow checker, capability security sandbox, Common Register/CFG IR, deterministic VM, WebAssembly 1.0 backend, native Rust/executable backend, portable ISO C99 backend, and Language Server Protocol (`syle lsp`).
+## Installation status
+
+No public SYLA release binary is published yet. The corrected installers in
+`scripts/install.ps1` and `scripts/install.sh` only accept canonical `syla-*`
+release archives, verify their SHA-256 checksum and require the binary to report
+`SYLA`; when no matching SYLA release archive exists they fail with instructions
+instead of downloading or installing a legacy Syle binary.
+
+Build the current SYLA compiler from the development branch:
+```bash
+git clone https://github.com/MohandasKosanam/syla.git
+cd syla
+git checkout syle-autonomous-correction
+cargo build --release --locked --bin syla
+./target/release/syla --version
+```
 
 ---
 
-## Quick Start
+## Historical branch documentation (pre-SYLA)
 
-### Install (One-Line)
-
-**Linux / macOS:**
-```bash
-curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syle-a/main/scripts/install.sh | sh
-```
-
-**Windows (PowerShell):**
-```powershell
-irm https://raw.githubusercontent.com/MohandasKosanam/syle-a/main/scripts/install.ps1 | iex
-```
-
-**Or build from source (Rust toolchain, zero external crates):**
-```bash
-cargo build --release --bin syle
-./target/release/syle --version
-```
+Syle was a general-purpose, deterministic, zero-external-dependency compiled programming language implemented in Rust. It unified **Controlled English**, **mathematical notation**, **conventional syntax**, and **hybrid combinations** on top of a single static type system, non-lexical ownership/borrow checker, capability security sandbox, Common Register/CFG IR, deterministic VM, WebAssembly 1.0 backend, native Rust/executable backend, portable ISO C99 backend, and Language Server Protocol (`syle lsp`).
 
 ### Run, Check, Test & Compile
 
