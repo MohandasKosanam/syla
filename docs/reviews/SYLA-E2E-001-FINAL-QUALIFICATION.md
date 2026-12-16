@@ -12,8 +12,9 @@ milestone).
   `origin/main` `e7c8b19` (historical Syle release). Not pushed.
 - Current working tree: browser virtual-module fix, `E0416` FFI refusal,
   version `1.0.0-rc.2`, canonical installers/packager/workflows, new tests,
-  E2E records and identity report. Commit hash recorded in mission state after
-  final gate.
+  E2E records and identity report. Local commit on `syle-autonomous-correction`:
+  `c8d1cbdcd3c3878561684f3955946984520edae5` (parent `dcfc2ac`). Nothing
+  pushed; local `main-identity-fix` remains at `99975c8`.
 
 ## Current test evidence
 

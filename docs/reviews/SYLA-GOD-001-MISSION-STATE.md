@@ -565,3 +565,7 @@ for a program that retains every value.
   Next autonomous E2E gaps: performance/stress measurements, Linux/macOS
   installs, full self-host rerun on final commit, expanded feature/backend/
   browser/security/fuzz matrices.
+- **Local commit for this milestone:** `c8d1cbdcd3c3878561684f3955946984520edae5`
+  on `syle-autonomous-correction` (parent `dcfc2ac`). Working tree clean after
+  this record commit. Local `main-identity-fix` remains `99975c8`; nothing
+  pushed or published.
