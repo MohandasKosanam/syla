@@ -271,6 +271,85 @@ struct ExampleEntry {
     name: String,
     filename: String,
     source: String,
+    /// Confined virtual module files available to the browser compiler for
+    /// this example (relative path below the examples directory -> source).
+    files: BTreeMap<String, String>,
+}
+
+/// Collects the local module files used (transitively) by `source`, confined
+/// to `examples_root`. The resulting map is embedded in the browser bundle so
+/// edits to the main program still resolve its bundled modules in memory.
+fn collect_virtual_module_files(
+    examples_root: &Path,
+    source: &str,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok(canon_root) = std::fs::canonicalize(examples_root) else {
+        return out;
+    };
+    let mut stack: Vec<PathBuf> = Vec::new();
+    collect_module_files_from_source(source, &canon_root, &canon_root, &mut out, &mut stack);
+    out
+}
+
+fn collect_module_files_from_source(
+    source: &str,
+    canon_root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, String>,
+    stack: &mut Vec<PathBuf>,
+) {
+    let mut sm = syla_diagnostics::SourceMap::new();
+    let fid = sm.add_file("main.syla", source);
+    let (toks, _diags, comments) = syla_lexer::tokenize_with_comments(fid, source);
+    let parsed = syla_parser::parse_with_comments(&toks, comments);
+    for stmt in &parsed.program.statements {
+        let syla_ast::StmtKind::UseModule { path, .. } = &stmt.kind else {
+            continue;
+        };
+        if path.is_empty()
+            || path[0] == "std"
+            || crate::pipeline::is_builtin_std_module(&path[0])
+        {
+            continue;
+        }
+        let rel = syla_diagnostics::build_module_rel_path(path);
+        if syla_diagnostics::rel_path_has_escape(&rel) {
+            continue;
+        }
+        let Ok(Some((file, _legacy))) = syla_diagnostics::resolve_module_in_dir(dir, path) else {
+            continue;
+        };
+        if !syla_diagnostics::module_path_is_confined(&file, &[canon_root]) {
+            continue;
+        }
+        let Ok(canon) = std::fs::canonicalize(&file) else {
+            continue;
+        };
+        if stack.contains(&canon) {
+            continue;
+        }
+        let Ok(mod_src) = std::fs::read_to_string(&canon) else {
+            continue;
+        };
+        let Ok(rel_to_root) = canon.strip_prefix(canon_root) else {
+            continue;
+        };
+        let key = rel_to_root.to_string_lossy().replace('\\', "/");
+        out.entry(key).or_insert_with(|| mod_src.clone());
+        let mod_dir = canon.parent().unwrap_or(canon_root).to_path_buf();
+        stack.push(canon);
+        collect_module_files_from_source(&mod_src, canon_root, &mod_dir, out, stack);
+        stack.pop();
+    }
+}
+
+fn json_files_object(files: &BTreeMap<String, String>) -> JsonValue {
+    let mut obj = BTreeMap::new();
+    for (k, v) in files {
+        obj.insert(k.clone(), JsonValue::String(v.clone()));
+    }
+    JsonValue::Object(obj)
 }
 
 fn load_examples(examples_dir: Option<&Path>) -> Vec<ExampleEntry> {
@@ -294,11 +373,13 @@ fn load_examples(examples_dir: Option<&Path>) -> Vec<ExampleEntry> {
                         .and_then(|s| s.to_str())
                         .unwrap_or("example")
                         .to_string();
+                    let files = collect_virtual_module_files(dir, &source);
                     list.push(ExampleEntry {
                         id: stem.clone(),
                         name: stem.replace('_', " "),
                         filename,
                         source,
+                        files,
                     });
                 }
             }
@@ -309,6 +390,7 @@ fn load_examples(examples_dir: Option<&Path>) -> Vec<ExampleEntry> {
             name: "hello syla".into(),
             filename: "hello_syla.syla".into(),
             source: "Edition 2026.\nLet x be 20.\nCalculate y as x + 22.\nYield y.\n".into(),
+            files: BTreeMap::new(),
         });
     }
     list
@@ -378,6 +460,10 @@ fn export_static_bundle(out_dir: &Path, examples_dir: Option<&Path>) -> Result<u
         obj.insert("name".into(), JsonValue::String(ex.name.clone()));
         obj.insert("filename".into(), JsonValue::String(ex.filename.clone()));
         obj.insert("source".into(), JsonValue::String(ex.source.clone()));
+        obj.insert("files".into(), json_files_object(&ex.files));
+        if let Some(reason) = obj.get("browser_unsupported").and_then(|v| v.as_str()) {
+            obj.insert("name".into(), JsonValue::String(format!("{} (CLI only: {})", ex.name, reason)));
+        }
         bundle_items.push(JsonValue::Object(obj));
     }
 
@@ -470,6 +556,9 @@ struct CompileOutput {
     wasm_bytes: Option<Vec<u8>>,
     rust_source: String,
     fmt_source: String,
+    /// Present when the program uses a host operation the browser WASM
+    /// profile cannot execute (C FFI or Python host calls).
+    browser_unsupported: Option<String>,
 }
 
 impl CompileOutput {
@@ -490,6 +579,9 @@ impl CompileOutput {
         );
         obj.insert("rust_source".into(), JsonValue::String(self.rust_source));
         obj.insert("fmt_source".into(), JsonValue::String(self.fmt_source));
+        if let Some(reason) = self.browser_unsupported {
+            obj.insert("browser_unsupported".into(), JsonValue::String(reason));
+        }
         obj
     }
 }
@@ -508,7 +600,7 @@ fn compile_payload(
     };
     let unit = compile_source_in_dir(name, source, base_dir, opt_level);
     let ok = !unit.diagnostics.has_errors();
-    let diagnostics_json = unit
+    let diagnostics_json: Vec<JsonValue> = unit
         .diagnostics
         .items()
         .iter()
@@ -548,14 +640,28 @@ fn compile_payload(
         format_program(&unit.program, style)
     };
 
-    let (ir_text, wasm_bytes, rust_source) = if let Some(ref ir) = unit.ir {
-        (
-            ir.pretty_print(),
-            Some(wasm::emit_wasm_binary(ir)),
-            native::emit_rust(ir),
-        )
+    let browser_unsupported = unit.ir.as_ref().and_then(wasm_host_unsupported);
+    let mut diagnostics_json = diagnostics_json;
+    let (ir_text, wasm_bytes, rust_source, ok) = if let Some(ref ir) = unit.ir {
+        let text = ir.pretty_print();
+        if let Some(reason) = &browser_unsupported {
+            let mut m = BTreeMap::new();
+            m.insert("code".into(), JsonValue::String("E0416".into()));
+            m.insert("severity".into(), JsonValue::String("error".into()));
+            m.insert("title".into(), JsonValue::String("Host operation unavailable in the browser playground".into()));
+            m.insert(
+                "message".into(),
+                JsonValue::String(format!(
+                    "This program uses {reason}, which the browser WebAssembly profile cannot execute. Use the `syla` CLI or `syla playground` server instead."
+                )),
+            );
+            diagnostics_json.push(JsonValue::Object(m));
+            (text, None, String::new(), false)
+        } else {
+            (text, Some(wasm::emit_wasm_binary(ir)), native::emit_rust(ir), ok)
+        }
     } else {
-        (String::new(), None, String::new())
+        (String::new(), None, String::new(), ok)
     };
 
     CompileOutput {
@@ -566,7 +672,31 @@ fn compile_payload(
         wasm_bytes,
         rust_source,
         fmt_source,
+        browser_unsupported,
     }
+}
+
+/// Returns a reason when lowered IR uses a host operation the browser
+/// WebAssembly profile cannot execute (C FFI or Python host calls).
+fn wasm_host_unsupported(ir: &syla_ir::IrModule) -> Option<String> {
+    if let Some(name) = ir.extern_fns.first() {
+        return Some(format!("foreign function `{name}` (Extern)"));
+    }
+    for f in &ir.functions {
+        for b in &f.blocks {
+            for instr in &b.instrs {
+                if let syla_ir::IrInstr::Call {
+                    callee: syla_ir::CallTarget::Named(name),
+                    ..
+                } = instr
+                    && name.starts_with("py::")
+                {
+                    return Some(format!("host call `{name}` (std::py)"));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn handle_connection(
@@ -708,6 +838,7 @@ fn handle_connection(
                     obj.insert("name".into(), JsonValue::String(ex.name));
                     obj.insert("filename".into(), JsonValue::String(ex.filename));
                     obj.insert("source".into(), JsonValue::String(ex.source));
+                    obj.insert("files".into(), json_files_object(&ex.files));
                     JsonValue::Object(obj)
                 })
                 .collect();

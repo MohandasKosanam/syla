@@ -23,7 +23,7 @@ use syla_stdlib::RuntimePolicy;
 use syla_types::Capability;
 use syla_vm::{bytecode, execute, run_tests};
 
-const VERSION: &str = "1.0.0 (Edition 2026)";
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (Edition 2026)");
 
 /// Stack reserved for the command thread. Lexing, parsing and lowering recurse
 /// over the syntax tree, so the depth a program can reach is bounded by this

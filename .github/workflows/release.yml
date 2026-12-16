@@ -35,29 +35,23 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build release binary
-        run: cargo build --release --bin syla
+        run: cargo build --release --locked --bin syla
 
-      - name: Package release archive & SHA-256 (Unix)
-        if: matrix.os != 'windows-latest'
+      - name: Verify compiler identity and package release archive & SHA-256
         shell: bash
         run: |
-          mkdir -p dist/pkg
-          cp target/release/syla dist/pkg/syla
-          cp README.md LICENSE CHANGELOG.md dist/pkg/
-          tar -C dist/pkg -czf dist/syla-${{ github.ref_name }}-${{ matrix.target }}.tar.gz .
-          (cd dist && sha256sum syla-${{ github.ref_name }}-${{ matrix.target }}.tar.gz > syla-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256)
-
-      - name: Package release archive & SHA-256 (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist/pkg | Out-Null
-          Copy-Item target/release/syla.exe dist/pkg/syla.exe
-          Copy-Item README.md, LICENSE, CHANGELOG.md dist/pkg/
-          $zipPath = "dist/syla-${{ github.ref_name }}-${{ matrix.target }}.zip"
-          Compress-Archive -Path dist/pkg/* -DestinationPath $zipPath -Force
-          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
-          "$hash  syla-${{ github.ref_name }}-${{ matrix.target }}.zip" | Set-Content "$zipPath.sha256"
+          VER="$(./target/release/syla${{ matrix.ext }} --version)"
+          echo "$VER"
+          case "$VER" in
+            "SYLA "*) ;;
+            *) echo "Refusing to package: binary does not identify as SYLA ($VER)"; exit 1 ;;
+          esac
+          if printf '%s' "$VER" | grep -qi 'syle'; then
+            echo "Refusing to package: binary reports legacy identity ($VER)"; exit 1
+          fi
+          python scripts/package-release.py --version "${{ github.ref_name }}" --target "${{ matrix.target }}"
+          (cd dist/release && sha256sum -c *.sha256)
+          ls -l dist/release/syla-*
 
       - uses: actions/upload-artifact@v4
         with:

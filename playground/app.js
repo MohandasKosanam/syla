@@ -12,6 +12,7 @@
   var COMPILE_TIMEOUT_MS = 20000;
   var EXECUTE_TIMEOUT_MS = 10000;
   var AUTOSAVE_KEY = "syla-playground-source";
+  var EXAMPLE_KEY = "syla-playground-example";
   var THEME_KEY = "syla-theme";
 
   var state = {
@@ -26,7 +27,8 @@
     lastResult: null,
     lastC: "",
     highlightSeq: 0,
-    activeExampleId: null
+    activeExampleId: null,
+    virtualFiles: {}
   };
 
   function el(id) { return document.getElementById(id); }
@@ -580,7 +582,7 @@
     "    } else {",
     "      await loadCompiler(msg.compilerUrl);",
     "      if (msg.op === 'compile') {",
-    "        callCompiler(compilerCtx.syla_compile, { source: msg.payload.source, opt: true, op: 'compile' });",
+    "        callCompiler(compilerCtx.syla_compile, { source: msg.payload.source, files: msg.payload.files || {}, opt: true, op: 'compile' });",
     "        const bytes = readOut(compilerCtx.syla_output_ptr, compilerCtx.syla_output_len, compilerCtx.syla_free_output);",
     "        result = JSON.parse(new TextDecoder().decode(bytes));",
     "      } else if (msg.op === 'format') {",
@@ -725,7 +727,7 @@
     }
     // 1. Browser compiler in a worker (genuine, works in static hosting).
     try {
-      var r = await workerCall("compile", { source: source }, COMPILE_TIMEOUT_MS);
+      var r = await workerCall("compile", { source: source, files: state.virtualFiles || {} }, COMPILE_TIMEOUT_MS);
       if (token !== state.runToken) throw { cancelled: true };
       return r;
     } catch (e) {
@@ -758,7 +760,7 @@
       "This source could not be compiled in the browser" +
       (state.workerError ? " (worker: " + state.workerError + ")" : "") +
       ". In the hosted static playground only the listed examples and single-file programs supported by the browser compiler asset run; " +
-      "for full local compilation use `syla playground` or the `syla` CLI."
+      "Bundled example modules load from a confined in-memory project; other local modules need `syla playground` or the `syla` CLI."
     );
     err.isCompileAssetError = true;
     throw err;
@@ -1073,9 +1075,21 @@
     var ex = state.examples.find(function (x) { return x.id === id; });
     if (!ex) return;
     state.activeExampleId = id;
+    state.virtualFiles = ex.files || {};
+    try { localStorage.setItem(EXAMPLE_KEY, id); } catch (e) { /* ignore */ }
     syncExampleSelection();
     setEditorSource(ex.source);
     clearAutosave();
+    if (ex.browser_unsupported) {
+      var out = el("wasm-stdout"); if (out) out.textContent = "";
+      var rs = el("run-stats"); if (rs) rs.textContent = "Not executable in the browser playground";
+      var diag = [{ severity: "error", code: "E0416", title: "Host operation unavailable in the browser playground", message: "This example uses " + ex.browser_unsupported + ", which the browser WebAssembly profile cannot execute. Use the syla CLI or syla playground server instead.", line: 1, col: 1 }];
+      renderDiagnostics(diag);
+      showAlert("This example uses " + ex.browser_unsupported + ", which the browser playground cannot execute. Run it with the syla CLI (syla run examples/" + ex.filename + "). You can still edit it to remove the host operation and press Run.");
+      setStatus("CLI only: " + ex.browser_unsupported, "err");
+      activateTab("diagnostics");
+      return;
+    }
     runAction("run");
   }
   function openDrawer() {
@@ -1185,7 +1199,7 @@
       if (!window.confirm("Reset the editor to the selected example? Your autosaved source will be cleared.")) return;
       var id = state.activeExampleId || (el("example-select") && el("example-select").value);
       var ex = state.examples.find(function (x) { return x.id === id; });
-      if (ex) { setEditorSource(ex.source); clearAutosave(); setStatus("Reset to example", "ok"); }
+      if (ex) { state.virtualFiles = ex.files || {}; setEditorSource(ex.source); clearAutosave(); setStatus("Reset to example", "ok"); }
     });
     var copy = el("btn-copy"); if (copy) copy.addEventListener("click", copySource);
     var save = el("btn-save");
@@ -1241,10 +1255,20 @@
         populateExamples(bundle.examples || []);
         var saved2 = loadAutosave();
         if (saved2) {
+          var savedExId = null;
+          try { savedExId = localStorage.getItem(EXAMPLE_KEY); } catch (e) { /* ignore */ }
+          var savedEx = savedExId && state.examples.find(function (x) { return x.id === savedExId; });
+          if (savedEx) {
+            state.activeExampleId = savedEx.id;
+            state.virtualFiles = savedEx.files || {};
+            syncExampleSelection();
+          }
           setEditorSource(saved2);
           setStatus("Autosaved source restored");
         } else if (bundle.examples && bundle.examples.length) {
           state.activeExampleId = bundle.examples[0].id;
+          state.virtualFiles = bundle.examples[0].files || {};
+          try { localStorage.setItem(EXAMPLE_KEY, bundle.examples[0].id); } catch (e) { /* ignore */ }
           syncExampleSelection();
           setEditorSource(bundle.examples[0].source);
           // Precompiled example: run it without loading the 2.6 MB compiler.
@@ -1262,8 +1286,19 @@
         var list = await resp.json();
         state.mode = "live";
         populateExamples(list);
+        if (list.length) state.virtualFiles = list[0].files || {};
         var saved = loadAutosave();
-        if (saved) setEditorSource(saved);
+        if (saved) {
+          var savedLiveId = null;
+          try { savedLiveId = localStorage.getItem(EXAMPLE_KEY); } catch (e) { /* ignore */ }
+          var savedLive = savedLiveId && state.examples.find(function (x) { return x.id === savedLiveId; });
+          if (savedLive) {
+            state.activeExampleId = savedLive.id;
+            state.virtualFiles = savedLive.files || {};
+            syncExampleSelection();
+          }
+          setEditorSource(saved);
+        }
         else if (list.length) {
           state.activeExampleId = list[0].id;
           syncExampleSelection();

@@ -2,7 +2,7 @@
 """Package a built SYLA compiler binary into a release archive.
 
 Usage:
-  python scripts/package-release.py [--binary PATH] [--version v1.0.0-rc.1]
+  python scripts/package-release.py [--binary PATH] [--version v1.0.0-rc.2]
                                     [--target TARGET] [--out DIR]
 
 The archive contains the compiler binary, README.md, LICENSE and CHANGELOG.md.
@@ -15,6 +15,7 @@ import hashlib
 import io
 import os
 import platform
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -74,7 +75,7 @@ def write_zip(path, files):
 
 def main():
     parser = argparse.ArgumentParser(description="Package a SYLA release archive")
-    parser.add_argument("--version", default="v1.0.0-rc.1", help="release version label")
+    parser.add_argument("--version", default="v1.0.0-rc.2", help="release version label")
     parser.add_argument("--target", default=None, help="Rust target triple (default: host)")
     parser.add_argument("--binary", default=None, help="compiler binary (default: target/release/syla[.exe])")
     parser.add_argument("--out", default=os.path.join(ROOT, "dist", "release"), help="output directory")
@@ -96,9 +97,46 @@ def main():
         print("error: compiler binary is empty: %s" % binary, file=sys.stderr)
         return 2
 
+    version = args.version if args.version.startswith("v") else "v" + args.version
+    if version == "v1.0.0":
+        print(
+            "error: v1.0.0 is the historical Syle release tag; choose a SYLA release-candidate version such as v1.0.0-rc.2",
+            file=sys.stderr,
+        )
+        return 2
+    if host_target() == target:
+        try:
+            proc = subprocess.run(
+                [os.path.abspath(binary), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print("error: could not execute %s to verify identity: %s" % (binary, exc), file=sys.stderr)
+            return 2
+        line = (proc.stdout or "").strip().splitlines()[0] if (proc.stdout or "").strip() else ""
+        if proc.returncode != 0 or not line.startswith("SYLA ") or "syle" in line.lower():
+            print(
+                "error: binary %s does not identify as SYLA (exit %d, version %r)" % (binary, proc.returncode, line),
+                file=sys.stderr,
+            )
+            return 2
+        if version.lstrip("v") not in line:
+            print(
+                "error: binary reports %r but archive version is %s" % (line, version),
+                file=sys.stderr,
+            )
+            return 2
+    else:
+        print(
+            "warning: cross-target packaging %s on %s; binary identity cannot be executed here" % (target, host_target()),
+            file=sys.stderr,
+        )
+
     os.makedirs(args.out, exist_ok=True)
     ext = "zip" if windows else "tar.gz"
-    archive_name = "syla-%s-%s.%s" % (args.version, target, ext)
+    archive_name = "syla-%s-%s.%s" % (version, target, ext)
     archive_path = os.path.join(args.out, archive_name)
 
     with open(binary, "rb") as f:

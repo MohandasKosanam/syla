@@ -56,8 +56,8 @@
         </nav>
         <h1>Downloads &amp; installation</h1>
         <p class="lead">
-          SYLA 1.0.0 (Edition 2026) is distributed as source. No official public release
-          binary has been published. The recommended path is a local source build with
+          SYLA 1.0.0-rc.2 (Edition 2026) is distributed as source. No official public release
+          binary has been published yet. The recommended path is a local source build with
           the Rust toolchain; it needs no external crates.
         </p>
       </div>
@@ -88,7 +88,7 @@ git checkout syle-autonomous-correction
 cargo build --release --locked --bin syla
 ./target/release/syla version</code></pre>
         </div>
-        <p>Expected output: <code>SYLA 1.0.0 (Edition 2026)</code>. Then run the bundled examples:</p>
+        <p>Expected output: <code>SYLA 1.0.0-rc.2 (Edition 2026)</code>. Then run the bundled examples:</p>
         <div class="code-block">
           <div class="code-block-head"><span class="code-label">terminal</span></div>
           <pre data-highlight><code>./target/release/syla run examples/01_four_styles.syla
@@ -97,16 +97,8 @@ cargo build --release --locked --bin syla
         </div>
 
         <h2 id="install-scripts">Installer scripts</h2>
-        <p>The repository contains <code>scripts/install.sh</code> (Linux/macOS) and <code>scripts/install.ps1</code> (Windows) from an earlier packaging pass. They clone the repository and build from source; read them before running. No prebuilt binary is downloaded.</p>
-        <div class="code-block">
-          <div class="code-block-head"><span class="code-label">terminal</span></div>
-          <pre data-highlight><code># Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
-
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex</code></pre>
-        </div>
-        <div class="callout"><p>Building from source with Cargo is the path verified for the current development checkpoint. The installer scripts are convenience wrappers around that path.</p></div>
+        <p>The development branch contains <code>scripts/install.sh</code> (Linux/macOS) and <code>scripts/install.ps1</code> (Windows) for release-candidate <code>v1.0.0-rc.2</code>. They download a <code>syla-*</code> archive, verify its SHA-256 checksum and check that the binary reports <code>SYLA</code>; if no matching SYLA release archive exists they fail with instructions and never install a legacy binary. A locally packaged archive can be installed with <code>install.ps1 -ArchivePath &lt;zip&gt;</code> or <code>SYLA_ARCHIVE=&lt;tar.gz&gt; sh scripts/install.sh</code>.</p>
+        <div class="callout"><p>No public SYLA release binary is published yet, so do not use a one-line installer from the <code>main</code> branch: that branch predates the identity correction. Build from source with Cargo or install a locally packaged archive until publication is authorized.</p></div>
 
         <h2 id="verify">Verify your build</h2>
         <div class="code-block">
@@ -128,7 +120,7 @@ cargo build --release --locked -p syla_web --target wasm32-unknown-unknown
         </div>
 
         <h2 id="platforms">Platform support</h2>
-        <p>There are no published binaries for any platform. Source builds are expected to work wherever the Rust toolchain and (optionally) a C compiler are available. Workspace qualification runs on Ubuntu, Windows and macOS in GitHub Actions, and self-host bootstrap jobs run on Ubuntu and macOS. Platforms without a Rust toolchain are unsupported until a release is published.</p>
+        <p>There are no published SYLA binaries for any platform yet. The release-candidate archives (<code>syla-v1.0.0-rc.2-&lt;target&gt;.zip</code> / <code>.tar.gz</code>) are built and checksum-verified locally and by the release workflow when a tag is authorized. Source builds are expected to work wherever the Rust toolchain and (optionally) a C compiler are available. Workspace qualification runs on Ubuntu, Windows and macOS in GitHub Actions, and self-host bootstrap jobs run on Ubuntu and macOS. Platforms without a Rust toolchain are unsupported until a release is published.</p>
 
         <nav class="prev-next" aria-label="Pagination">
           <a href="../docs/"><span class="pager-label">Previous</span>Documentation</a>
@@ -194,7 +186,7 @@ cargo build --release --locked -p syla_web --target wasm32-unknown-unknown
       </div>
       <div class="footer-bottom">
         <span>SYLA — Human Expression. Machine Precision.</span>
-        <span>Edition 2026 &middot; compiler 1.0.0 &middot; MIT OR Apache-2.0 &middot; development preview</span>
+        <span>Edition 2026 &middot; compiler 1.0.0-rc.2 &middot; MIT OR Apache-2.0 &middot; development preview</span>
       </div>
     </div>
   </footer>

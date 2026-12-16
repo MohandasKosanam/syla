@@ -1,4 +1,4 @@
-# SYLA (`.syla`) — v1.0.0 (Edition 2026)
+# SYLA (`.syla`) — v1.0.0-rc.2 (Edition 2026)
 
 **Human Expression. Machine Precision.**
 
@@ -11,23 +11,35 @@ SYLA is a general-purpose, deterministic, **zero-external-Cargo-dependency** pro
 
 ## Quick Start
 
-### Install (One-Line)
+### Install
 
-**Linux / macOS:**
+No public SYLA release binary is published yet. Do **not** use a one-line
+installer from the `main` branch: that branch predates the SYLA identity
+correction and its installer still refers to the historical Syle release.
+
+**Build from source (recommended, Rust toolchain, zero external crates):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
+git clone https://github.com/MohandasKosanam/syla.git
+cd syla
+git checkout syle-autonomous-correction
+cargo build --release --locked --bin syla
+./target/release/syla --version      # SYLA 1.0.0-rc.2 (Edition 2026)
 ```
 
-**Windows (PowerShell):**
+**Install a locally packaged release-candidate archive (Windows PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -ArchivePath dist/release/syla-v1.0.0-rc.2-x86_64-pc-windows-msvc.zip
 ```
 
-**Or build from source (Rust toolchain, zero external crates):**
+**Install a locally packaged release-candidate archive (Linux / macOS):**
 ```bash
-cargo build --release --bin syla
-./target/release/syla --version
+SYLA_ARCHIVE=dist/release/syla-v1.0.0-rc.2-<target>.tar.gz sh scripts/install.sh
 ```
+
+The installers verify the SHA-256 checksum, reject non-`syla-*` or legacy
+archives, and require the installed executable to report `SYLA` before
+installation. A public one-line installer will be advertised only after a
+genuine SYLA release is published with founder authorization.
 
 ### Run, Check, Test & Compile
 

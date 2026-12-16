@@ -56,7 +56,7 @@
         </nav>
         <h1>Documentation</h1>
         <p class="lead">
-          Reference material for the SYLA 1.0.0 toolchain (Edition 2026). This page gives
+          Reference material for the SYLA 1.0.0-rc.2 toolchain (Edition 2026). This page gives
           the working reference; the full normative documents live in the repository and
           are linked from each section.
         </p>
@@ -205,7 +205,7 @@ bash scripts/bootstrap.sh hashes</code></pre>
             <li><strong>Direct x64 backend:</strong> core subset only; floats, heap values, closures and async are rejected explicitly.</li>
             <li><strong>C99 and native backends:</strong> heap values are allocated but not reclaimed by generated code in long-running programs, except where the C99 reclamation analysis applies; memory grows until exit for unbounded allocation histories.</li>
             <li><strong>SYLA/0 profile:</strong> generic traits and generic impls and some complex patterns are outside the profile and fail explicitly.</li>
-            <li><strong>Browser playground:</strong> single-file programs only; no threads, files, processes or FFI.</li>
+            <li><strong>Browser playground:</strong> single-file programs and bundled example modules (confined in-memory project); no threads, files, processes or FFI; other modules fail explicitly with <code>E0121</code>.</li>
             <li><strong>Releases:</strong> no public release binary has been published; use source builds.</li>
           </ul>
         </article>
@@ -287,7 +287,7 @@ bash scripts/bootstrap.sh hashes</code></pre>
       </div>
       <div class="footer-bottom">
         <span>SYLA — Human Expression. Machine Precision.</span>
-        <span>Edition 2026 &middot; compiler 1.0.0 &middot; MIT OR Apache-2.0 &middot; development preview</span>
+        <span>Edition 2026 &middot; compiler 1.0.0-rc.2 &middot; MIT OR Apache-2.0 &middot; development preview</span>
       </div>
     </div>
   </footer>

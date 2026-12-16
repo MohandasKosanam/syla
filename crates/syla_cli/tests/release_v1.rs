@@ -75,7 +75,12 @@ fn version_frozen_to_v1_and_docs_workflows_installers_complete() {
     let ver_out = Command::new(syla_bin()).arg("--version").output().unwrap();
     assert!(ver_out.status.success());
     let ver_str = String::from_utf8_lossy(&ver_out.stdout);
-    assert!(ver_str.contains("1.0.0"), "Expected v1.0.0, got: {}", ver_str);
+    assert!(
+        ver_str.contains(env!("CARGO_PKG_VERSION")),
+        "Expected {}, got: {}",
+        env!("CARGO_PKG_VERSION"),
+        ver_str
+    );
     assert!(
         ver_str.contains("Edition 2026"),
         "Expected Edition 2026, got: {}",
@@ -84,9 +89,13 @@ fn version_frozen_to_v1_and_docs_workflows_installers_complete() {
 
     // 2. Cargo.toml & VS Code manifest version parity
     let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert!(cargo_toml.contains("version = \"1.0.0\""));
+    let expected_version = env!("CARGO_PKG_VERSION");
+    assert!(
+        cargo_toml.contains(&format!("version = \"{expected_version}\"")),
+        "Cargo.toml must declare the crate version {expected_version}"
+    );
     let vscode_pkg = fs::read_to_string(root.join("editors").join("vscode").join("package.json")).unwrap();
-    assert!(vscode_pkg.contains("\"version\": \"1.0.0\""));
+    assert!(vscode_pkg.contains(&format!("\"version\": \"{expected_version}\"")));
 
     // 3. Every emitted `E0xxx` error code appears in `docs/DIAGNOSTICS.md`
     let mut rs_files = Vec::new();

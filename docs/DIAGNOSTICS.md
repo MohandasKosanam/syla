@@ -165,6 +165,7 @@ End.
 | `E0413` | Unsupported foreign ABI | A foreign declaration names an ABI other than `C` (for example `Extern "stdcall" ...`), which has no defined contract. Only the `C` ABI is supported. |
 | `E0414` | Unsupported foreign ABI type | A foreign parameter or return type has no defined C representation (`List`, `Map`, `Set`, `Option`, `Result`, `Record`, `Choice`, `Character`, `Task`, `Channel`, ...). Supported: `Integer`, `Float`, `Boolean`, `Text`/`String`, and `Unit` as a return type. Previously such a signature was silently lowered to an integer word. |
 | `E0415` | Unconfined foreign library path | A foreign declaration names an empty library path, a bare library name (which would be resolved through the host loader search order), or a path containing a `..` component. Use an absolute path or an explicit `./`-relative path. |
+| `E0416` | Host operation unavailable in the browser playground | The browser WebAssembly profile cannot execute C `Extern` foreign functions or `std::py` Python host calls. Use the `syla` CLI or `syla playground` server for those programs; no WASM artifact is emitted. |
 
 **Example (`E0401`):**
 ```syla

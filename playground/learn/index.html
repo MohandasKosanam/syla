@@ -58,7 +58,7 @@
         <p class="lead">
           A progressive path through the language, from the first program to generics,
           ownership and capabilities. Every output shown here was produced by the SYLA
-          1.0.0 toolchain. Try the programs yourself in the
+          1.0.0-rc.2 toolchain. Try the programs yourself in the
           <a href="../playground/">playground</a>.
         </p>
       </div>
@@ -358,7 +358,7 @@ Yield t.badge().</code></pre>
 
         <section>
           <h2 id="modules">Modules</h2>
-          <p>Multi-file programs use <code>Use module</code>. The browser playground is single-file and refuses this explicitly; use the CLI (<code>syla run</code>, <code>syla build</code>) for module programs such as <code>examples/09_modular_import.syla</code>, which prints <code>144</code>.</p>
+          <p>Multi-file programs use <code>Use module</code>. The browser playground resolves modules bundled with an example in a confined in-memory project, so <code>examples/09_modular_import.syla</code> compiles and runs there (it prints <code>144</code>) and stays editable; missing modules fail with <code>E0121</code>. Use the CLI (<code>syla run</code>, <code>syla build</code>) for arbitrary local modules and project files.</p>
           <div class="code-block">
             <div class="code-block-head"><span class="code-label">app.syla</span></div>
             <pre data-highlight><code>Edition 2026.
@@ -527,7 +527,7 @@ async fn worker(q: Channel&lt;Integer&gt;) -&gt; Integer {
       </div>
       <div class="footer-bottom">
         <span>SYLA — Human Expression. Machine Precision.</span>
-        <span>Edition 2026 &middot; compiler 1.0.0 &middot; MIT OR Apache-2.0 &middot; development preview</span>
+        <span>Edition 2026 &middot; compiler 1.0.0-rc.2 &middot; MIT OR Apache-2.0 &middot; development preview</span>
       </div>
     </div>
   </footer>

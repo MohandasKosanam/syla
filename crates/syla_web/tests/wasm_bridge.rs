@@ -55,16 +55,33 @@ const bytes = fs.readFileSync(process.argv[2]);
   const outLen = ex.syla_compile(req.length);
   const out = JSON.parse(new TextDecoder().decode(new Uint8Array(mem.buffer, ex.syla_output_ptr(), outLen)));
   if (!out.ok) { console.error('compile failed', out.diagnostics); process.exit(3); }
-  const blob = Buffer.from(out.wasm_base64, 'base64');
-  let m2;
-  const res = await WebAssembly.instantiate(blob, { env: {
-    syla_yield_i64: v => console.log('OUT:' + v.toString()),
-    syla_yield_str: (p,l) => console.log('OUTSTR:' + Buffer.from(m2.exports.memory.buffer, p, l).toString('utf8')),
-    syla_yield_f64: v => console.log('OUTF:' + v),
-    syla_yield_bool: v => console.log('OUTB:' + (v!==0)),
-  }});
-  m2 = res.instance;
-  res.instance.exports._start();
+  const run = async (b64, label) => {
+    const blob = Buffer.from(b64, 'base64');
+    let m2;
+    const res = await WebAssembly.instantiate(blob, { env: {
+      syla_yield_i64: v => console.log(label + ':' + v.toString()),
+      syla_yield_str: (p,l) => console.log(label + 'STR:' + Buffer.from(m2.exports.memory.buffer, p, l).toString('utf8')),
+      syla_yield_f64: v => console.log(label + 'F:' + v),
+      syla_yield_bool: v => console.log(label + 'B:' + (v!==0)),
+    }});
+    m2 = res.instance;
+    res.instance.exports._start();
+  };
+  await run(out.wasm_base64, 'OUT');
+  // Vulnerable case from the founder report: edited module example must compile
+  // against the bundled virtual module files and print 22*22=484.
+  const modReq = new TextEncoder().encode(JSON.stringify({
+    source: "Edition 2026.\nUse module math_helpers.\nYield square_int(22).\n",
+    files: { "math_helpers.syla": "Edition 2026.\nModule MathHelpers.\n\nDefine function square_int(n: Integer) returning Integer:\n    Return n * n.\nEnd.\n" },
+    opt: true, op: "compile"
+  }));
+  const inp2 = ex.syla_input_ptr();
+  if (modReq.length > ex.syla_input_capacity()) { console.error('module request too large'); process.exit(4); }
+  new Uint8Array(mem.buffer, inp2, modReq.length).set(modReq);
+  const outLen2 = ex.syla_compile(modReq.length);
+  const out2 = JSON.parse(new TextDecoder().decode(new Uint8Array(mem.buffer, ex.syla_output_ptr(), outLen2)));
+  if (!out2.ok) { console.error('module compile failed', out2.diagnostics); process.exit(5); }
+  await run(out2.wasm_base64, 'MOD');
 })().catch(e => { console.error(e); process.exit(1); });
 "#,
     )
@@ -78,4 +95,8 @@ const bytes = fs.readFileSync(process.argv[2]);
     let err = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "node check failed: {err}");
     assert!(out.contains("OUT:42"), "expected OUT:42, got: {out}");
+    assert!(
+        out.contains("MOD:484"),
+        "expected edited virtual-module program MOD:484, got: {out}"
+    );
 }

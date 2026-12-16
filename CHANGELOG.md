@@ -6,6 +6,32 @@ Sections written before SYLA-IDENTITY-001 quote the historical `Syle` identity a
 `syle` commands they were actually released with; they are kept verbatim as
 historical record. Current commands use `syla`.
 
+## [1.0.0-rc.2] — 2026-12-16 (browser virtual modules, identity distribution correction)
+- **Browser virtual multi-file projects.** `syla_web` now resolves `Use module`
+  against a confined in-memory virtual project supplied in the compile request;
+  traversal, absolute paths, drive prefixes, backslashes and oversized file
+  sets are rejected, missing modules report `E0121`, cycles `E0123`, ambiguous
+  extensions `E0120` and private items `E0225`. Bundled example modules (for
+  example `math_helpers` and `geometry_helpers`) remain available when the main
+  source is edited. Edited `09_modular_import` with `square_int(22)` now prints
+  `484` in the browser compiler instead of `E0201`/`E_BRIDGE_MODULE`.
+- **Host FFI in the browser.** C `Extern` and `std::py` host calls are rejected
+  at compile time with `E0416` and no WASM artifact; example 10 is marked
+  CLI-only in the playground with an explanation instead of trapping `unreachable`.
+- **Public identity distribution correction (SYLA-IDENTITY-002).** Workspace,
+  CLI, LSP, VS Code extension, installers, packaging script, website and docs
+  report the consistent release-candidate version `1.0.0-rc.2`. Installers use
+  the canonical `MohandasKosanam/syla` repository, install `syla`/`syla.exe`
+  under `syla` paths, accept only `syla-*` archives, verify the SHA-256 sidecar
+  and require the executable to report `SYLA` before installation; missing
+  SYLA releases fail clearly and never fall back to historical Syle binaries.
+  A narrowly scoped main-branch installer correction is prepared locally
+  (patch under `docs/reviews/`) but not pushed, merged, tagged or published.
+- **New permanent tests.** `identity_distribution` (6 tests: version/manifest
+  parity, installer identity, workflow gate, public instruction audit, archive
+  packaging/legacy rejection, installer legacy/tamper rejection) and browser
+  virtual-module/`E0416` tests in `syla_web` plus the WASM bridge node check.
+
 ## [Unreleased] — SYLA-GOD-001 milestones M1–M6
 - **M4 — advanced runtime.** Cooperative async: `async fn`, `async { ... }`,
   `await`, `Future<T>`, `FutureExecutor`, `Waker`, suspension/resumption.

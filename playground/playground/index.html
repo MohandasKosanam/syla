@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="SYLA Playground: compile and run single-file SYLA programs locally in your browser with the real SYLA compiler compiled to WebAssembly.">
+  <meta name="description" content="SYLA Playground: compile and run SYLA programs locally in your browser with the real SYLA compiler compiled to WebAssembly, including bundled example modules.">
   <title>Playground — SYLA</title>
   <meta name="theme-color" content="#f7f8fa">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
@@ -51,7 +51,7 @@
   <main id="main" class="play-shell" tabindex="-1">
     <div class="play-head">
       <h1>SYLA Playground</h1>
-      <p class="play-sub">Genuine SYLA compiler compiled to WebAssembly, running locally in a worker. Single-file programs.</p>
+      <p class="play-sub">Genuine SYLA compiler compiled to WebAssembly, running locally in a worker. Single-file programs and bundled example modules.</p>
     </div>
 
     <div id="playground-alert" class="alert" role="alert" hidden></div>
@@ -86,10 +86,12 @@
 
     <p class="profile-note">
       Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to run. Source is autosaved in this browser only.
-      Browser profile: single-file, Edition 2026, standard optimisation. Module imports, files,
-      processes, FFI and threads are unavailable here and refused explicitly
-      (<code>Use module</code>; <code>E0412</code> for WebAssembly concurrency); use the
-      <code>syla</code> CLI for those.
+      Browser profile: Edition 2026, standard optimisation, single-threaded WebAssembly execution
+      (spawn bodies run inline and channels are in-memory queues; there are no OS threads). Modules
+      bundled with an example (such as <code>Use module math_helpers</code>) compile in a confined
+      in-memory project, so edits keep working. Other modules and host operations are refused
+      explicitly (<code>E0121</code> for missing modules; <code>E0416</code> for C/Python FFI);
+      use the <code>syla</code> CLI for true concurrency, files, processes or FFI.
     </p>
 
     <div class="workbench" id="workbench">

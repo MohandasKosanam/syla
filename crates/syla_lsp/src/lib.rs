@@ -154,7 +154,7 @@ pub fn handle_message(state: &mut LspServerState, json_msg: &str) -> Vec<String>
                     "serverInfo",
                     JsonValue::object([
                         ("name", JsonValue::String("syla-lsp".to_string())),
-                        ("version", JsonValue::String("1.0.0".to_string())),
+                        ("version", JsonValue::String(env!("CARGO_PKG_VERSION").to_string())),
                     ]),
                 ),
             ]);

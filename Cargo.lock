@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "syla_ai_bridge"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_diagnostics",
  "syla_lexer",
@@ -15,14 +15,14 @@ dependencies = [
 
 [[package]]
 name = "syla_ast"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_diagnostics",
 ]
 
 [[package]]
 name = "syla_cli"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ai_bridge",
  "syla_ast",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "syla_codegen"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ast",
  "syla_diagnostics",
@@ -52,11 +52,11 @@ dependencies = [
 
 [[package]]
 name = "syla_diagnostics"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 
 [[package]]
 name = "syla_ir"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ast",
  "syla_diagnostics",
@@ -68,14 +68,14 @@ dependencies = [
 
 [[package]]
 name = "syla_lexer"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_diagnostics",
 ]
 
 [[package]]
 name = "syla_lsp"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ast",
  "syla_diagnostics",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "syla_opt"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ast",
  "syla_ir",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "syla_parser"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ast",
  "syla_diagnostics",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "syla_safety"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ast",
  "syla_diagnostics",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "syla_sema"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ast",
  "syla_diagnostics",
@@ -128,18 +128,18 @@ dependencies = [
 
 [[package]]
 name = "syla_stdlib"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_types",
 ]
 
 [[package]]
 name = "syla_types"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 
 [[package]]
 name = "syla_vm"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ast",
  "syla_ir",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "syla_web"
-version = "1.0.0"
+version = "1.0.0-rc.2"
 dependencies = [
  "syla_ast",
  "syla_codegen",

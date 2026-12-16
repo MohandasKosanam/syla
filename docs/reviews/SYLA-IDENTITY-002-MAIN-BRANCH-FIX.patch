@@ -1,0 +1,450 @@
+From 99975c83e04f11ad07e1f618dad5f0855e9b7ba6 Mon Sep 17 00:00:00 2001
+From: Mohandas <mohandaskosanam08@gmail.com>
+Date: Wed, 16 Dec 2026 19:42:32 +0530
+Subject: [PATCH] Correct main-branch installer identity and remove legacy Syle
+ install commands
+
+The public one-line installer on main downloaded syle-v1.0.0 archives from
+the historical syle-a repository and installed syle.exe. This narrow fix
+replaces both installers with the canonical SYLA versions (syla-* archives
+only, SHA-256 verification, executable must report SYLA, clear failure when
+no SYLA release exists) and replaces the README install commands. No tag,
+release, main merge or push is performed.
+---
+ README.md           |  43 ++++++------
+ scripts/install.ps1 | 148 ++++++++++++++++++++++++++++++---------
+ scripts/install.sh  | 164 ++++++++++++++++++++++++++++++++------------
+ 3 files changed, 261 insertions(+), 94 deletions(-)
+
+diff --git a/README.md b/README.md
+index ba9f6f8..6c8180c 100644
+--- a/README.md
++++ b/README.md
+@@ -1,33 +1,34 @@
+-# SYLE (`.syl`) — v1.0.0 (Edition 2026)
++# SYLA — development branch note
+ 
+-**Human expression. Computational precision.**
++**Human Expression. Machine Precision.**
+ 
+-- **Repository**: [github.com/MohandasKosanam/syle-a](https://github.com/MohandasKosanam/syle-a)
+-- **Live Browser WASM Playground**: [mohandaskosanam.github.io/syle-a](https://mohandaskosanam.github.io/syle-a/)
++This `main` branch predates the SYLA identity correction and still contains the
++historical Syle sources and documentation below. The canonical project is
++**SYLA** (`.syla` sources, `syla` CLI, https://github.com/MohandasKosanam/syla);
++active development is on the `syle-autonomous-correction` branch.
+ 
+-Syle is a general-purpose, deterministic, zero-external-dependency compiled programming language implemented in Rust. It unifies **Controlled English**, **mathematical notation**, **conventional syntax**, and **hybrid combinations** on top of a single static type system, non-lexical ownership/borrow checker, capability security sandbox, Common Register/CFG IR, deterministic VM, WebAssembly 1.0 backend, native Rust/executable backend, portable ISO C99 backend, and Language Server Protocol (`syle lsp`).
++## Installation status
+ 
+----
+-
+-## Quick Start
++No public SYLA release binary is published yet. The corrected installers in
++`scripts/install.ps1` and `scripts/install.sh` only accept canonical `syla-*`
++release archives, verify their SHA-256 checksum and require the binary to report
++`SYLA`; when no matching SYLA release archive exists they fail with instructions
++instead of downloading or installing a legacy Syle binary.
+ 
+-### Install (One-Line)
+-
+-**Linux / macOS:**
++Build the current SYLA compiler from the development branch:
+ ```bash
+-curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syle-a/main/scripts/install.sh | sh
++git clone https://github.com/MohandasKosanam/syla.git
++cd syla
++git checkout syle-autonomous-correction
++cargo build --release --locked --bin syla
++./target/release/syla --version
+ ```
+ 
+-**Windows (PowerShell):**
+-```powershell
+-irm https://raw.githubusercontent.com/MohandasKosanam/syle-a/main/scripts/install.ps1 | iex
+-```
++---
+ 
+-**Or build from source (Rust toolchain, zero external crates):**
+-```bash
+-cargo build --release --bin syle
+-./target/release/syle --version
+-```
++## Historical branch documentation (pre-SYLA)
++
++Syle was a general-purpose, deterministic, zero-external-dependency compiled programming language implemented in Rust. It unified **Controlled English**, **mathematical notation**, **conventional syntax**, and **hybrid combinations** on top of a single static type system, non-lexical ownership/borrow checker, capability security sandbox, Common Register/CFG IR, deterministic VM, WebAssembly 1.0 backend, native Rust/executable backend, portable ISO C99 backend, and Language Server Protocol (`syle lsp`).
+ 
+ ### Run, Check, Test & Compile
+ 
+diff --git a/scripts/install.ps1 b/scripts/install.ps1
+index 8212622..217f07e 100644
+--- a/scripts/install.ps1
++++ b/scripts/install.ps1
+@@ -1,53 +1,139 @@
+ <#
+ .SYNOPSIS
+-    Syle (v1.0.0) Installer for Windows (PowerShell).
++    SYLA Installer for Windows (PowerShell).
+ .DESCRIPTION
+-    Builds from local source when inside a Syle repository checkout or with -FromSource,
+-    otherwise downloads the prebuilt release archive + verifies SHA-256 checksum.
++    Installs the canonical SYLA compiler (syla.exe) from a verified SYLA
++    release archive, or builds it from a SYLA source checkout with -FromSource.
++    Every downloaded or extracted executable must identify itself as SYLA
++    before it is installed. This installer never downloads or installs the
++    historical Syle compiler and never modifies a separate SYLE installation.
+ #>
+ param(
+     [switch]$FromSource,
+-    [string]$Version = "v1.0.0",
+-    [string]$Repo = "MohandasKosanam/syle-a",
+-    [string]$InstallDir = "$env:LOCALAPPDATA\syle\bin"
++    [string]$Version = "v1.0.0-rc.2",
++    [string]$Repo = "MohandasKosanam/syla",
++    [string]$InstallDir = "$env:LOCALAPPDATA\syla\bin",
++    [string]$ArchivePath = "",
++    [switch]$NoPathUpdate
+ )
+ 
+ $ErrorActionPreference = "Stop"
+-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
++$Product = "SYLA"
++$ExeName = "syla.exe"
++$LegacyVersion = "v1.0.0"
+ 
+-$isLocalRepo = (Test-Path "Cargo.toml") -and ((Get-Content "Cargo.toml" -Raw) -match "syle_cli")
+-if ($FromSource -or $isLocalRepo) {
+-    Write-Host "Building Syle from local source..."
+-    cargo build --release --bin syle
++function Assert-SylaBinary([string]$BinaryPath) {
++    if (-not (Test-Path $BinaryPath -PathType Leaf)) {
++        throw "Expected SYLA executable not found: $BinaryPath"
++    }
++    $output = & $BinaryPath --version 2>&1 | Out-String
++    if ($LASTEXITCODE -ne 0) {
++        throw "The executable failed --version (exit $LASTEXITCODE); refusing to install it."
++    }
++    $line = ($output -split "`r?`n")[0].Trim()
++    if ($line -notmatch '^SYLA\s' -or $line -match '(?i)syle') {
++        throw "The executable does not identify as SYLA (`$line`); refusing to install it."
++    }
++    return $line
++}
++
++function Add-InstallDirToUserPath([string]$Dir) {
++    $trimmed = $Dir.TrimEnd('\')
++    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
++    $parts = @()
++    if ($userPath) { $parts = @($userPath -split ';' | Where-Object { $_ -ne "" }) }
++    $present = @($parts | Where-Object { $_.TrimEnd('\') -ieq $trimmed }).Count -gt 0
++    if (-not $present) {
++        $newPath = if ($parts.Count -gt 0) { (($parts + $Dir) -join ';') } else { $Dir }
++        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
++        Write-Host "Added $Dir to the user PATH. Open a new terminal to use syla."
++    }
++    $sessionParts = @($env:Path -split ';' | Where-Object { $_ -ne "" })
++    if (-not (@($sessionParts | Where-Object { $_.TrimEnd('\') -ieq $trimmed }).Count -gt 0)) {
++        $env:Path = "$env:Path;$Dir"
++    }
++}
++
++$sourceBinary = $null
++$downloadUrl = $null
++
++$isLocalRepo = (Test-Path "Cargo.toml") -and ((Get-Content "Cargo.toml" -Raw) -match "syla_cli")
++if ($FromSource -or ($isLocalRepo -and -not $ArchivePath)) {
++    Write-Host "Building SYLA from local source..."
++    cargo build --release --locked --bin syla
+     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+-    Copy-Item "target\release\syle.exe" (Join-Path $InstallDir "syle.exe") -Force
++    $sourceBinary = Join-Path (Get-Location) "target\release\syla.exe"
++    $versionLine = Assert-SylaBinary $sourceBinary
++    Write-Host "Verified local build: $versionLine"
+ } else {
+-    $archive = "syle-$Version-x86_64-pc-windows-msvc.zip"
+-    $baseUrl = "https://github.com/$Repo/releases/download/$Version/$archive"
+-    $tmp = Join-Path $env:TEMP ("syle_install_" + $PID)
++    $tmp = Join-Path $env:TEMP ("syla_install_" + $PID)
+     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+     try {
+-        $zipPath = Join-Path $tmp $archive
+-        $shaPath = Join-Path $tmp "$archive.sha256"
+-        Write-Host "Downloading $baseUrl..."
+-        Invoke-WebRequest -Uri $baseUrl -OutFile $zipPath -UseBasicParsing
+-        Invoke-WebRequest -Uri "$baseUrl.sha256" -OutFile $shaPath -UseBasicParsing
+-        $expected = ((Get-Content $shaPath -Raw).Trim() -split "\s+")[0].ToLower()
+-        $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+-        if ($actual -ne $expected) {
+-            throw "SHA-256 checksum mismatch for $archive (expected $expected, got $actual)"
++        if ($ArchivePath) {
++            # Local archive mode: verify the sidecar checksum and install
++            # without a network download (used for release qualification).
++            $localZip = (Resolve-Path $ArchivePath).Path
++            $leaf = Split-Path $localZip -Leaf
++            if ($leaf -notmatch '^syla-' -or $leaf -match '(?i)syle') {
++                throw "Refusing archive '$leaf': only canonical 'syla-*' archives can be installed."
++            }
++            $localSha = "$localZip.sha256"
++            if (-not (Test-Path $localSha)) {
++                throw "SHA-256 sidecar not found: $localSha"
++            }
++            $expected = ((Get-Content $localSha -Raw).Trim() -split "\s+")[0].ToLower()
++            $actual = (Get-FileHash $localZip -Algorithm SHA256).Hash.ToLower()
++            if ($actual -ne $expected) {
++                throw "SHA-256 checksum mismatch for $leaf (expected $expected, got $actual)"
++            }
++            Expand-Archive -Path $localZip -DestinationPath $tmp -Force
++        } else {
++            if ($Version -eq "1.0.0") { $Version = $LegacyVersion }
++            if ($Version -eq $LegacyVersion) {
++                throw "Version $LegacyVersion is the historical Syle release and contains no SYLA archives. Use a SYLA release candidate such as v1.0.0-rc.2 (or build from source)."
++            }
++            $archive = "syla-$Version-x86_64-pc-windows-msvc.zip"
++            if ($archive -notmatch '^syla-' -or $archive -match '(?i)syle') {
++                throw "Refusing legacy archive name '$archive'."
++            }
++            $baseUrl = "https://github.com/$Repo/releases/download/$Version/$archive"
++            $downloadUrl = $baseUrl
++            $zipPath = Join-Path $tmp $archive
++            $shaPath = Join-Path $tmp "$archive.sha256"
++            Write-Host "Downloading $baseUrl..."
++            try {
++                Invoke-WebRequest -Uri $baseUrl -OutFile $zipPath -UseBasicParsing
++                Invoke-WebRequest -Uri "$baseUrl.sha256" -OutFile $shaPath -UseBasicParsing
++            } catch {
++                throw "No published SYLA release archive was found at $baseUrl. No legacy binary was installed. Build from source instead: git clone https://github.com/$Repo.git; cd syla; git checkout syle-autonomous-correction; cargo build --release --locked --bin syla -- Or pass -ArchivePath <local syla-*.zip>."
++            }
++            $expected = ((Get-Content $shaPath -Raw).Trim() -split "\s+")[0].ToLower()
++            $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
++            if ($actual -ne $expected) {
++                throw "SHA-256 checksum mismatch for $archive (expected $expected, got $actual)"
++            }
++            Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
+         }
+-        Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
+-        Copy-Item (Join-Path $tmp "syle.exe") (Join-Path $InstallDir "syle.exe") -Force
++        $extracted = Join-Path $tmp $ExeName
++        $versionLine = Assert-SylaBinary $extracted
++        Write-Host "Verified archive binary: $versionLine"
++        if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null }
++        Copy-Item $extracted (Join-Path $InstallDir $ExeName) -Force
++    } catch {
++        Write-Error $_.Exception.Message
++        exit 1
+     } finally {
+         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+     }
+ }
+ 
+-$installedExe = Join-Path $InstallDir "syle.exe"
+-Write-Host "Installed Syle to $installedExe"
+-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+-if (-not $userPath -or ($userPath -split ";" | Where-Object { $_ -ieq $InstallDir }).Count -eq 0) {
+-    Write-Host "Note: Add `$InstallDir` to your PATH to invoke `syle` globally."
++if ($sourceBinary) {
++    if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null }
++    Copy-Item $sourceBinary (Join-Path $InstallDir $ExeName) -Force
+ }
++
++$installedExe = Join-Path $InstallDir $ExeName
++$finalVersion = Assert-SylaBinary $installedExe
++if (-not $NoPathUpdate) { Add-InstallDirToUserPath $InstallDir }
++Write-Host "Installed SYLA to $installedExe"
+ & $installedExe --version
+diff --git a/scripts/install.sh b/scripts/install.sh
+index 84fd17b..b564f13 100644
+--- a/scripts/install.sh
++++ b/scripts/install.sh
+@@ -1,12 +1,17 @@
+ #!/usr/bin/env sh
+-# Syle (v1.0.0) Installer for Linux and macOS
+-# Supports either prebuilt GitHub release download or local `cargo build --release`.
++# SYLA Installer for Linux and macOS
++# Installs the canonical SYLA compiler (syla) from a verified SYLA release
++# archive, or builds it from a SYLA source checkout with --from-source.
++# Every downloaded or extracted executable must identify itself as SYLA before
++# it is installed. Never downloads or installs the historical Syle compiler and
++# never modifies a separate SYLE installation.
+ 
+ set -eu
+ 
+-VERSION="${SYLE_VERSION:-v1.0.0}"
+-REPO="${SYLE_REPO:-MohandasKosanam/syle-a}"
+-INSTALL_DIR="${SYLE_INSTALL_DIR:-$HOME/.local/bin}"
++VERSION="${SYLA_VERSION:-v1.0.0-rc.2}"
++REPO="${SYLA_REPO:-MohandasKosanam/syla}"
++INSTALL_DIR="${SYLA_INSTALL_DIR:-$HOME/.local/bin}"
++LEGACY_VERSION="v1.0.0"
+ FROM_SOURCE=0
+ 
+ for arg in "$@"; do
+@@ -14,54 +19,129 @@ for arg in "$@"; do
+     --from-source) FROM_SOURCE=1 ;;
+     --help|-h)
+       echo "Usage: install.sh [--from-source]"
+-      echo "Env: SYLE_VERSION (default: v1.0.0), SYLE_INSTALL_DIR (default: ~/.local/bin)"
++      echo "Env: SYLA_VERSION (default: v1.0.0-rc.2), SYLA_INSTALL_DIR (default: ~/.local/bin),"
++      echo "     SYLA_ARCHIVE (local syla-*.tar.gz with a .sha256 sidecar),"
++      echo "     SYLA_NO_PROFILE_UPDATE=1 (do not add INSTALL_DIR to ~/.profile)"
+       exit 0
+       ;;
+   esac
+ done
+ 
+-mkdir -p "$INSTALL_DIR"
++verify_syla_binary() {
++  bin="$1"
++  if [ ! -f "$bin" ]; then
++    echo "Expected SYLA executable not found: $bin" >&2
++    exit 1
++  fi
++  chmod +x "$bin" 2>/dev/null || true
++  ver="$("$bin" --version 2>&1 | head -n 1 || true)"
++  case "$ver" in
++    SYLA\ *) ;;
++    *)
++      echo "Executable does not identify as SYLA ($ver); refusing to install it." >&2
++      exit 1
++      ;;
++  esac
++  if printf '%s' "$ver" | grep -qi 'syle'; then
++    echo "Executable reports legacy Syle identity ($ver); refusing to install it." >&2
++    exit 1
++  fi
++  printf '%s\n' "$ver"
++}
+ 
+-# If invoked inside a Syle source checkout (or --from-source requested), build from source.
+-if [ "$FROM_SOURCE" -eq 1 ] || [ -f "Cargo.toml" ] && grep -q "syle_cli" "Cargo.toml" 2>/dev/null; then
+-  echo "Building Syle from local source..."
+-  cargo build --release --bin syle
+-  cp "target/release/syle" "$INSTALL_DIR/syle"
+-  chmod +x "$INSTALL_DIR/syle"
+-  echo "Installed Syle to $INSTALL_DIR/syle"
+-  "$INSTALL_DIR/syle" --version
++update_profile_path() {
++  case ":$PATH:" in
++    *":$INSTALL_DIR:"*) return ;;
++  esac
++  if [ "${SYLA_NO_PROFILE_UPDATE:-0}" = "1" ]; then
++    echo "Add \`export PATH=\"$INSTALL_DIR:\$PATH\"\` to your shell profile."
++    return
++  fi
++  PROFILE="$HOME/.profile"
++  if touch "$PROFILE" 2>/dev/null && ! grep -Fq "# SYLA installer PATH" "$PROFILE" 2>/dev/null; then
++    printf '\n# SYLA installer PATH\nexport PATH="%s:$PATH"\n' "$INSTALL_DIR" >> "$PROFILE" 2>/dev/null || true
++    echo "Added $INSTALL_DIR to PATH in $PROFILE (open a new shell to use syla)."
++  else
++    echo "Add \`export PATH=\"$INSTALL_DIR:\$PATH\"\` to your shell profile."
++  fi
++}
++
++# If invoked inside a SYLA source checkout (or --from-source requested), build from source.
++# An explicit local archive (SYLA_ARCHIVE) takes precedence over checkout auto-detection.
++if [ "$FROM_SOURCE" -eq 1 ] || { [ -z "${SYLA_ARCHIVE:-}" ] && [ -f "Cargo.toml" ] && grep -q "syla_cli" "Cargo.toml" 2>/dev/null; }; then
++  echo "Building SYLA from local source..."
++  cargo build --release --locked --bin syla
++  built="target/release/syla"
++  version_line="$(verify_syla_binary "$built")"
++  echo "Verified local build: $version_line"
++  mkdir -p "$INSTALL_DIR"
++  cp "$built" "$INSTALL_DIR/syla"
++  chmod 755 "$INSTALL_DIR/syla"
++  update_profile_path
++  echo "Installed SYLA to $INSTALL_DIR/syla"
++  "$INSTALL_DIR/syla" --version
+   exit 0
+ fi
+ 
+-OS="$(uname -s)"
+-ARCH="$(uname -m)"
+-case "$OS/$ARCH" in
+-  Linux/x86_64)   TARGET="x86_64-unknown-linux-gnu" ;;
+-  Darwin/arm64)   TARGET="aarch64-apple-darwin" ;;
+-  Darwin/x86_64)  TARGET="x86_64-apple-darwin" ;;
+-  *)
+-    echo "Prebuilt binary unavailable for $OS/$ARCH; install Rust and run \`cargo install --path crates/syle_cli\`."
+-    exit 1
+-    ;;
+-esac
+-
+-ARCHIVE="syle-${VERSION}-${TARGET}.tar.gz"
+-URL="https://github.com/${REPO}/releases/download/${VERSION}/${ARCHIVE}"
+ TMP_DIR="$(mktemp -d)"
+ trap 'rm -rf "$TMP_DIR"' EXIT
+ 
+-echo "Downloading $URL..."
+-curl -fsSL "$URL" -o "$TMP_DIR/$ARCHIVE"
+-curl -fsSL "${URL}.sha256" -o "$TMP_DIR/${ARCHIVE}.sha256"
++# Local archive mode: SYLA_ARCHIVE points at a built archive and its
++# .sha256 sidecar; the checksum is still verified before extraction.
++if [ -n "${SYLA_ARCHIVE:-}" ]; then
++  if [ ! -f "$SYLA_ARCHIVE" ] || [ ! -f "$SYLA_ARCHIVE.sha256" ]; then
++    echo "Archive or checksum sidecar not found: $SYLA_ARCHIVE" >&2
++    exit 1
++  fi
++  ARCHIVE="$(basename "$SYLA_ARCHIVE")"
++  case "$ARCHIVE" in
++    syla-*) ;;
++    *) echo "Refusing archive '$ARCHIVE': only canonical 'syla-*' archives can be installed." >&2; exit 1 ;;
++  esac
++  case "$ARCHIVE" in
++    *[Ss][Yy][Ll][Ee]*) echo "Refusing archive '$ARCHIVE': legacy identity." >&2; exit 1 ;;
++  esac
++  cp "$SYLA_ARCHIVE" "$TMP_DIR/$ARCHIVE"
++  cp "$SYLA_ARCHIVE.sha256" "$TMP_DIR/${ARCHIVE}.sha256"
++else
++  if [ "$VERSION" = "1.0.0" ]; then VERSION="$LEGACY_VERSION"; fi
++  if [ "$VERSION" = "$LEGACY_VERSION" ]; then
++    echo "Version $LEGACY_VERSION is the historical Syle release and contains no SYLA archives. Use a SYLA release candidate such as v1.0.0-rc.2 (or --from-source)." >&2
++    exit 1
++  fi
++  OS="$(uname -s)"
++  ARCH="$(uname -m)"
++  case "$OS/$ARCH" in
++    Linux/x86_64)   TARGET="x86_64-unknown-linux-gnu" ;;
++    Darwin/arm64)   TARGET="aarch64-apple-darwin" ;;
++    Darwin/x86_64)  TARGET="x86_64-apple-darwin" ;;
++    *)
++      echo "Prebuilt binary unavailable for $OS/$ARCH; install Rust and run \`cargo install --path crates/syla_cli\`, or build from source." >&2
++      exit 1
++      ;;
++  esac
++  ARCHIVE="syla-${VERSION}-${TARGET}.tar.gz"
++  URL="https://github.com/${REPO}/releases/download/${VERSION}/${ARCHIVE}"
++  echo "Downloading $URL..."
++  if ! curl -fsSL "$URL" -o "$TMP_DIR/$ARCHIVE" 2>/dev/null \
++     || ! curl -fsSL "${URL}.sha256" -o "$TMP_DIR/${ARCHIVE}.sha256" 2>/dev/null; then
++    echo "No published SYLA release archive was found at $URL. No legacy binary was installed." >&2
++    echo "Build from source instead: git clone https://github.com/$REPO.git; cd syla; git checkout syle-autonomous-correction; cargo build --release --locked --bin syla" >&2
++    echo "Or pass SYLA_ARCHIVE=<local syla-*.tar.gz>." >&2
++    exit 1
++  fi
++fi
+ 
+-(cd "$TMP_DIR" && (sha256sum -c "${ARCHIVE}.sha256" 2>/dev/null || shasum -a 256 -c "${ARCHIVE}.sha256"))
++if ! (cd "$TMP_DIR" && (sha256sum -c "${ARCHIVE}.sha256" 2>/dev/null || shasum -a 256 -c "${ARCHIVE}.sha256")); then
++  echo "SHA-256 checksum verification failed for $ARCHIVE" >&2
++  exit 1
++fi
+ tar -C "$TMP_DIR" -xzf "$TMP_DIR/$ARCHIVE"
+-cp "$TMP_DIR/syle" "$INSTALL_DIR/syle"
+-chmod +x "$INSTALL_DIR/syle"
+-
+-echo "Installed Syle (${VERSION}) to $INSTALL_DIR/syle"
+-case ":$PATH:" in
+-  *":$INSTALL_DIR:"*) ;;
+-  *) echo "Add \`export PATH=\"$INSTALL_DIR:\$PATH\"\` to your shell profile." ;;
+-esac
+-"$INSTALL_DIR/syle" --version
++version_line="$(verify_syla_binary "$TMP_DIR/syla")"
++echo "Verified archive binary: $version_line"
++mkdir -p "$INSTALL_DIR"
++cp "$TMP_DIR/syla" "$INSTALL_DIR/syla"
++chmod 755 "$INSTALL_DIR/syla"
++update_profile_path
++echo "Installed SYLA (${VERSION}) to $INSTALL_DIR/syla"
++"$INSTALL_DIR/syla" --version
+-- 
+2.56.0.windows.2
+

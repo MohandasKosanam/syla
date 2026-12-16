@@ -495,3 +495,73 @@ for a program that retains every value.
   self-host Stage 0 -> 1 -> 2 -> 3 fixpoint). The earlier cancelled macOS
   jobs on runs `49588479301` and `49588586582` were runner-capacity
   cancellations, not test failures.
+
+## 2026-12-16 — SYLA-E2E-001 + SYLA-IDENTITY-002 (browser repair, rc.2, gates)
+
+- **Browser founder defect fixed (D-BROWSER-001).** `syla_web` now resolves
+  `Use module` against a validated in-memory virtual project included in the
+  compile request; playground static bundles embed bundled module files per
+  example and the worker sends them on every compile. Traversal/absolute/drive/
+  backslash/oversized sets rejected (`E_BRIDGE_FILES`), missing module `E0121`,
+  cycle `E0123`, ambiguous extension `E0120`, private item `E0225`; no host
+  filesystem exposure. Verified in headless Chrome 158 against a fresh export:
+  `09_modular_import` unchanged `144`; edited `square_int(22)` -> `484` through
+  the real worker compiler with Check passing; edited example 12 `164/8/10`;
+  new program `42`; missing module `E0121` + empty output; all 14 exported
+  examples swept, 13 outputs equal CLI VM, zero page console errors. Unit
+  tests expanded in `crates/syla_web/src/lib.rs` (10 total); node
+  `wasm_bridge` test checks `OUT:42` and edited `MOD:484`.
+- **Browser host FFI (D-BROWSER-002).** C `Extern` and `std::py` are refused
+  at compile time with new diagnostic `E0416` and no WASM artifact; example 10
+  is marked CLI-only with explanation/alert instead of trapping `unreachable`.
+  `docs/DIAGNOSTICS.md` records `E0416`.
+- **Browser concurrency note (D-BROWSER-003).** Example 05 runs on the fixed
+  single-threaded WASM profile (`spawn` inline, in-memory channels) and prints
+  `5050` matching VM; playground profile note now states this instead of
+  claiming concurrency refusal. True concurrency stays CLI-only.
+- **Identity/distribution (SYLA-IDENTITY-002).** Version unified to
+  `1.0.0-rc.2` (Cargo/workspace, CLI via `CARGO_PKG_VERSION`, LSP serverInfo,
+  VSIX, installers, packager, README, site, RELEASE-CANDIDATE). Installers
+  now use `MohandasKosanam/syla`, only `syla-*` archives, mandatory SHA-256
+  sidecar, required `SYLA ` binary identity (reject legacy `syle`), explicit
+  rejection of `v1.0.0`, no legacy fallback, PATH setup with opt-outs, and
+  explicit local-archive precedence. New `identity_distribution` test file
+  (6 tests) plus CI identity gate step; release workflow verifies identity and
+  now runs `sha256sum -c *.sha256` on sidecars. Main-branch correction prepared
+  locally as branch `main-identity-fix` commit `99975c8` (parent `e7c8b19`)
+  and patch `docs/reviews/SYLA-IDENTITY-002-MAIN-BRANCH-FIX.patch`; NOT
+  pushed/merged/published. Full audit in
+  `docs/reviews/SYLA-IDENTITY-002-REPORT.md`.
+- **Windows rc.2 candidate.** Final archive
+  `dist/release/syla-v1.0.0-rc.2-x86_64-pc-windows-msvc.zip` 2,470,258 bytes
+  SHA-256 `56c04d4d74c5e2723151f152b37ba526925b7460d1f91cbf185d32df056b861c`,
+  sidecar OK; clean install from empty temp dir outside repo verified
+  `SYLA 1.0.0-rc.2 (Edition 2026)` and ran a new 40+2 program (`42`, exit 0).
+  Earlier clean-install run also verified module program VM `81`, bytecode
+  `81`, WASM 16,853 bytes, C build and `fmt`; legacy-named/tampered archives
+  and `-Version v1.0.0` rejected; `-FromSource` verified. `install.sh` was
+  syntax-checked only; Linux/macOS installs not executed.
+- **Permanent gates.** `cargo check --workspace --locked --offline` exit 0;
+  clippy `--all-targets --locked --offline -- -D warnings` exit 0;
+  `SYLA_REQUIRE_CC=1 cargo test --workspace --locked --offline --no-fail-fast`
+  ran 406 tests: first run 405 passed / 1 failed (`release_v1` line 153 needed
+  lowercase `sha256` in release.yml). Added explicit sidecar verification to
+  release.yml; `identity` 10/10, `identity_distribution` 6/6, `release_v1` 1/1
+  and `cargo build --release --locked --offline --bin syla` (exit 0, reports
+  `SYLA 1.0.0-rc.2 (Edition 2026)`) passed. Tests total 406 (395 existing +
+  11 new). Full log kept at local gitignored `dist/gate.log`.
+- **E2E records created:** `docs/reviews/SYLA-E2E-001-{MASTER-TEST-PLAN.md,
+  FEATURE-INVENTORY.tsv,BACKEND-MATRIX.tsv,TEST-RESULTS.tsv,DEFECT-REGISTER.md,
+  MEMORY-REPORT.md,SECURITY-REPORT.md,BROWSER-REPORT.md,DISTRIBUTION-REPORT.md,
+  PERFORMANCE-REPORT.md,FINAL-QUALIFICATION.md}`. Current classification:
+  `SYLA_E2E_001_PARTIALLY_VERIFIED`.
+- **Public blocker remains.** `origin/main` still serves legacy Syle
+  installers and release `v1.0.0` still holds `syle-*` assets. The public
+  one-line install command is NOT fixed until the founder authorizes pushing/
+  merging `main-identity-fix`, pushing the development commits, publishing
+  release `v1.0.0-rc.2` with genuine `syla-*` archives/sidecars, and testing
+  the exact public commands from clean environments (including PowerShell 5.1
+  and Linux/macOS). No push, merge, tag, release or website redeploy was done.
+  Next autonomous E2E gaps: performance/stress measurements, Linux/macOS
+  installs, full self-host rerun on final commit, expanded feature/backend/
+  browser/security/fuzz matrices.

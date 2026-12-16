@@ -57,6 +57,10 @@ jobs:
       - name: Build release CLI binary
         run: cargo build --release --locked --bin syla
 
+      - name: Verify product identity consistency gate
+        shell: bash
+        run: cargo test -p syla_cli --locked --test identity --test identity_distribution --test release_v1
+
       - name: Run SYLA conformance test suite
         shell: bash
         run: ./target/release/syla test conformance/spec_suite.syla

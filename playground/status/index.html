@@ -65,7 +65,7 @@
     <div class="wide-layout">
       <div class="status-grid">
         <div class="status-card">
-          <span class="status-value">compiler 1.0.0 &middot; Edition 2026</span>
+          <span class="status-value">compiler 1.0.0-rc.2 &middot; Edition 2026</span>
           <h2>Development preview</h2>
           <p>Active development on <code>syle-autonomous-correction</code>. No public release binary or version tag has been published.</p>
         </div>
@@ -98,7 +98,7 @@
               <tr><td>Backends</td><td>VM bytecode, native (Rust), ISO C99, WebAssembly, direct x86-64 (verified subset), validated <code>.sylabc</code>. See the <a href="../docs/#backends">matrix</a>.</td></tr>
               <tr><td>Memory reclamation</td><td>C99 refcount reclamation with owned/borrowed return analysis; the 200,000-iteration regression passes under a 2 MB tracked-memory ceiling.</td></tr>
               <tr><td>Self-hosting</td><td>Bootstrap Stages 0–4 verified; SYLA/0 is a documented subset with explicit rejection outside it.</td></tr>
-              <tr><td>Browser compiler</td><td>Genuine compiler compiled to WebAssembly and run in a Web Worker; single-file profile with explicit rejection of unavailable operations.</td></tr>
+              <tr><td>Browser compiler</td><td>Genuine compiler compiled to WebAssembly and run in a Web Worker; single-file programs plus bundled example modules in a confined in-memory project, with explicit rejection of unavailable operations.</td></tr>
             </tbody>
           </table>
         </div>
@@ -107,7 +107,7 @@
         <ul>
           <li><strong>Direct x86-64 backend:</strong> verified subset only (integers, booleans, string literals, direct calls, branches, <code>Yield</code>). Everything else fails explicitly.</li>
           <li><strong>SYLA/0 self-hosted profile:</strong> a documented subset of the language; generic traits/impls and some patterns are outside it and rejected with diagnostics.</li>
-          <li><strong>Browser playground:</strong> single-file programs; no threads, files, processes or FFI; multi-file modules refused explicitly.</li>
+          <li><strong>Browser playground:</strong> single-file programs and bundled example modules; no threads, files, processes or FFI; other local modules are refused explicitly with <code>E0121</code>.</li>
         </ul>
 
         <h2 id="limits">Known limitations</h2>
@@ -197,7 +197,7 @@
       </div>
       <div class="footer-bottom">
         <span>SYLA — Human Expression. Machine Precision.</span>
-        <span>Edition 2026 &middot; compiler 1.0.0 &middot; MIT OR Apache-2.0 &middot; development preview</span>
+        <span>Edition 2026 &middot; compiler 1.0.0-rc.2 &middot; MIT OR Apache-2.0 &middot; development preview</span>
       </div>
     </div>
   </footer>

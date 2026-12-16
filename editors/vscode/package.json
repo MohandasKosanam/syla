@@ -2,7 +2,7 @@
   "name": "syla-language",
   "displayName": "SYLA Language Support",
   "description": "Syntax highlighting and deterministic LSP support (diagnostics, completion, hover, code actions, definition, rename, formatting) for SYLA (.syla).",
-  "version": "1.0.0",
+  "version": "1.0.0-rc.2",
   "publisher": "MohandasKosanam",
   "repository": {
     "type": "git",
