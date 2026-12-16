@@ -557,7 +557,7 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
             }
         }
         StmtKind::FnDecl(f) => {
-            let tp = format_type_params(&f.type_params);
+            let tp = format_type_params_with_bounds(&f.type_params, &f.generic_bounds);
             let ps = format_params(&f.params);
             let ret = f
                 .return_type
@@ -576,10 +576,11 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
         StmtKind::RecordDecl {
             name,
             type_params,
+            generic_bounds,
             fields,
             ..
         } => {
-            let tp = format_type_params(type_params);
+            let tp = format_type_params_with_bounds(type_params, generic_bounds);
             if fields.is_empty() {
                 out.push_str(&format!("{}Define record {}{} with End.\n", pad, name, tp));
             } else {
@@ -601,10 +602,11 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
         StmtKind::ChoiceDecl {
             name,
             type_params,
+            generic_bounds,
             variants,
             ..
         } => {
-            let tp = format_type_params(type_params);
+            let tp = format_type_params_with_bounds(type_params, generic_bounds);
             if variants.is_empty() {
                 out.push_str(&format!("{}Define choice {}{} with End.\n", pad, name, tp));
             } else {
@@ -625,14 +627,15 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
         StmtKind::TraitDecl {
             name,
             type_params,
+            generic_bounds,
             methods,
             ..
         } => {
-            let tp = format_type_params(type_params);
+            let tp = format_type_params_with_bounds(type_params, generic_bounds);
             out.push_str(&format!("{}trait {}{} {{\n", pad, name, tp));
             let m_pad = indent_unit.repeat(indent + 1);
             for m in methods {
-                let mtp = format_type_params(&m.type_params);
+                let mtp = format_type_params_with_bounds(&m.type_params, &m.generic_bounds);
                 let ps = format_params(&m.params);
                 let ret = m
                     .return_type
@@ -653,6 +656,7 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
         }
         StmtKind::ImplBlock {
             type_params,
+            generic_bounds,
             trait_name,
             trait_args,
             target,
@@ -660,7 +664,7 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
             methods,
             ..
         } => {
-            let itp = format_type_params(type_params);
+            let itp = format_type_params_with_bounds(type_params, generic_bounds);
             let impl_head = if itp.is_empty() {
                 "impl".to_string()
             } else {
@@ -688,7 +692,7 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
                     out.push('\n');
                 }
                 let m_pad = indent_unit.repeat(indent + 1);
-                let tp = format_type_params(&m.type_params);
+                let tp = format_type_params_with_bounds(&m.type_params, &m.generic_bounds);
                 let ps = format_params(&m.params);
                 let ret = m
                     .return_type
@@ -847,12 +851,33 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
     }
 }
 
-fn format_type_params(type_params: &[String]) -> String {
-    if type_params.is_empty() {
-        String::new()
+fn format_trait_bound(bound: &TraitBound) -> String {
+    if bound.args.is_empty() {
+        bound.name.clone()
     } else {
-        format!("<{}>", type_params.join(", "))
+        let args: Vec<String> = bound.args.iter().map(format_type).collect();
+        format!("{}<{}>", bound.name, args.join(", "))
     }
+}
+
+fn format_type_params_with_bounds(type_params: &[String], bounds: &GenericBounds) -> String {
+    if type_params.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = type_params
+        .iter()
+        .map(|param| {
+            let declared = bounds
+                .iter()
+                .find(|(name, trait_bounds)| name == param && !trait_bounds.is_empty())
+                .map(|(_, trait_bounds)| {
+                    let rendered: Vec<String> = trait_bounds.iter().map(format_trait_bound).collect();
+                    format!("{}: {}", param, rendered.join(" + "))
+                });
+            declared.unwrap_or_else(|| param.clone())
+        })
+        .collect();
+    format!("<{}>", parts.join(", "))
 }
 
 fn format_params(params: &[Param]) -> String {
@@ -1178,8 +1203,10 @@ fn format_expr_prec(expr: &Expr, min_prec: u8, indent: usize, indent_unit: &str)
                 }
                 if let Some(t) = tail {
                     let t_pad = indent_unit.repeat(indent + 1);
+                    // A block tail is a value expression, not a statement; a
+                    // trailing period would turn it into a Unit statement.
                     s.push_str(&format!(
-                        "{}{}.\n",
+                        "{}{}\n",
                         t_pad,
                         format_expr(t, indent + 1, indent_unit)
                     ));

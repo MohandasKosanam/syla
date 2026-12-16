@@ -1,8 +1,8 @@
 From 99975c83e04f11ad07e1f618dad5f0855e9b7ba6 Mon Sep 17 00:00:00 2001
 From: Mohandas <mohandaskosanam08@gmail.com>
 Date: Wed, 16 Dec 2026 19:42:32 +0530
-Subject: [PATCH] Correct main-branch installer identity and remove legacy Syle
- install commands
+Subject: [PATCH 1/2] Correct main-branch installer identity and remove legacy
+ Syle install commands
 
 The public one-line installer on main downloaded syle-v1.0.0 archives from
 the historical syle-a repository and installed syle.exe. This narrow fix
@@ -445,6 +445,125 @@ index 84fd17b..b564f13 100644
 +update_profile_path
 +echo "Installed SYLA (${VERSION}) to $INSTALL_DIR/syla"
 +"$INSTALL_DIR/syla" --version
+-- 
+2.56.0.windows.2
+
+
+From 50a544ffcf8173184d55b01807d7a3baf1071450 Mon Sep 17 00:00:00 2001
+From: Mohandas <mohandaskosanam08@gmail.com>
+Date: Wed, 16 Dec 2026 20:31:16 +0530
+Subject: [PATCH 2/2] Guard main branch from deploying the historical site and
+ document rc.2 install
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The main-branch installer correction now points at the published SYLA
+v1.0.0-rc.2 prerelease commands, and the historical main branch can no longer
+trigger a GitHub Pages deployment that would replace the current SYLA website.
+
+🤖 Generated with Codebuff
+Co-Authored-By: Codebuff <noreply@codebuff.com>
+---
+ .github/workflows/pages.yml | 35 ++++++++---------------------------
+ README.md                   | 30 ++++++++++++++++++++++++------
+ 2 files changed, 32 insertions(+), 33 deletions(-)
+
+diff --git a/.github/workflows/pages.yml b/.github/workflows/pages.yml
+index 277770f..f775bf8 100644
+--- a/.github/workflows/pages.yml
++++ b/.github/workflows/pages.yml
+@@ -1,40 +1,21 @@
+ name: Deploy Playground to GitHub Pages
+ 
++# The official SYLA website is built and deployed from the development branch
++# (`syle-autonomous-correction`) with workflow_dispatch. This historical `main`
++# branch contains the old Syle sources and must never replace the live site.
+ on:
+-  push:
+-    branches: [ main ]
+   workflow_dispatch:
+ 
+ permissions:
+   contents: read
+-  pages: write
+-  id-token: write
+-
+-concurrency:
+-  group: "pages"
+-  cancel-in-progress: false
+ 
+ jobs:
+-  build-pages:
++  refuse-historical-main:
+     runs-on: ubuntu-latest
+     steps:
+       - uses: actions/checkout@v4
+-      - uses: dtolnay/rust-toolchain@stable
+-      - name: Build release compiler & export static WASM playground
++      - name: Refuse to deploy the historical main branch
+         run: |
+-          cargo build --release --bin syle
+-          ./target/release/syle playground --export-static dist/playground
+-      - uses: actions/configure-pages@v5
+-      - uses: actions/upload-pages-artifact@v3
+-        with:
+-          path: dist/playground
+-
+-  deploy:
+-    needs: build-pages
+-    runs-on: ubuntu-latest
+-    environment:
+-      name: github-pages
+-      url: ${{ steps.deployment.outputs.page_url }}
+-    steps:
+-      - id: deployment
+-        uses: actions/deploy-pages@v4
++          echo "This branch contains the historical Syle sources, not the current SYLA website." >&2
++          echo "Dispatch 'Deploy Playground to GitHub Pages' from syle-autonomous-correction instead." >&2
++          exit 1
+diff --git a/README.md b/README.md
+index 6c8180c..f24ce6a 100644
+--- a/README.md
++++ b/README.md
+@@ -7,13 +7,31 @@ historical Syle sources and documentation below. The canonical project is
+ **SYLA** (`.syla` sources, `syla` CLI, https://github.com/MohandasKosanam/syla);
+ active development is on the `syle-autonomous-correction` branch.
+ 
+-## Installation status
++## Installation
+ 
+-No public SYLA release binary is published yet. The corrected installers in
+-`scripts/install.ps1` and `scripts/install.sh` only accept canonical `syla-*`
+-release archives, verify their SHA-256 checksum and require the binary to report
+-`SYLA`; when no matching SYLA release archive exists they fail with instructions
+-instead of downloading or installing a legacy Syle binary.
++SYLA `1.0.0-rc.2` (Edition 2026) is published as a **development-preview
++prerelease**:
++[github.com/MohandasKosanam/syla/releases/tag/v1.0.0-rc.2](https://github.com/MohandasKosanam/syla/releases/tag/v1.0.0-rc.2).
++
++**Windows (PowerShell 5.1 or newer):**
++```powershell
++irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex
++```
++
++**Linux / macOS:**
++```sh
++curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
++```
++
++The installers download a canonical `syla-v1.0.0-rc.2-<target>` archive and its
++SHA-256 sidecar, verify the checksum, and require the executable to report
++`SYLA 1.0.0-rc.2 (Edition 2026)` before installing. Windows installs `syla.exe`
++to `%LOCALAPPDATA%\syla\bin` and adds it to the user PATH. Linux and macOS
++install `syla` to `~/.local/bin` and add it to PATH in `~/.profile`. Legacy
++`syle-*` archives and the historical `v1.0.0` Syle release are rejected; there
++is no fallback to them. Normal VM, bytecode, WASM and C-emission use needs no
++Rust toolchain; the optional Rust `native` backend needs `rustc`, and
++`native-c` needs a host C compiler.
+ 
+ Build the current SYLA compiler from the development branch:
+ ```bash
 -- 
 2.56.0.windows.2
 

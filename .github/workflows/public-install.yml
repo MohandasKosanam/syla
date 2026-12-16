@@ -1,0 +1,157 @@
+name: Public Installer Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-install:
+    name: Public install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            kind: posix
+          - os: macos-latest
+            kind: posix
+          - os: windows-latest
+            kind: windows
+    steps:
+      - name: Install and exercise public installer (POSIX)
+        if: matrix.kind == 'posix'
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          export HOME="$WORK/home"
+          mkdir -p "$HOME"
+          curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
+          BIN="$HOME/.local/bin/syla"
+          VER="$("$BIN" --version)"
+          echo "$VER"
+          test "$VER" = "SYLA 1.0.0-rc.2 (Edition 2026)"
+          grep -Fq '# SYLA installer PATH' "$HOME/.profile"
+          sh -c '. "$HOME/.profile"; command -v syla' | grep -Fq "$BIN"
+          mkdir -p "$WORK/project"
+          cd "$WORK/project"
+          cat > helpers.syla <<'EOF'
+          Edition 2026.
+          Module Helpers.
+
+          Define function square_int(n: Integer) returning Integer:
+              Return n * n.
+          End.
+          EOF
+          cat > main.syla <<'EOF'
+          Edition 2026.
+          Use module helpers.
+
+          Yield square_int(9).
+          EOF
+          cat > generic.syla <<'EOF'
+          Edition 2026.
+          trait Container<T> { fn first(self) -> T. }
+          Define record Box<T> with item: T End.
+          impl<T> Container<T> for Box<T> {
+              fn first(self) -> T { return self.item. }
+          }
+          fn get_first<C: Container<Integer>>(b: C) -> Integer {
+              return b.first().
+          }
+          Let b be Box { item: 42 }.
+          Yield b.first().
+          Yield get_first(b).
+          Let s be Box { item: "text" }.
+          Yield s.first().
+          EOF
+          test "$("$BIN" run main.syla)" = "81"
+          "$BIN" fmt main.syla --write
+          cp main.syla main.fmt1.syla
+          "$BIN" fmt main.syla --write
+          cmp main.syla main.fmt1.syla
+          "$BIN" build main.syla --target bytecode -o app.sylabc
+          test "$("$BIN" run app.sylabc)" = "81"
+          "$BIN" build main.syla --target wasm -o app.wasm
+          test -s app.wasm
+          "$BIN" build main.syla --target c -o app.c
+          test -s app.c
+          test "$("$BIN" build main.syla --target native-c -o app_c && ./app_c)" = "81"
+          test "$("$BIN" run generic.syla | tr '\n' ',')" = "42,42,text,"
+          echo "PUBLIC_POSIX_INSTALL_PASS"
+
+      - name: Install and exercise public installer (Windows PowerShell 5.1)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $work = Join-Path $env:RUNNER_TEMP ("syla_public_" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $env:LOCALAPPDATA = Join-Path $work "AppDataLocal"
+          New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA | Out-Null
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex"
+          if ($LASTEXITCODE -ne 0) { throw "public install.ps1 failed" }
+          $bin = Join-Path $env:LOCALAPPDATA "syla\bin\syla.exe"
+          if (-not (Test-Path $bin)) { throw "installed syla.exe not found at $bin" }
+          $ver = & $bin --version
+          Write-Host $ver
+          if ($ver -ne "SYLA 1.0.0-rc.2 (Edition 2026)") { throw "unexpected version: $ver" }
+          $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          $binDir = Split-Path $bin -Parent
+          if (-not (($userPath -split ';') -contains $binDir)) { throw "install dir missing from user PATH: $userPath" }
+          $project = Join-Path $work "project"
+          New-Item -ItemType Directory -Force -Path $project | Out-Null
+          Set-Location $project
+          @'
+          Edition 2026.
+          Module Helpers.
+
+          Define function square_int(n: Integer) returning Integer:
+              Return n * n.
+          End.
+          '@ | Set-Content -Encoding ASCII helpers.syla
+          @'
+          Edition 2026.
+          Use module helpers.
+
+          Yield square_int(9).
+          '@ | Set-Content -Encoding ASCII main.syla
+          @'
+          Edition 2026.
+          trait Container<T> { fn first(self) -> T. }
+          Define record Box<T> with item: T End.
+          impl<T> Container<T> for Box<T> {
+              fn first(self) -> T { return self.item. }
+          }
+          fn get_first<C: Container<Integer>>(b: C) -> Integer {
+              return b.first().
+          }
+          Let b be Box { item: 42 }.
+          Yield b.first().
+          Yield get_first(b).
+          Let s be Box { item: "text" }.
+          Yield s.first().
+          '@ | Set-Content -Encoding ASCII generic.syla
+          $runOut = (& $bin run main.syla) -join "`n"
+          if ($runOut.Trim() -ne "81") { throw "module VM run printed: $runOut" }
+          & $bin fmt main.syla --write
+          if ($LASTEXITCODE -ne 0) { throw "fmt failed" }
+          $fmt1 = Get-Content main.syla -Raw
+          & $bin fmt main.syla --write
+          if ((Get-Content main.syla -Raw) -ne $fmt1) { throw "formatter not idempotent" }
+          & $bin build main.syla --target bytecode -o app.sylabc
+          if ($LASTEXITCODE -ne 0) { throw "bytecode build failed" }
+          if ((((& $bin run app.sylabc) -join "`n").Trim()) -ne "81") { throw "bytecode run did not print 81" }
+          & $bin build main.syla --target wasm -o app.wasm
+          if (-not (Test-Path app.wasm) -or (Get-Item app.wasm).Length -eq 0) { throw "WASM artifact missing" }
+          & $bin build main.syla --target c -o app.c
+          if (-not (Test-Path app.c) -or (Get-Item app.c).Length -eq 0) { throw "C artifact missing" }
+          & $bin build main.syla --target native-c -o app_c.exe
+          if ($LASTEXITCODE -ne 0) { throw "native-c build failed" }
+          if ((((& .\app_c.exe) -join "`n").Trim()) -ne "81") { throw "native-c run did not print 81" }
+          $genericOut = ((& $bin run generic.syla) -join ",").Trim()
+          if ($genericOut -ne "42,42,text") { throw "generic impl output: $genericOut" }
+          Write-Host "PUBLIC_WINDOWS_POWERSHELL51_INSTALL_PASS"

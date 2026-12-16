@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Install SYLA from source. No public release binary has been published yet; build the compiler with the Rust toolchain.">
+  <meta name="description" content="Install SYLA 1.0.0-rc.2 (Edition 2026) on Windows, Linux or macOS from the verified development-preview prerelease, or build the compiler with the Rust toolchain.">
   <title>Downloads — SYLA</title>
   <meta name="theme-color" content="#f7f8fa">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
@@ -56,9 +56,9 @@
         </nav>
         <h1>Downloads &amp; installation</h1>
         <p class="lead">
-          SYLA 1.0.0-rc.2 (Edition 2026) is distributed as source. No official public release
-          binary has been published yet. The recommended path is a local source build with
-          the Rust toolchain; it needs no external crates.
+          SYLA 1.0.0-rc.2 (Edition 2026) is published as a development-preview prerelease.
+          Install a verified binary with the canonical installer, download an archive from
+          the release page, or build from source with the Rust toolchain (no external crates).
         </p>
       </div>
     </div>
@@ -70,13 +70,26 @@
           <table>
             <thead><tr><th scope="col">Channel</th><th scope="col">Status</th><th scope="col">How</th></tr></thead>
             <tbody>
-              <tr><td>Verified release binaries</td><td>Not published</td><td>None yet — any download claiming to be an official SYLA release binary is unofficial.</td></tr>
-              <tr><td>Source build (recommended)</td><td>Available</td><td><code>cargo build --release --locked --bin syla</code></td></tr>
+              <tr><td>Verified release binaries</td><td>Published prerelease</td><td><code>v1.0.0-rc.2</code> — <a href="https://github.com/MohandasKosanam/syla/releases/tag/v1.0.0-rc.2" rel="noopener">release notes and verified archives with SHA-256 checksums</a>.</td></tr>
+              <tr><td>Source build</td><td>Available</td><td><code>cargo build --release --locked --bin syla</code></td></tr>
               <tr><td>Development snapshot</td><td>Available</td><td>Clone the <code>syle-autonomous-correction</code> branch.</td></tr>
               <tr><td>Browser playground</td><td>Available</td><td><a href="../playground/">Try it online</a> — no install.</td></tr>
             </tbody>
           </table>
         </div>
+
+        <h2 id="install">Install a release binary</h2>
+        <p><strong>Windows</strong> (PowerShell 5.1 or newer):</p>
+        <div class="code-block">
+          <div class="code-block-head"><span class="code-label">PowerShell</span></div>
+          <pre data-highlight><code>irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex</code></pre>
+        </div>
+        <p><strong>Linux and macOS:</strong></p>
+        <div class="code-block">
+          <div class="code-block-head"><span class="code-label">terminal</span></div>
+          <pre data-highlight><code>curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh</code></pre>
+        </div>
+        <p>The installers download a canonical <code>syla-v1.0.0-rc.2-&lt;target&gt;</code> archive and its SHA-256 sidecar, verify the checksum, and require the executable to report <code>SYLA 1.0.0-rc.2 (Edition 2026)</code> before installing. Windows installs <code>syla.exe</code> to <code>%LOCALAPPDATA%\syla\bin</code> and adds it to the user PATH. Linux and macOS install <code>syla</code> to <code>~/.local/bin</code> and add it to PATH in <code>~/.profile</code>. Legacy <code>syle-*</code> archives and the historical <code>v1.0.0</code> Syle release are rejected; there is no fallback to them. Normal VM, bytecode, WASM and C-emission use needs no Rust toolchain; the optional Rust <code>native</code> backend needs <code>rustc</code>, and <code>native-c</code> needs a host C compiler.</p>
 
         <h2 id="build">Build from source</h2>
         <p>Requirements: a Rust toolchain (<code>cargo</code> and <code>rustc</code>). Optional, for the native and C99 targets: a host C compiler (<code>cc</code>, <code>clang</code>, <code>gcc</code> or MSVC <code>cl</code>). The native target emits Rust and compiles it with <code>rustc</code> from the same toolchain.</p>
@@ -97,8 +110,8 @@ cargo build --release --locked --bin syla
         </div>
 
         <h2 id="install-scripts">Installer scripts</h2>
-        <p>The development branch contains <code>scripts/install.sh</code> (Linux/macOS) and <code>scripts/install.ps1</code> (Windows) for release-candidate <code>v1.0.0-rc.2</code>. They download a <code>syla-*</code> archive, verify its SHA-256 checksum and check that the binary reports <code>SYLA</code>; if no matching SYLA release archive exists they fail with instructions and never install a legacy binary. A locally packaged archive can be installed with <code>install.ps1 -ArchivePath &lt;zip&gt;</code> or <code>SYLA_ARCHIVE=&lt;tar.gz&gt; sh scripts/install.sh</code>.</p>
-        <div class="callout"><p>No public SYLA release binary is published yet, so do not use a one-line installer from the <code>main</code> branch: that branch predates the identity correction. Build from source with Cargo or install a locally packaged archive until publication is authorized.</p></div>
+        <p>The canonical installers are <code>scripts/install.sh</code> (Linux/macOS) and <code>scripts/install.ps1</code> (Windows) for release-candidate <code>v1.0.0-rc.2</code>. They download a <code>syla-*</code> archive, verify its SHA-256 checksum and check that the binary reports <code>SYLA</code>; if no matching SYLA release archive exists they fail with clear instructions and never install a legacy binary. A locally packaged archive can be installed with <code>install.ps1 -ArchivePath &lt;zip&gt;</code> or <code>SYLA_ARCHIVE=&lt;tar.gz&gt; sh scripts/install.sh</code>.</p>
+        <div class="callout"><p>SYLA 1.0.0-rc.2 is a development-preview prerelease, not a stable release. The historical <code>v1.0.0</code> tag remains the old Syle 1.0.0 release; the SYLA installers never download or fall back to its assets. See the <a href="../status/#limits">known limitations</a> and the <a href="https://github.com/MohandasKosanam/syla/releases/tag/v1.0.0-rc.2" rel="noopener">release notes</a>.</p></div>
 
         <h2 id="verify">Verify your build</h2>
         <div class="code-block">
@@ -120,7 +133,7 @@ cargo build --release --locked -p syla_web --target wasm32-unknown-unknown
         </div>
 
         <h2 id="platforms">Platform support</h2>
-        <p>There are no published SYLA binaries for any platform yet. The release-candidate archives (<code>syla-v1.0.0-rc.2-&lt;target&gt;.zip</code> / <code>.tar.gz</code>) are built and checksum-verified locally and by the release workflow when a tag is authorized. Source builds are expected to work wherever the Rust toolchain and (optionally) a C compiler are available. Workspace qualification runs on Ubuntu, Windows and macOS in GitHub Actions, and self-host bootstrap jobs run on Ubuntu and macOS. Platforms without a Rust toolchain are unsupported until a release is published.</p>
+        <p>Release-candidate archives for Windows x86-64 (<code>syla-v1.0.0-rc.2-x86_64-pc-windows-msvc.zip</code>), Linux x86-64 (<code>syla-v1.0.0-rc.2-x86_64-unknown-linux-gnu.tar.gz</code>) and the macOS release-runner architecture (<code>syla-v1.0.0-rc.2-&lt;darwin-target&gt;.tar.gz</code>, see the attached asset) are published with matching SHA-256 sidecars on the <a href="https://github.com/MohandasKosanam/syla/releases/tag/v1.0.0-rc.2" rel="noopener">v1.0.0-rc.2 release page</a>. The release workflow runs archive verification, clean installation and representative program execution on Ubuntu, Windows and macOS before publication. Source builds work wherever the Rust toolchain and (optionally) a C compiler are available. Workspace qualification runs on Ubuntu, Windows and macOS in GitHub Actions, and self-host bootstrap jobs run on Ubuntu and macOS.</p>
 
         <nav class="prev-next" aria-label="Pagination">
           <a href="../docs/"><span class="pager-label">Previous</span>Documentation</a>

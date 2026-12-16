@@ -89,10 +89,6 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 # Local archive mode: SYLA_ARCHIVE points at a built archive and its
 # .sha256 sidecar; the checksum is still verified before extraction.
 if [ -n "${SYLA_ARCHIVE:-}" ]; then
-  if [ ! -f "$SYLA_ARCHIVE" ] || [ ! -f "$SYLA_ARCHIVE.sha256" ]; then
-    echo "Archive or checksum sidecar not found: $SYLA_ARCHIVE" >&2
-    exit 1
-  fi
   ARCHIVE="$(basename "$SYLA_ARCHIVE")"
   case "$ARCHIVE" in
     syla-*) ;;
@@ -101,6 +97,10 @@ if [ -n "${SYLA_ARCHIVE:-}" ]; then
   case "$ARCHIVE" in
     *[Ss][Yy][Ll][Ee]*) echo "Refusing archive '$ARCHIVE': legacy identity." >&2; exit 1 ;;
   esac
+  if [ ! -f "$SYLA_ARCHIVE" ] || [ ! -f "$SYLA_ARCHIVE.sha256" ]; then
+    echo "Archive or checksum sidecar not found: $SYLA_ARCHIVE" >&2
+    exit 1
+  fi
   cp "$SYLA_ARCHIVE" "$TMP_DIR/$ARCHIVE"
   cp "$SYLA_ARCHIVE.sha256" "$TMP_DIR/${ARCHIVE}.sha256"
 else

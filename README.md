@@ -13,11 +13,31 @@ SYLA is a general-purpose, deterministic, **zero-external-Cargo-dependency** pro
 
 ### Install
 
-No public SYLA release binary is published yet. Do **not** use a one-line
-installer from the `main` branch: that branch predates the SYLA identity
-correction and its installer still refers to the historical Syle release.
+SYLA `1.0.0-rc.2` (Edition 2026) is published as a **development-preview
+prerelease**:
+[github.com/MohandasKosanam/syla/releases/tag/v1.0.0-rc.2](https://github.com/MohandasKosanam/syla/releases/tag/v1.0.0-rc.2).
 
-**Build from source (recommended, Rust toolchain, zero external crates):**
+**Windows (PowerShell 5.1 or newer):**
+```powershell
+irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex
+```
+
+**Linux / macOS:**
+```sh
+curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
+```
+
+The installers download a canonical `syla-v1.0.0-rc.2-<target>` archive and its
+SHA-256 sidecar, verify the checksum, and require the executable to report
+`SYLA 1.0.0-rc.2 (Edition 2026)` before installing. Windows installs `syla.exe`
+to `%LOCALAPPDATA%\syla\bin` and adds it to the user PATH. Linux and macOS
+install `syla` to `~/.local/bin` and add it to PATH in `~/.profile`. Legacy
+`syle-*` archives and historical `v1.0.0` Syle assets are rejected; there is no
+fallback to them. Normal VM, bytecode, WASM and C-emission use needs no Rust
+toolchain; the optional Rust `native` backend needs `rustc`, and `native-c`
+needs a host C compiler.
+
+**Build from source (Rust toolchain, zero external crates):**
 ```bash
 git clone https://github.com/MohandasKosanam/syla.git
 cd syla
@@ -26,20 +46,18 @@ cargo build --release --locked --bin syla
 ./target/release/syla --version      # SYLA 1.0.0-rc.2 (Edition 2026)
 ```
 
-**Install a locally packaged release-candidate archive (Windows PowerShell):**
+Local archive installation is also supported for release qualification:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -ArchivePath dist/release/syla-v1.0.0-rc.2-x86_64-pc-windows-msvc.zip
 ```
-
-**Install a locally packaged release-candidate archive (Linux / macOS):**
 ```bash
 SYLA_ARCHIVE=dist/release/syla-v1.0.0-rc.2-<target>.tar.gz sh scripts/install.sh
 ```
 
-The installers verify the SHA-256 checksum, reject non-`syla-*` or legacy
-archives, and require the installed executable to report `SYLA` before
-installation. A public one-line installer will be advertised only after a
-genuine SYLA release is published with founder authorization.
+The browser playground runs the real compiler compiled to WebAssembly. Its
+profile is single-threaded: bundled example modules compile in a confined
+in-memory project, while arbitrary local modules and host operations are
+refused explicitly (`E0121`, `E0416`).
 
 ### Run, Check, Test & Compile
 
@@ -189,5 +207,5 @@ These limits are enforced in the toolchain today. Anything outside a backend's v
 1. **Direct x64 backend.** Integer, Boolean, Character, string literals and direct calls only. Float, heap values (lists, maps, records, choices), closures and async constructs are rejected with an explicit error. Use the VM, C99, native or WASM backends for the full language.
 2. **SYLA/0 self-hosted compiler.** Generic traits and generic impls are rejected (`E1008`), some complex patterns are rejected (`E2005`), and async/reactive constructs are outside the SYLA/0 profile. The bootstrap runtime keeps program values in a documented arena; runtime-internal scratch buffers are freed on every path, including error paths. The allocation ceiling counts live bytes.
 3. **C99 and native backends.** Heap values are allocated but not freed by generated code. Long-running programs with an unbounded allocation history grow memory until exit. See `docs/BACKENDS.md` for the exact matrix.
-4. **CI and releases.** GitHub Actions workflows exist and are locally verified, but no Linux or macOS runner has executed yet, and no release is published. A public release needs founder authorization for a push and tag.
+4. **CI and releases.** Workspace CI runs on Ubuntu, Windows and macOS with self-host bootstrap jobs on Ubuntu and macOS. SYLA `1.0.0-rc.2` is a published development-preview prerelease, not a stable release. The independent E2E qualification is partially verified and continues; see `docs/reviews/SYLA-E2E-001-*`.
 5. **Compiler resource use.** The native backend reserves a 256 MB `rustc` stack because very large generated Rust programs overflow the default stack. See `docs/BENCHMARKS.md`.

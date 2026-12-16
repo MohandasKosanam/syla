@@ -124,9 +124,13 @@ fn syl_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn formatter_preserves_comments_idempotently_and_keeps_semantics() {
     let dir = work_dir("fmt_roundtrip");
-    // Format a working copy so sibling module imports still resolve.
+    // Format a working copy so sibling module imports still resolve, and
+    // write the actual formatter output into a separate copy so IR and
+    // execution checks run on real formatted source.
     let copy = dir.join("examples");
+    let formatted_copy = dir.join("formatted");
     copy_tree(&repo_root().join("examples"), &copy);
+    copy_tree(&repo_root().join("examples"), &formatted_copy);
 
     let mut sources = Vec::new();
     syl_sources(&copy, &mut sources);
@@ -151,7 +155,9 @@ fn formatter_preserves_comments_idempotently_and_keeps_semantics() {
             name,
             String::from_utf8_lossy(&first.stderr)
         );
-        let formatted = fs::read_to_string(&formatted_path).unwrap();
+        let formatted = String::from_utf8_lossy(&first.stdout).to_string();
+        let out_path = formatted_copy.join(&relative);
+        fs::write(&out_path, &formatted).expect("write formatted example");
 
         // Every comment survives, verbatim and in order.
         assert_eq!(
@@ -165,14 +171,14 @@ fn formatter_preserves_comments_idempotently_and_keeps_semantics() {
         }
 
         // Idempotence: formatting the formatted output is a fixed point.
-        let second = fmt(&formatted_path);
+        let second = fmt(&out_path);
         assert!(
             second.status.success(),
             "second fmt failed for `{}`: {}",
             name,
             String::from_utf8_lossy(&second.stderr)
         );
-        let reformatted = fs::read_to_string(&formatted_path).unwrap();
+        let reformatted = String::from_utf8_lossy(&second.stdout).to_string();
         assert_eq!(
             formatted, reformatted,
             "formatter is not idempotent for `{}`",
@@ -182,13 +188,13 @@ fn formatter_preserves_comments_idempotently_and_keeps_semantics() {
         // Semantic round trip: identical canonical IR and identical output.
         assert_eq!(
             ir_before,
-            emit_ir(&formatted_path),
+            emit_ir(&out_path),
             "formatting changed the IR of `{}`",
             name
         );
         assert_eq!(
             output_before,
-            run(&formatted_path),
+            run(&out_path),
             "formatting changed the behavior of `{}`",
             name
         );
@@ -346,5 +352,40 @@ fn formatter_write_back_is_validated_and_publishes_comments() {
     assert!(!dir.join("app.syla.fmt.tmp").exists(), "staging file left behind");
     assert_eq!(run(&path), vec!["30"]);
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn formatter_write_on_module_using_file_is_idempotent_and_preserves_import() {
+    let dir = work_dir("fmt_module");
+    fs::write(
+        dir.join("helpers.syla"),
+        "Edition 2026.\nModule Helpers.\n\nDefine function square_int(n: Integer) returning Integer:\n    Return n * n.\nEnd.\n",
+    )
+    .unwrap();
+    let main = dir.join("main.syla");
+    let original = "Edition 2026.\nUse module helpers.\n\nYield square_int(9).\n";
+    fs::write(&main, original).unwrap();
+
+    let first = fmt_with(&main, &["--write"]);
+    assert!(
+        first.status.success(),
+        "fmt --write failed: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let pass1 = fs::read_to_string(&main).unwrap();
+    assert!(pass1.contains("Use module helpers"), "module import lost:\n{pass1}");
+    assert!(!pass1.contains("Module Helpers"), "imported module source was inlined:\n{pass1}");
+    assert_eq!(run(&main), vec!["81"]);
+
+    let second = fmt_with(&main, &["--write"]);
+    assert!(
+        second.status.success(),
+        "second fmt --write failed: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let pass2 = fs::read_to_string(&main).unwrap();
+    assert_eq!(pass1, pass2, "fmt --write is not idempotent for a module-using file");
+    assert_eq!(run(&main), vec!["81"]);
     let _ = fs::remove_dir_all(&dir);
 }

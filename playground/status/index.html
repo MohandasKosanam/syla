@@ -66,8 +66,8 @@
       <div class="status-grid">
         <div class="status-card">
           <span class="status-value">compiler 1.0.0-rc.2 &middot; Edition 2026</span>
-          <h2>Development preview</h2>
-          <p>Active development on <code>syle-autonomous-correction</code>. No public release binary or version tag has been published.</p>
+          <h2>Development preview prerelease</h2>
+          <p>SYLA <code>v1.0.0-rc.2</code> is published on GitHub Releases as a development-preview prerelease. It is not a stable release; active development continues on <code>syle-autonomous-correction</code>.</p>
         </div>
         <div class="status-card">
           <span class="status-value">self-host fixed point</span>
@@ -81,8 +81,8 @@
         </div>
         <div class="status-card">
           <span class="status-value">workspace gate</span>
-          <h2>390 tests passing</h2>
-          <p>Full <code>SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast</code> run at checkpoint <code>ff00e38</code>: 74 test suites, 390 passed, exit 0.</p>
+          <h2>406 tests passing</h2>
+          <p>Full <code>SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast</code> run on the rc.2 candidate: 406 passed, exit 0 (details in the repository qualification records).</p>
         </div>
       </div>
 
@@ -98,7 +98,7 @@
               <tr><td>Backends</td><td>VM bytecode, native (Rust), ISO C99, WebAssembly, direct x86-64 (verified subset), validated <code>.sylabc</code>. See the <a href="../docs/#backends">matrix</a>.</td></tr>
               <tr><td>Memory reclamation</td><td>C99 refcount reclamation with owned/borrowed return analysis; the 200,000-iteration regression passes under a 2 MB tracked-memory ceiling.</td></tr>
               <tr><td>Self-hosting</td><td>Bootstrap Stages 0–4 verified; SYLA/0 is a documented subset with explicit rejection outside it.</td></tr>
-              <tr><td>Browser compiler</td><td>Genuine compiler compiled to WebAssembly and run in a Web Worker; single-file programs plus bundled example modules in a confined in-memory project, with explicit rejection of unavailable operations.</td></tr>
+              <tr><td>Browser compiler</td><td>Genuine compiler compiled to WebAssembly and run in a Web Worker; single-file programs plus bundled example modules in a confined in-memory project, with explicit rejection of unavailable operations (<code>E0121</code>, <code>E0416</code>).</td></tr>
             </tbody>
           </table>
         </div>
@@ -114,9 +114,9 @@
         <ul>
           <li>C99 and native backends allocate heap values without general reclamation on unbounded allocation histories; memory grows until exit there. C99 loop/return reclamation covers the implemented cases.</li>
           <li>Discarded results of borrowed callees (outside the owned-return analysis) in hot loops can still accumulate memory.</li>
-          <li>WebAssembly concurrency needs the single-threaded execution profile; the default profile refuses concurrent programs with <code>E0412</code>.</li>
+          <li>WebAssembly concurrency uses the single-threaded execution profile (<code>spawn</code> runs inline, channels are in-memory queues); the CLI default profile refuses concurrent programs with <code>E0412</code> unless <code>--execution-profile single-threaded</code> is explicit.</li>
           <li>The native backend reserves a large <code>rustc</code> stack for very large generated programs.</li>
-          <li>No prebuilt binaries, installers packaging release artifacts, or version tags exist yet.</li>
+          <li>SYLA <code>v1.0.0-rc.2</code> is a development-preview prerelease; comprehensive SYLA-E2E-001 qualification remains partially verified. The historical <code>v1.0.0</code> tag is the old Syle release and is never used by the SYLA installers.</li>
         </ul>
 
         <h2 id="verification">Verification and records</h2>
@@ -127,10 +127,9 @@
           The published website is a development preview built from the development branch.
         </p>
         <p>
-          Next objectives: complete remaining memory-lifetime and generic-parity qualification,
-          expand direct native/WASM/bytecode coverage, cross-platform and reproducibility
-          qualification, performance and tooling, first-public-release packaging, then the
-          remaining P2 and Phase A–R objectives.
+          Next objectives: complete the independent SYLA-E2E-001 qualification (feature and backend
+          matrices, memory lifetime, concurrency, browser interaction and security retests,
+          performance and stress measurements), then the remaining P1, P2 and Phase A–R objectives.
         </p>
 
         <nav class="prev-next" aria-label="Pagination">

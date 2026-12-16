@@ -70,7 +70,7 @@
             <a class="btn btn-primary" href="learn/">Get Started</a>
             <a class="btn btn-secondary" href="playground/">Try SYLA Online</a>
           </div>
-          <p class="hero-note">Edition 2026 &middot; compiler 1.0.0-rc.2 &middot; builds from source &middot; MIT OR Apache-2.0</p>
+          <p class="hero-note">Edition 2026 &middot; compiler 1.0.0-rc.2 &middot; development-preview prerelease &middot; MIT OR Apache-2.0</p>
         </div>
         <div class="hero-demo">
           <div class="code-window">
@@ -302,8 +302,8 @@ bash scripts/bootstrap.sh conformance stage2</code></pre>
       <div class="container">
         <div class="section-head">
           <p class="eyebrow">Getting started</p>
-          <h2 id="start-title">Start in the browser, or build the compiler yourself.</h2>
-          <p>No release binary has been published yet. The playground runs the real compiler compiled to WebAssembly; everything else starts from a source checkout.</p>
+          <h2 id="start-title">Start in the browser, or install the release candidate.</h2>
+          <p>SYLA 1.0.0-rc.2 binaries are published for Windows, Linux and macOS as a development-preview prerelease. The playground runs the real compiler compiled to WebAssembly; source builds remain available for every supported platform.</p>
         </div>
 
         <div class="start-grid">
@@ -319,8 +319,8 @@ bash scripts/bootstrap.sh conformance stage2</code></pre>
           </a>
           <a class="start-card" href="downloads/">
             <span class="start-kicker">03</span>
-            <strong>Build from source</strong>
-            <span class="start-desc">Clone the development branch and build with the Rust toolchain; no external crates.</span>
+            <strong>Install or build</strong>
+            <span class="start-desc">Download the verified rc.2 prerelease for Windows, Linux or macOS, or build from source with no external crates.</span>
           </a>
           <a class="start-card" href="docs/">
             <span class="start-kicker">04</span>
@@ -336,20 +336,25 @@ bash scripts/bootstrap.sh conformance stage2</code></pre>
 
         <div class="install-row">
           <div class="code-block">
-            <div class="code-block-head"><span class="code-label">build from source</span></div>
-            <pre data-highlight><code>git clone https://github.com/MohandasKosanam/syla.git
-cd syla
-git checkout syle-autonomous-correction
+            <div class="code-block-head"><span class="code-label">install release candidate</span></div>
+            <pre data-highlight><code># Windows (PowerShell 5.1 or newer)
+irm https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1 | iex
+
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh | sh
+
+# Or build from source
+git clone https://github.com/MohandasKosanam/syla.git
+cd syla && git checkout syle-autonomous-correction
 cargo build --release --locked --bin syla
-./target/release/syla version        # SYLA 1.0.0-rc.2 (Edition 2026)
-./target/release/syla run examples/01_four_styles.syla</code></pre>
+./target/release/syla --version    # SYLA 1.0.0-rc.2 (Edition 2026)</code></pre>
           </div>
           <div class="status-note">
             <h3>Development status</h3>
             <p>
-              Compiler 1.0.0-rc.2 (Edition 2026) is under active development on the
-              <code>syle-autonomous-correction</code> branch. No public release binary
-              or version tag has been published.
+              Compiler 1.0.0-rc.2 (Edition 2026) is published as a development-preview
+              prerelease on the <code>syle-autonomous-correction</code> branch. It is
+              not a stable release.
             </p>
             <p>
               Backend coverage, bootstrap evidence and known limitations are recorded

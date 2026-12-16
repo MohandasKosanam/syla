@@ -144,7 +144,9 @@ fn workflows_gate_identity_and_package_only_syla_archives() {
     assert!(release.contains("github.ref_name"));
     assert!(release.contains("does not identify as SYLA"));
     assert!(!release.contains("syle.exe") && !release.contains("syle-"));
-    assert!(release.contains("dist/syla-*"));
+    assert!(release.contains("dist/release/syla-*"));
+    assert!(release.contains("scripts/qualify-install.py"));
+    assert!(release.contains("prerelease:"));
 }
 
 #[test]
@@ -171,28 +173,25 @@ fn public_instructions_do_not_advertise_legacy_or_unavailable_installs() {
         "syle.exe",
         "syle.toml",
     ];
-    let unavailable_one_liner = "raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install";
+    let canonical_ps1 = "raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.ps1";
+    let canonical_sh = "raw.githubusercontent.com/MohandasKosanam/syla/main/scripts/install.sh";
+    let release_url = format!("releases/tag/v{}", env!("CARGO_PKG_VERSION"));
     for p in pages.iter().map(|p| root.join(p)) {
         let html = fs::read_to_string(&p).unwrap();
         for bad in legacy_patterns {
             assert!(!html.contains(bad), "{} advertises legacy `{bad}`", p.display());
         }
-        assert!(
-            !html.contains(unavailable_one_liner),
-            "{} advertises the main-branch installer before correction/publication",
-            p.display()
-        );
     }
     for bad in legacy_patterns {
         assert!(!readme.contains(bad), "README advertises legacy `{bad}`");
     }
-    assert!(
-        !readme.contains(unavailable_one_liner),
-        "README must not advertise the uncorrected main-branch installer"
-    );
     let downloads = fs::read_to_string(root.join("playground/downloads/index.html")).unwrap();
-    assert!(downloads.contains("No official public release"));
-    assert!(downloads.contains("do not use a one-line installer"));
+    assert!(downloads.contains(&release_url), "downloads page must link to the published prerelease");
+    assert!(downloads.contains(canonical_ps1), "downloads page must show the canonical Windows installer command");
+    assert!(downloads.contains(canonical_sh), "downloads page must show the canonical POSIX installer command");
+    assert!(readme.contains(&release_url), "README must link to the published prerelease");
+    assert!(readme.contains(canonical_ps1), "README must show the canonical Windows installer command");
+    assert!(readme.contains(canonical_sh), "README must show the canonical POSIX installer command");
 }
 
 #[test]

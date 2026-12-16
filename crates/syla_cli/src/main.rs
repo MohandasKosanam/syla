@@ -901,38 +901,46 @@ fn cmd_fmt(args: &[String]) -> i32 {
         eprintln!("Usage: syla fmt <file.syla> [--write] [--strip-comments] [--style preserve|english|conventional]");
         return 1;
     };
-    let unit = match compile_file(Path::new(&path_str), OptLevel::None) {
-        Ok(u) => u,
+    let source = match std::fs::read_to_string(&path_str) {
+        Ok(s) => s,
         Err(e) => {
-            eprintln!("{}", e);
+            eprintln!("Failed to read `{}`: {}", path_str, e);
             return 1;
         }
     };
-    if unit.diagnostics.has_errors() {
-        eprint!("{}", unit.diagnostics.render_all_human(&unit.source_map));
+    // Format the single source file exactly as written. Do not run module
+    // loading or semantic expansion here: formatting an imported file must
+    // not inline its dependency sources into the file being formatted (that
+    // made the formatter non-idempotent for module-using programs).
+    let mut source_map = syla_diagnostics::SourceMap::new();
+    let fid = source_map.add_file(&path_str, &source);
+    let (tokens, lex_diags, comments) = syla_lexer::tokenize_with_comments(fid, &source);
+    let parsed = syla_parser::parse_with_comments(&tokens, comments);
+    let mut bag = syla_diagnostics::DiagnosticBag::new();
+    bag.extend(lex_diags);
+    bag.extend(parsed.diagnostics);
+    if bag.has_errors() {
+        eprint!("{}", bag.render_all_human(&source_map));
         return 1;
     }
-    print_warnings(&unit);
+    let program = parsed.program;
     if strip_comments {
         // The caller explicitly asked for the comments to be dropped; the
         // formatter never discards them on its own.
-    } else if style != FormatStyle::Preserve && !unit.program.comments.is_empty() {
+    } else if style != FormatStyle::Preserve && !program.comments.is_empty() {
         eprintln!(
             "error: `--style` conversion does not preserve comments yet ({} comment(s) found).\n  Re-run with `--style preserve` to keep them, or `--strip-comments` to drop them deliberately.",
-            unit.program.comments.len()
+            program.comments.len()
         );
         return 1;
-    } else {
-        let source = std::fs::read_to_string(&path_str).unwrap_or_default();
-        if source_contains_comments(&source) && unit.program.comments.is_empty() {
-            eprintln!(
-                "error: comments were found in the source but not captured by the frontend; refusing to format so they cannot be lost."
-            );
-            return 1;
-        }
+    } else if source_contains_comments(&source) && program.comments.is_empty() {
+        eprintln!(
+            "error: comments were found in the source but not captured by the frontend; refusing to format so they cannot be lost."
+        );
+        return 1;
     }
 
-    let mut format_program_ast = unit.program.clone();
+    let mut format_program_ast = program.clone();
     if strip_comments {
         format_program_ast.comments.clear();
     }
@@ -953,11 +961,11 @@ fn cmd_fmt(args: &[String]) -> i32 {
         );
         return 1;
     }
-    if !strip_comments && out_comments.len() != unit.program.comments.len() {
+    if !strip_comments && out_comments.len() != program.comments.len() {
         eprintln!(
             "error: formatted output retained {} of {} comments; the original file was left unchanged.",
             out_comments.len(),
-            unit.program.comments.len()
+            program.comments.len()
         );
         return 1;
     }

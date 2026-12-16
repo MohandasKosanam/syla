@@ -10,23 +10,18 @@ permissions:
 
 jobs:
   build-release:
-    name: Build (${{ matrix.target }})
+    name: Build and package (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
             ext: ""
-            archive: tar.gz
           - os: macos-latest
-            target: aarch64-apple-darwin
             ext: ""
-            archive: tar.gz
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
             ext: ".exe"
-            archive: zip
 
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +35,8 @@ jobs:
       - name: Verify compiler identity and package release archive & SHA-256
         shell: bash
         run: |
+          set -euo pipefail
+          echo "host arch: $(uname -m 2>/dev/null || echo unknown)"
           VER="$(./target/release/syla${{ matrix.ext }} --version)"
           echo "$VER"
           case "$VER" in
@@ -49,14 +46,41 @@ jobs:
           if printf '%s' "$VER" | grep -qi 'syle'; then
             echo "Refusing to package: binary reports legacy identity ($VER)"; exit 1
           fi
-          python scripts/package-release.py --version "${{ github.ref_name }}" --target "${{ matrix.target }}"
+          PY=python
+          command -v python3 >/dev/null 2>&1 && PY=python3
+          "$PY" scripts/package-release.py --version "${{ github.ref_name }}"
           (cd dist/release && sha256sum -c *.sha256)
           ls -l dist/release/syla-*
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.target }}
-          path: dist/syla-*
+          name: release-${{ matrix.os }}
+          path: dist/release/syla-*
+          if-no-files-found: error
+
+  qualify-install:
+    name: Clean install and execution (${{ matrix.os }})
+    needs: build-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ matrix.os }}
+          path: incoming
+
+      - name: Verify archive and installed compiler on this platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY=python
+          command -v python3 >/dev/null 2>&1 && PY=python3
+          "$PY" scripts/qualify-install.py incoming --version "${{ github.ref_name }}"
 
   package-vscode:
     runs-on: ubuntu-latest
@@ -71,15 +95,41 @@ jobs:
         with:
           name: vscode-extension
           path: dist/syla-language.vsix*
+          if-no-files-found: error
 
   publish-release:
-    needs: [build-release, package-vscode]
+    needs: [build-release, qualify-install, package-vscode]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: List verified release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l artifacts
+          (cd artifacts && sha256sum -c *.sha256)
+
+      - name: Prepare release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          NOTES="docs/RELEASE-NOTES-${{ github.ref_name }}.md"
+          if [ -f "$NOTES" ]; then
+            cp "$NOTES" release-notes.md
+          else
+            printf '# SYLA %s\n\nDevelopment preview release.\n' "${{ github.ref_name }}" > release-notes.md
+          fi
+
       - uses: softprops/action-gh-release@v2
         with:
+          name: SYLA ${{ github.ref_name }}
+          body_path: release-notes.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: artifacts/*
+          fail_on_unmatched_files: true

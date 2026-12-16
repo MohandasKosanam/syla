@@ -194,6 +194,7 @@ bash scripts/bootstrap.sh hashes</code></pre>
             <li><code>E0301</code>–<code>E0306</code> — ownership and borrowing violations.</li>
             <li><code>E0401</code>–<code>E0403</code> — capability and policy violations.</li>
             <li><code>E0412</code> — WebAssembly cannot execute concurrent tasks in the default profile.</li>
+            <li><code>E0416</code> — host-only C/Python FFI is unavailable in the browser/WebAssembly profile.</li>
             <li><code>E0900</code> — internal compiler error: malformed IR. A compiler defect, not a program error.</li>
           </ul>
           <p>Full list: <a href="https://github.com/MohandasKosanam/syla/blob/syle-autonomous-correction/docs/DIAGNOSTICS.md" rel="noopener">docs/DIAGNOSTICS.md</a>.</p>
@@ -205,8 +206,8 @@ bash scripts/bootstrap.sh hashes</code></pre>
             <li><strong>Direct x64 backend:</strong> core subset only; floats, heap values, closures and async are rejected explicitly.</li>
             <li><strong>C99 and native backends:</strong> heap values are allocated but not reclaimed by generated code in long-running programs, except where the C99 reclamation analysis applies; memory grows until exit for unbounded allocation histories.</li>
             <li><strong>SYLA/0 profile:</strong> generic traits and generic impls and some complex patterns are outside the profile and fail explicitly.</li>
-            <li><strong>Browser playground:</strong> single-file programs and bundled example modules (confined in-memory project); no threads, files, processes or FFI; other modules fail explicitly with <code>E0121</code>.</li>
-            <li><strong>Releases:</strong> no public release binary has been published; use source builds.</li>
+            <li><strong>Browser playground:</strong> single-file programs and bundled example modules (confined in-memory project); no threads, files, processes or FFI; other modules fail explicitly with <code>E0121</code> and host FFI with <code>E0416</code>. Browser execution uses the fixed single-threaded WASM profile.</li>
+            <li><strong>Releases:</strong> SYLA <code>1.0.0-rc.2</code> is published as a development-preview prerelease with verified archives; the comprehensive E2E qualification is partially verified and continues.</li>
           </ul>
         </article>
 
