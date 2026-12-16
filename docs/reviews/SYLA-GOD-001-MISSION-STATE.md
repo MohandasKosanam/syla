@@ -487,3 +487,11 @@ for a program that retains every value.
   and `formatter_roundtrip` plus `generic_impl` re-ran green before the full
   suite. This is the checkpoint committed on `syle-autonomous-correction`;
   publication/merge/tag steps remain undone.
+- Final CI confirmation for checkpoint `9d17cee222a7eb31127787f384ccc59384b03cea`:
+  GitHub Actions run `49792643984` completed with conclusion `success`;
+  `ubuntu-latest`, `windows-latest`, `macos-latest`,
+  `Self-Host Bootstrap (ubuntu-latest)` and
+  `Self-Host Bootstrap (macos-latest)` all passed (including the macOS
+  self-host Stage 0 -> 1 -> 2 -> 3 fixpoint). The earlier cancelled macOS
+  jobs on runs `49588479301` and `49588586582` were runner-capacity
+  cancellations, not test failures.
