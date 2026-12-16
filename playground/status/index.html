@@ -48,7 +48,7 @@
     </nav>
   </header>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
     <div class="page-band">
       <div class="container">
         <nav class="breadcrumbs" aria-label="Breadcrumb">
@@ -66,22 +66,22 @@
       <div class="status-grid">
         <div class="status-card">
           <span class="status-value">compiler 1.0.0 &middot; Edition 2026</span>
-          <h3>Development preview</h3>
+          <h2>Development preview</h2>
           <p>Active development on <code>syle-autonomous-correction</code>. No public release binary or version tag has been published.</p>
         </div>
         <div class="status-card">
           <span class="status-value">self-host fixed point</span>
-          <h3>Stages 2 and 3 byte-identical</h3>
+          <h2>Stages 2 and 3 byte-identical</h2>
           <p>C output: 3,467,015 bytes, SHA-256 <code>2f4ecef8&hellip;132e</code>. Stage 4, built without Stage 0, reproduces the same bytes.</p>
         </div>
         <div class="status-card">
           <span class="status-value">conformance 84 / 84</span>
-          <h3>Corpus passes at Stages 1, 2 and 3</h3>
+          <h2>Corpus passes at Stages 1, 2 and 3</h2>
           <p>The SYLA/0 self-hosted compiler passes the full corpus conformance suite at each bootstrap stage.</p>
         </div>
         <div class="status-card">
           <span class="status-value">workspace gate</span>
-          <h3>390 tests passing</h3>
+          <h2>390 tests passing</h2>
           <p>Full <code>SYLA_REQUIRE_CC=1 cargo test --workspace --locked --no-fail-fast</code> run at checkpoint <code>ff00e38</code>: 74 test suites, 390 passed, exit 0.</p>
         </div>
       </div>

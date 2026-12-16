@@ -225,6 +225,8 @@
       b.setAttribute("aria-selected", on ? "true" : "false");
       b.tabIndex = on ? 0 : -1;
     });
+    var stage = el("expr-stage");
+    if (stage) stage.setAttribute("aria-labelledby", "expr-tab-" + demo.key);
     var panel = el("expr-panel");
     var outVal = el("expr-output-value");
     function commit() {
@@ -253,6 +255,8 @@
         var next = null;
         if (e.key === "ArrowRight") next = tabs[(idx + 1) % tabs.length];
         else if (e.key === "ArrowLeft") next = tabs[(idx - 1 + tabs.length) % tabs.length];
+        else if (e.key === "Home") next = tabs[0];
+        else if (e.key === "End") next = tabs[tabs.length - 1];
         if (next) { next.focus(); showExpr(tabs.indexOf(next), true); e.preventDefault(); }
       });
     });

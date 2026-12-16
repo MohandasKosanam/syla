@@ -79,7 +79,9 @@ Define record ImplDecl with
     ttargs: List<String>,
     mod: String,
     mnames: List<String>,
-    mindices: List<Integer>
+    mindices: List<Integer>,
+    itparams: List<String>,
+    ibounds: List<String>
 End.
 
 Define record ExternFn with
@@ -2554,10 +2556,46 @@ fn parse_impl_type_args(&mut p: P) -> List<String> {
     return args.
 }
 
+fn join_types_c(list: List<String>) -> String {
+    Let mutable out be "".
+    Let mutable i be 0.
+    while i < len(list) {
+        if i > 0 {
+            out = out + ",".
+        }
+        out = out + Clone list[i].
+        i = i + 1.
+    }
+    return out.
+}
+
 fn parse_impl(&mut p: P) {
     p_adv(p).
+    // A generic impl declares its own type parameters, optionally bounded:
+    // `impl<T> Container<T> for Box<T> { ... }`.
+    Let mutable itparams: List<String> be [].
+    Let mutable ibounds: List<String> be [].
     if p_is(p, "<") {
-        diag(p, "E1008", "generic 'impl<T>' declarations are not supported in SYLA/0; use a concrete instantiation such as 'impl Container<Integer> for Box<Integer>'", pline(p), pcol(p)).
+        p_adv(p).
+        Let mutable tgo be true.
+        while tgo && !p_at_end(p) && !p_is(p, ">") {
+            let tp = ptext(p).
+            if is_reserved(Clone tp) {
+                diag(p, "E1009", "reserved word '" + Clone tp + "' cannot be used as a type parameter", pline(p), pcol(p)).
+            }
+            p_adv(p).
+            Let mutable b be "".
+            if p_is(p, ":") {
+                p_adv(p).
+                let stops: List<String> = [",", ">"].
+                b = parse_bound_list(p, stops).
+            }
+            itparams.push(Clone tp).
+            ibounds.push(Clone b).
+            if p_is(p, ",") { p_adv(p). }
+            else { tgo = false. }
+        }
+        p_expect(p, ">").
     }
     let trait0 = ptext(p).
     p_adv(p).
@@ -2580,6 +2618,11 @@ fn parse_impl(&mut p: P) {
     while !p_at_end(p) && !p_is(p, "}") {
         if p_is(p, "fn") {
             let mi = parse_method_sig(p, "impl").
+            if len(itparams) > 0 {
+                p.fns[mi].tparams = Clone itparams.
+                p.fns[mi].orig_tparams = Clone itparams.
+                p.fns[mi].bounds = Clone ibounds.
+            }
             mnames.push(Clone p.fns[mi].name).
             mindices.push(mi).
         } else {
@@ -2588,7 +2631,7 @@ fn parse_impl(&mut p: P) {
         }
     }
     p_expect(p, "}").
-    p.impls.push(ImplDecl { trait: trait0, targs: targs0, tname: tname0, ttargs: ttargs0, mod: Clone p.cur_mod, mnames: mnames, mindices: mindices }).
+    p.impls.push(ImplDecl { trait: trait0, targs: targs0, tname: tname0, ttargs: ttargs0, mod: Clone p.cur_mod, mnames: mnames, mindices: mindices, itparams: itparams, ibounds: ibounds }).
 }
 
 fn canon_cap_name(raw: String) -> String {
@@ -3682,13 +3725,15 @@ fn resolve_defs(&mut p: P) {
         // impl function name stays `{Base}__{method}`.
         Let mutable concrete_tn be Clone tn.
         Let mutable tn_ri be rec_index(p, Clone tn).
-        if tn_ri >= 0 && len(p.recs[tn_ri].tparams) > 0 {
-            concrete_tn = ensure_concrete_rec(p, Clone tn, Clone p.impls[i].ttargs).
-        }
-        if tn_ri < 0 {
-            Let mutable tn_ci be choice_index(p, Clone tn).
-            if tn_ci >= 0 && len(p.choices[tn_ci].tparams) > 0 {
-                concrete_tn = ensure_concrete_choice(p, Clone tn, Clone p.impls[i].ttargs).
+        if len(p.impls[i].itparams) == 0 {
+            if tn_ri >= 0 && len(p.recs[tn_ri].tparams) > 0 {
+                concrete_tn = ensure_concrete_rec(p, Clone tn, Clone p.impls[i].ttargs).
+            }
+            if tn_ri < 0 {
+                Let mutable tn_ci be choice_index(p, Clone tn).
+                if tn_ci >= 0 && len(p.choices[tn_ci].tparams) > 0 {
+                    concrete_tn = ensure_concrete_choice(p, Clone tn, Clone p.impls[i].ttargs).
+                }
             }
         }
         Let mutable k be 0.
@@ -3698,7 +3743,15 @@ fn resolve_defs(&mut p: P) {
             p.fns[fi].name = Clone tn + "__" + Clone mn.
             p.fns[fi].mod = Clone p.impls[i].mod.
             if len(p.fns[fi].ptypes) > 0 {
-                p.fns[fi].ptypes[0] = Clone concrete_tn.
+                if len(p.impls[i].itparams) > 0 {
+                    Let mutable self_ty be Clone tn.
+                    if len(p.impls[i].ttargs) > 0 {
+                        self_ty = Clone tn + "<" + join_types_c(Clone p.impls[i].ttargs) + ">".
+                    }
+                    p.fns[fi].ptypes[0] = Clone self_ty.
+                } else {
+                    p.fns[fi].ptypes[0] = Clone concrete_tn.
+                }
             }
             k = k + 1.
         }
@@ -3743,6 +3796,124 @@ fn trait_method_index(&mut p: P, tname: String, mname: String) -> Integer {
     return -1.
 }
 
+// Type arguments carried by a receiver: `Box__Integer` or `Box<Integer>`
+// both yield ["Integer"] for base `Box`.
+fn recv_generic_args(ty: String, base: String) -> List<String> {
+    if text::contains(Clone ty, "<") {
+        return generic_type_args(Clone ty).
+    }
+    let prefix = Clone base + "__".
+    if text::starts_with(Clone ty, Clone prefix) {
+        let rest = text::substring(Clone ty, len(prefix), len(ty)).
+        if rest != "" {
+            return text::split(Clone rest, "__").
+        }
+    }
+    let none: List<String> = [].
+    return none.
+}
+
+// Bind a generic impl's type parameters from the receiver's type arguments
+// through the impl header's target pattern (`for Box<T>` maps T).
+fn map_impl_params(&mut p: P, ii: Integer, recv_targs: List<String>) -> List<String> {
+    Let mutable mapped: List<String> be [].
+    Let mutable mj be 0.
+    while mj < len(p.impls[ii].itparams) {
+        Let mutable found be "".
+        Let mutable tj be 0.
+        while tj < len(p.impls[ii].ttargs) {
+            if p.impls[ii].ttargs[tj] == p.impls[ii].itparams[mj] && tj < len(recv_targs) {
+                found = Clone recv_targs[tj].
+            }
+            tj = tj + 1.
+        }
+        mapped.push(Clone found).
+        mj = mj + 1.
+    }
+    return mapped.
+}
+
+// Bounds declared on a generic impl's own type parameters must hold for the
+// concrete arguments that instantiate it.
+fn impl_bounds_ok(&mut p: P, ii: Integer, args: List<String>) -> Boolean {
+    Let mutable bi be 0.
+    while bi < len(p.impls[ii].ibounds) {
+        let b = Clone p.impls[ii].ibounds[bi].
+        if b != "" && bi < len(args) {
+            let trs = text::split(Clone b, "+").
+            for each tr in trs do:
+                let trn = text::trim(Clone tr).
+                if trait_index(p, Clone trn) < 0 {
+                    return false.
+                }
+                if !type_implements_any(p, Clone trn, Clone args[bi]) {
+                    return false.
+                }
+            End.
+        }
+        bi = bi + 1.
+    }
+    return true.
+}
+
+// Monomorphise a method of a generic impl for concrete receiver arguments,
+// creating `{Type}__{method}__{Arg}` on first use.
+fn generic_impl_instance(&mut p: P, ii: Integer, k: Integer, recv_args: List<String>) -> Integer {
+    let fi0 = p.impls[ii].mindices[k].
+    let itparams = Clone p.impls[ii].itparams.
+    if len(recv_args) != len(itparams) {
+        diag(p, "E0223", "generic impl for '" + last_seg(Clone p.impls[ii].tname) + "' expects " + to_string(len(itparams)) + " type argument(s), found " + to_string(len(recv_args)), 1, 1).
+        return -1.
+    }
+    Let mutable bi be 0.
+    while bi < len(p.impls[ii].ibounds) {
+        let b = Clone p.impls[ii].ibounds[bi].
+        if b != "" && bi < len(recv_args) {
+            let trs = text::split(Clone b, "+").
+            for each tr in trs do:
+                let trn = text::trim(Clone tr).
+                if trait_index(p, Clone trn) < 0 {
+                    diag(p, "E0224", "unknown trait '" + Clone trn + "' in the bound of a generic impl", pline(p), pcol(p)).
+                } else if !type_implements_any(p, Clone trn, Clone recv_args[bi]) {
+                    diag(p, "E0224", "type '" + Clone recv_args[bi] + "' does not implement trait '" + Clone trn + "' required by the generic impl", pline(p), pcol(p)).
+                }
+            End.
+        }
+        bi = bi + 1.
+    }
+    Let mutable mname be Clone p.fns[fi0].name.
+    Let mutable ti be 0.
+    while ti < len(recv_args) {
+        mname = mname + "__" + mangle_type(Clone recv_args[ti]).
+        ti = ti + 1.
+    }
+    Let mutable inst be fn_index(p, Clone mname).
+    if inst >= 0 {
+        return inst.
+    }
+    if len(p.fns) > 5000 {
+        diag(p, "E2060", "too many monomorphised instances", 1, 1).
+        return -1.
+    }
+    Let mutable new_ptypes: List<String> be [].
+    Let mutable ai be 0.
+    while ai < len(p.fns[fi0].ptypes) {
+        new_ptypes.push(subst_type(Clone p.fns[fi0].ptypes[ai], Clone itparams, Clone recv_args)).
+        ai = ai + 1.
+    }
+    if len(new_ptypes) > 0 {
+        let rb = mangle_base(base_type_name(Clone p.impls[ii].tname)).
+        let ri = rec_index(p, Clone rb).
+        if ri >= 0 && len(p.recs[ri].tparams) > 0 && len(recv_args) == len(p.recs[ri].tparams) {
+            new_ptypes[0] = ensure_concrete_rec(p, Clone rb, Clone recv_args).
+        }
+    }
+    let new_pret = subst_type(Clone p.fns[fi0].pret, Clone itparams, Clone recv_args).
+    let new_body = clone_stmt_list(p, Clone p.fns[fi0].body, Clone itparams, Clone recv_args).
+    p.fns.push(FnDef { name: Clone mname, tparams: no_strs(), orig_tparams: Clone itparams, targs: Clone recv_args, pnames: Clone p.fns[fi0].pnames, ptypes: new_ptypes, pmodes: Clone p.fns[fi0].pmodes, pret: new_pret, body: new_body, mod: Clone p.fns[fi0].mod, vis: Clone p.fns[fi0].vis, bounds: Clone p.fns[fi0].bounds, kind: "impl", captures: Clone p.fns[fi0].captures, capture_types: Clone p.fns[fi0].capture_types }).
+    return len(p.fns) - 1.
+}
+
 // Index into p.fns of the method `mname` implemented for the concrete type
 // `ty`, or -1. Types carry canonical names, so this is an exact match.
 fn impl_method_index(&mut p: P, ty: String, mname: String) -> Integer {
@@ -3756,6 +3927,23 @@ fn impl_method_index(&mut p: P, ty: String, mname: String) -> Integer {
             Let mutable k be 0.
             while k < len(p.impls[i].mnames) {
                 if p.impls[i].mnames[k] == mname {
+                    if len(p.impls[i].itparams) > 0 {
+                        let recv_args = recv_generic_args(Clone ty, Clone base_ty).
+                        Let mutable has_param be false.
+                        Let mutable ri2 be 0.
+                        while ri2 < len(recv_args) {
+                            if recv_args[ri2] == "" || type_mentions_param(p, Clone recv_args[ri2]) {
+                                has_param = true.
+                            }
+                            ri2 = ri2 + 1.
+                        }
+                        if has_param || len(recv_args) != len(p.impls[i].itparams) {
+                            // Inside a generic body: keep the template so symbolic
+                            // types survive until the enclosing instantiation.
+                            return p.impls[i].mindices[k].
+                        }
+                        return generic_impl_instance(p, i, k, recv_args).
+                    }
                     return p.impls[i].mindices[k].
                 }
                 k = k + 1.
@@ -3816,9 +4004,18 @@ fn type_implements_any(&mut p: P, tr: String, ty: String) -> Boolean {
         if base_type_name(Clone p.impls[i].trait) == base
             && mangle_base(base_type_name(Clone p.impls[i].tname)) == tbase {
             if len(bound_args) == 0 {
-                return true.
+                if len(p.impls[i].itparams) > 0 {
+                    let mapped_plain = map_impl_params(p, i, Clone recv_targs).
+                    if impl_bounds_ok(p, i, Clone mapped_plain) {
+                        return true.
+                    }
+                } else {
+                    return true.
+                }
             }
-            if len(recv_targs) == 0 {
+            if len(bound_args) == 0 {
+                // Generic impl bounds failed above; try the next impl.
+            } else if len(recv_targs) == 0 {
                 // Receiver written without arguments: accept only when
                 // the impl is for the bare target type.
                 if len(p.impls[i].ttargs) == 0 {
@@ -3838,18 +4035,33 @@ fn type_implements_any(&mut p: P, tr: String, ty: String) -> Boolean {
                 } else if ci0 >= 0 {
                     tgt_tparams = Clone p.choices[ci0].tparams.
                 }
+                Let mutable arg_params be Clone tgt_tparams.
+                Let mutable arg_targs be Clone recv_targs.
+                Let mutable eligible be true.
+                if len(p.impls[i].itparams) > 0 {
+                    let mapped = map_impl_params(p, i, Clone recv_targs).
+                    arg_params = Clone p.impls[i].itparams.
+                    arg_targs = Clone mapped.
+                    if !impl_bounds_ok(p, i, Clone mapped) {
+                        eligible = false.
+                    }
+                }
                 Let mutable okk be true.
-                Let mutable ai be 0.
-                while ai < len(bound_args) {
-                    if ai < len(p.impls[i].targs) {
-                        let want = subst_type(Clone p.impls[i].targs[ai], Clone tgt_tparams, Clone recv_targs).
-                        if Clone bound_args[ai] != Clone want {
+                if eligible {
+                    Let mutable ai be 0.
+                    while ai < len(bound_args) {
+                        if ai < len(p.impls[i].targs) {
+                            let want = subst_type(Clone p.impls[i].targs[ai], Clone arg_params, Clone arg_targs).
+                            if Clone bound_args[ai] != Clone want {
+                                okk = false.
+                            }
+                        } else {
                             okk = false.
                         }
-                    } else {
-                        okk = false.
+                        ai = ai + 1.
                     }
-                    ai = ai + 1.
+                } else {
+                    okk = false.
                 }
                 if okk {
                     return true.
@@ -6636,14 +6848,20 @@ fn check_impls(&mut p: P) {
                         // default like `fn is_empty(self)` checks against
                         // `Box__Integer`, not the bare generic `Box`.
                         Let mutable self_ty be Clone tn.
-                        Let mutable sri be rec_index(p, Clone tn).
-                        if sri >= 0 && len(p.recs[sri].tparams) > 0 {
-                            self_ty = ensure_concrete_rec(p, Clone tn, Clone targs_of_target).
-                        }
-                        if sri < 0 {
-                            Let mutable sci be choice_index(p, Clone tn).
-                            if sci >= 0 && len(p.choices[sci].tparams) > 0 {
-                                self_ty = ensure_concrete_choice(p, Clone tn, Clone targs_of_target).
+                        if len(p.impls[i].itparams) > 0 {
+                            if len(p.impls[i].ttargs) > 0 {
+                                self_ty = Clone tn + "<" + join_types_c(Clone p.impls[i].ttargs) + ">".
+                            }
+                        } else {
+                            Let mutable sri be rec_index(p, Clone tn).
+                            if sri >= 0 && len(p.recs[sri].tparams) > 0 {
+                                self_ty = ensure_concrete_rec(p, Clone tn, Clone targs_of_target).
+                            }
+                            if sri < 0 {
+                                Let mutable sci be choice_index(p, Clone tn).
+                                if sci >= 0 && len(p.choices[sci].tparams) > 0 {
+                                    self_ty = ensure_concrete_choice(p, Clone tn, Clone targs_of_target).
+                                }
                             }
                         }
                         Let mutable pnames: List<String> be ["self"].
@@ -6666,7 +6884,13 @@ fn check_impls(&mut p: P) {
                             ai = ai + 1.
                         }
                         let dpret = subst_type(Clone p.fns[tmi].pret, Clone sub_params, Clone sub_targs).
-                        p.fns.push(FnDef { name: Clone tn + "__" + Clone mn, tparams: no_strs(), orig_tparams: no_strs(), targs: no_strs(), pnames: pnames, ptypes: ptypes, pmodes: pmodes, pret: Clone dpret, body: mbody, mod: Clone p.impls[i].mod, vis: "public", bounds: no_strs(), kind: "impl", captures: no_strs(), capture_types: no_strs() }).
+                        Let mutable dtparams: List<String> be no_strs().
+                        Let mutable dbounds: List<String> be no_strs().
+                        if len(p.impls[i].itparams) > 0 {
+                            dtparams = Clone p.impls[i].itparams.
+                            dbounds = Clone p.impls[i].ibounds.
+                        }
+                        p.fns.push(FnDef { name: Clone tn + "__" + Clone mn, tparams: Clone dtparams, orig_tparams: Clone dtparams, targs: no_strs(), pnames: pnames, ptypes: ptypes, pmodes: pmodes, pret: Clone dpret, body: mbody, mod: Clone p.impls[i].mod, vis: "public", bounds: dbounds, kind: "impl", captures: no_strs(), capture_types: no_strs() }).
                         p.impls[i].mnames.push(Clone mn).
                         p.impls[i].mindices.push(len(p.fns) - 1).
                     }

@@ -2018,44 +2018,24 @@ impl<'a> Parser<'a> {
     fn parse_english_impl_block(&mut self, start: Span) -> Option<Stmt> {
         self.advance(); // Implement
         let _ = self.eat_ident_ci("trait");
-        self.parse_impl_body(start)
+        self.parse_impl_body(start, Vec::new(), Vec::new())
     }
 
     fn parse_impl_block(&mut self, start: Span) -> Option<Stmt> {
         self.advance(); // impl
-        if self.eat(&TokenKind::Lt) {
-            // `impl<T> Trait<T> for Type<T>` declarations are not supported:
-            // generic implementations must name concrete type arguments
-            // (`impl Trait<Integer> for Box<Integer>`).
-            let mut params = Vec::new();
-            while !self.is_eof() && !matches!(self.peek(), TokenKind::Gt) {
-                if let Some(p) = self.expect_ident("type parameter") {
-                    params.push(p);
-                } else {
-                    break;
-                }
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
-            let _ = self.expect_token(TokenKind::Gt, "`>`");
-            self.error(
-                "E0104",
-                "Generic `impl<T>` declarations are not supported",
-                "Generic type parameters on `impl` blocks are not supported. Use a concrete instantiation such as `impl Container<Integer> for Box<Integer>`.",
-                start.merge(self.peek_span()),
-                Some(&format!(
-                    "For example: `impl Container<Integer> for Box<Integer> {{ ... }}` (type parameters `<{}>` cannot be declared on `impl`).",
-                    params.join(", ")
-                )),
-            );
-            // Recover by parsing the remainder as a concrete impl if present.
-            return self.parse_impl_body(start);
-        }
-        self.parse_impl_body(start)
+        // Generic implementations declare their own type parameters, e.g.
+        // `impl<T> Container<T> for Box<T> { ... }`, optionally with bounds.
+        let (type_params, mut generic_bounds) = self.parse_type_params_with_bounds();
+        self.parse_where_bounds(&mut generic_bounds);
+        self.parse_impl_body(start, type_params, generic_bounds)
     }
 
-    fn parse_impl_body(&mut self, start: Span) -> Option<Stmt> {
+    fn parse_impl_body(
+        &mut self,
+        start: Span,
+        type_params: Vec<String>,
+        generic_bounds: GenericBounds,
+    ) -> Option<Stmt> {
         let first = self.expect_ident("trait or type name")?;
         let first_args = self.parse_impl_type_args();
         let (trait_name, trait_args, target, target_args) = if self.eat(&TokenKind::KwFor) {
@@ -2102,6 +2082,8 @@ impl<'a> Parser<'a> {
         }
         Some(Stmt {
             kind: StmtKind::ImplBlock {
+                type_params,
+                generic_bounds,
                 trait_name,
                 trait_args,
                 target,

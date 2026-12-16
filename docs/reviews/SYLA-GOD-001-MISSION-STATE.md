@@ -422,3 +422,68 @@ for a program that retains every value.
   hosted even after multiple attempts" with a GitHub notice about macOS
   arm64 runner capacity. Commit `eada690` only adds the four live-site
   screenshots under `docs/reviews/web-qualification/`.
+
+## Continuation — 2026-12-16 (generic impls, accessibility re-qualification, RC)
+
+- Browser accessibility/keyboard qualification re-run on a fresh export of the
+  current site (headless Chrome 158, `http://127.0.0.1:8953`): all 7 pages have
+  one `main`, one `h1`, no duplicate ids, no broken ARIA references, no
+  heading-level jumps, no unlabelled controls, no images without alt, no
+  console errors or failed requests. Skip link is the first tab stop and moves
+  focus to `MAIN#main`; expression tabs support Arrow/Home/End with updated
+  `aria-labelledby`; playground tabs, docs search, mobile navigation and the
+  examples drawer work by keyboard (Escape returns focus); focus ring and
+  reduced motion confirmed. Remaining small targets are inline prose links
+  (WCAG 2.5.8 inline exception); the resizer hit area reports `resizer` at
+  center and ±9 px. Breadcrumb links were raised to 24 px in this pass.
+- Generic `impl<T>` declarations are now implemented in the Rust frontend and
+  in SYLA/0, not rejected:
+  - Rust frontend: `ImplBlock` stores `type_params`/`generic_bounds`; parser
+    parses `impl<T: Bound>` and `where`; sema records generic impls, substitutes
+    impl parameters into method signatures using the receiver's concrete type
+    arguments, and enforces impl bounds at direct method calls; formatter emits
+    `impl<T> Trait<T> for Type<T> { ... }` and bare `impl Type { ... }` without
+    losing the space after `impl`.
+  - SYLA/0 (`selfhost/syla0/compiler.syla`): generic impl methods are
+    instantiated on demand per concrete receiver type, bounds are checked at
+    instantiation; rebuild from old stage2 produced `/tmp/new_syla0.exe`;
+    generic probe prints `42`, `42`; wrong instantiation and bound violation
+    exit 1 with `error[E0224]` diagnostics; existing corpus cases still match;
+    self-compile of `selfhost/syla0/compiler.syla` is byte-identical
+    (3,517,701-byte C output, stage3 == stage4 fixpoint).
+  - New tests: `crates/syla_cli/tests/generic_impl.rs` (VM, rustc native, C99
+    when a host C compiler exists, validated bytecode, WASM artifact; rejects
+    wrong instantiation E0224 and unsatisfied impl bound E0224; formatter keeps
+    the generic impl header) and corpus cases
+    `selfhost/syla0/corpus/trait_generic_impl{.syla,.expected}` and
+    `trait_generic_impl_bound{.syla,.errors}`. Both focused test files pass.
+- Release packaging and candidate documented in
+  `docs/RELEASE-CANDIDATE.md`: `scripts/package-release.py` builds a
+  deterministic archive (`syla-v1.0.0-rc.1-x86_64-pc-windows-msvc.zip`, 2,461,820
+  bytes, SHA-256
+  `6ceabf799505a11201f7b26b6f4d7030d8ed4a26a38f6b3178f4a4490f5bd0fd`) with a
+  `.sha256` sidecar; checksum verified with `sha256sum -c`. Both installers
+  gained local-archive modes (`install.ps1 -ArchivePath`, `install.sh`
+  `SYLA_ARCHIVE`). Clean install via `install.ps1 -ArchivePath` into an empty
+  temp prefix from outside the repo: version `SYLA 1.0.0 (Edition 2026)`;
+  installed binary ran a generic-impl program (`42`), passed `check`, ran
+  bytecode (`42`) and built a 17,078-byte WASM module; tampered checksum made
+  the installer exit 1 without installing. `install.sh` was syntax-checked only
+  (`sh -n`, `bash -n`); Linux/macOS archives and clean installs are not yet
+  executed on those hosts. No tag, release or binary was published; the
+  existing `v1.0.0` tag was not touched.
+- CI runs for earlier commits `eada690` and `2e675e5` completed `failure`:
+  Ubuntu, Windows and self-host Ubuntu passed; `2e675e5` also passed self-host
+  macOS; only `macos-latest` jobs were cancelled by GitHub macOS runner
+  capacity. Retry after the current commit is pushed.
+- Full local gate for this checkpoint: `cargo check --workspace --locked
+  --offline` exit 0; `cargo clippy --workspace --all-targets --locked
+  --offline -- -D warnings` exit 0; `SYLA_REQUIRE_CC=1 cargo test
+  --workspace --locked --offline --no-fail-fast` exit 0 with 395 tests
+  passed and 0 failed (392 earlier tests plus the new generic-impl suite);
+  release binary built with `cargo build --release --locked --offline --bin
+  syla` (`SYLA 1.0.0 (Edition 2026)`). One formatter regression found during
+  this gate (bare `impl Rectangle {` lost the space after `impl`) was fixed
+  and `formatter_roundtrip` plus `generic_impl` re-ran green before the full
+  suite. This is the checkpoint committed on `syle-autonomous-correction`;
+  publication/merge/tag steps remain undone.

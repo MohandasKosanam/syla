@@ -1,0 +1,21 @@
+Edition 2026.
+
+trait Printable {
+    fn show(self) -> String.
+}
+
+trait Container<T> {
+    fn first(self) -> T.
+}
+
+Define record Box<T> with
+    item: T
+End.
+
+impl<T: Printable> Container<T> for Box<T> {
+    fn first(self) -> T { return self.item. }
+}
+
+let b = Box { item: 7 }.
+let x: Integer = b.first().
+Yield x.

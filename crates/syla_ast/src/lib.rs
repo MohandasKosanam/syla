@@ -237,6 +237,8 @@ pub enum StmtKind {
         methods: Vec<TraitMethodSig>,
     },
     ImplBlock {
+        type_params: Vec<String>,
+        generic_bounds: GenericBounds,
         trait_name: Option<String>,
         trait_args: Vec<TypeExpr>,
         target: String,

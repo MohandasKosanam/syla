@@ -9,7 +9,8 @@ param(
     [switch]$FromSource,
     [string]$Version = "v1.0.0",
     [string]$Repo = "MohandasKosanam/syla",
-    [string]$InstallDir = "$env:LOCALAPPDATA\syla\bin"
+    [string]$InstallDir = "$env:LOCALAPPDATA\syla\bin",
+    [string]$ArchivePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,17 +28,34 @@ if ($FromSource -or $isLocalRepo) {
     $tmp = Join-Path $env:TEMP ("syla_install_" + $PID)
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     try {
-        $zipPath = Join-Path $tmp $archive
-        $shaPath = Join-Path $tmp "$archive.sha256"
-        Write-Host "Downloading $baseUrl..."
-        Invoke-WebRequest -Uri $baseUrl -OutFile $zipPath -UseBasicParsing
-        Invoke-WebRequest -Uri "$baseUrl.sha256" -OutFile $shaPath -UseBasicParsing
-        $expected = ((Get-Content $shaPath -Raw).Trim() -split "\s+")[0].ToLower()
-        $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
-        if ($actual -ne $expected) {
-            throw "SHA-256 checksum mismatch for $archive (expected $expected, got $actual)"
+        if ($ArchivePath) {
+            # Local archive mode: verify the sidecar checksum and install
+            # without a network download (used for release qualification).
+            $localZip = (Resolve-Path $ArchivePath).Path
+            $localSha = "$localZip.sha256"
+            if (-not (Test-Path $localSha)) {
+                throw "SHA-256 sidecar not found: $localSha"
+            }
+            $archive = Split-Path $localZip -Leaf
+            $expected = ((Get-Content $localSha -Raw).Trim() -split "\s+")[0].ToLower()
+            $actual = (Get-FileHash $localZip -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $expected) {
+                throw "SHA-256 checksum mismatch for $archive (expected $expected, got $actual)"
+            }
+            Expand-Archive -Path $localZip -DestinationPath $tmp -Force
+        } else {
+            $zipPath = Join-Path $tmp $archive
+            $shaPath = Join-Path $tmp "$archive.sha256"
+            Write-Host "Downloading $baseUrl..."
+            Invoke-WebRequest -Uri $baseUrl -OutFile $zipPath -UseBasicParsing
+            Invoke-WebRequest -Uri "$baseUrl.sha256" -OutFile $shaPath -UseBasicParsing
+            $expected = ((Get-Content $shaPath -Raw).Trim() -split "\s+")[0].ToLower()
+            $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $expected) {
+                throw "SHA-256 checksum mismatch for $archive (expected $expected, got $actual)"
+            }
+            Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
         }
-        Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
         Copy-Item (Join-Path $tmp "syla.exe") (Join-Path $InstallDir "syla.exe") -Force
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

@@ -652,12 +652,20 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
             out.push_str(&format!("{}}}\n", pad));
         }
         StmtKind::ImplBlock {
+            type_params,
             trait_name,
             trait_args,
             target,
             target_args,
             methods,
+            ..
         } => {
+            let itp = format_type_params(type_params);
+            let impl_head = if itp.is_empty() {
+                "impl".to_string()
+            } else {
+                format!("impl{}", itp)
+            };
             let targs = if trait_args.is_empty() {
                 String::new()
             } else {
@@ -671,9 +679,9 @@ fn format_stmt_unprefixed(stmt: &Stmt, indent: usize, indent_unit: &str, out: &m
                 format!("<{}>", gs.join(", "))
             };
             if let Some(tr) = trait_name {
-                out.push_str(&format!("{}impl {}{} for {}{} {{\n", pad, tr, targs, target, aargs));
+                out.push_str(&format!("{}{} {}{} for {}{} {{\n", pad, impl_head, tr, targs, target, aargs));
             } else {
-                out.push_str(&format!("{}impl {}{} {{\n", pad, target, aargs));
+                out.push_str(&format!("{}{} {}{} {{\n", pad, impl_head, target, aargs));
             }
             for (i, m) in methods.iter().enumerate() {
                 if i > 0 {

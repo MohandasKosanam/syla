@@ -48,7 +48,7 @@
     </nav>
   </header>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
     <div class="page-band">
       <div class="container">
         <nav class="breadcrumbs" aria-label="Breadcrumb">
@@ -217,8 +217,8 @@ bash scripts/bootstrap.sh hashes</code></pre>
       </div>
 
       <aside class="docs-toc" aria-label="On this page">
-        <h2>On this page</h2>
-        <nav>
+        <h2 id="toc-title">On this page</h2>
+        <nav aria-labelledby="toc-title">
           <a href="#overview">Overview</a>
           <a href="#cli">Command-line interface</a>
           <a href="#backends">Backends</a>

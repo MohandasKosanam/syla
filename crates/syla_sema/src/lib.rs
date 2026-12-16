@@ -38,6 +38,19 @@ pub struct TraitDef {
     pub span: Span,
 }
 
+/// A generic trait implementation `impl<T, ...> Trait<Args> for Target<Args>`.
+/// The concrete trait identity is produced by unifying `target_args` against
+/// the receiver's type arguments and substituting into `trait_args`.
+#[derive(Debug, Clone)]
+pub struct GenericTraitImpl {
+    pub target: String,
+    pub impl_params: Vec<String>,
+    pub target_args: Vec<Type>,
+    pub trait_name: String,
+    pub trait_args: Vec<Type>,
+    pub bounds: GenericBounds,
+}
+
 #[derive(Debug, Clone)]
 struct ModuleSymMeta {
     visibility: Visibility,
@@ -66,6 +79,8 @@ pub struct CheckedProgram {
     /// `(target_type, trait_identity)` where `trait_identity` is
     /// `Trait<Arg, ...>` with target type parameters instantiated.
     pub trait_impl_identities: HashSet<(String, String)>,
+    /// Generic impl blocks whose trait identity depends on type arguments.
+    pub generic_trait_impls: Vec<GenericTraitImpl>,
     pub functions: HashMap<String, FnSig>,
     pub extern_functions: HashMap<String, FnSig>,
     pub extern_libraries: HashMap<String, (String, Option<String>)>,
@@ -103,6 +118,7 @@ pub fn analyze(program: &Program) -> CheckedProgram {
         traits: analyzer.traits,
         trait_impls: analyzer.trait_impls,
         trait_impl_identities: analyzer.trait_impl_identities,
+        generic_trait_impls: analyzer.generic_trait_impls,
         functions: analyzer.functions,
         extern_functions: analyzer.extern_functions,
         extern_libraries: analyzer.extern_libraries,
@@ -115,6 +131,10 @@ pub fn analyze(program: &Program) -> CheckedProgram {
     }
 }
 
+/// `(impl type parameters, target argument pattern, impl parameter bounds)`
+/// recorded for methods declared in a generic impl block.
+type MethodReceiverInfo = (Vec<String>, Vec<Type>, GenericBounds);
+
 struct SemanticAnalyzer {
     program: Program,
     tctx: TypeCtx,
@@ -125,6 +145,11 @@ struct SemanticAnalyzer {
     traits: HashMap<String, TraitDef>,
     trait_impls: HashSet<(String, String)>,
     trait_impl_identities: HashSet<(String, String)>,
+    generic_trait_impls: Vec<GenericTraitImpl>,
+    /// Receiver type-argument patterns for methods declared in generic impls.
+    /// `(target, method) -> (impl type parameters, target argument types,
+    /// impl parameter bounds)`.
+    method_receiver_args: HashMap<(String, String), MethodReceiverInfo>,
     record_bounds: HashMap<String, GenericBounds>,
     choice_bounds: HashMap<String, GenericBounds>,
     fn_bounds: HashMap<String, GenericBounds>,
@@ -168,6 +193,8 @@ impl SemanticAnalyzer {
             traits: HashMap::new(),
             trait_impls: HashSet::new(),
             trait_impl_identities: HashSet::new(),
+            generic_trait_impls: Vec::new(),
+            method_receiver_args: HashMap::new(),
             record_bounds: HashMap::new(),
             choice_bounds: HashMap::new(),
             fn_bounds: HashMap::new(),
@@ -1180,7 +1207,7 @@ impl SemanticAnalyzer {
                             body: tm.default_body.clone().unwrap_or_default(),
                             span: tm.span,
                         };
-                        let mut sig = self.build_fn_sig(&temp_fn, None);
+                        let mut sig = self.build_fn_sig(&temp_fn, None, &[]);
                         for (pn, _, pty) in &mut sig.params {
                             if pn == "self" {
                                 *pty = Type::GenericParam("Self".to_string());
@@ -1207,7 +1234,7 @@ impl SemanticAnalyzer {
                 StmtKind::FnDecl(f) => {
                     let canon = self.decl_name_for(stmt.span, &f.name);
                     self.fn_bounds.insert(canon.clone(), f.generic_bounds.clone());
-                    let mut sig = self.build_fn_sig(f, None);
+                    let mut sig = self.build_fn_sig(f, None, &[]);
                     sig.name = canon.clone();
                     self.functions.insert(canon, sig);
                 }
@@ -1248,30 +1275,38 @@ impl SemanticAnalyzer {
                     self.functions.insert(canon, sig);
                 }
                 StmtKind::ImplBlock {
+                    type_params,
+                    generic_bounds,
                     trait_name,
                     trait_args,
                     target,
                     target_args,
                     methods,
                 } => {
+                    let impl_type_params: Vec<String> = type_params.clone();
+                    let impl_generic_bounds: GenericBounds = generic_bounds.clone();
                     let canon_target = self.resolve_target_name_in_scope(target, stmt.span);
                     if canon_target != *target {
                         self.resolved_symbols
                             .insert(Self::span_key3(stmt.span), canon_target.clone());
                     }
-                    // Concrete generic impl: `impl Tr<A> for T<B>` instantiates
-                    // the trait's type parameters with `A` and the target's
-                    // with `B`. The impl block is the only generic-impl form
-                    // Stage 0 accepts (`impl<T>` declarations are rejected).
+                    // Generic impl: `impl<T> Tr<A> for T<B>` declares type
+                    // parameters (with optional bounds) that are in scope for
+                    // the target arguments, trait arguments and method types.
                     let target_type_params: Vec<String> = self
                         .records
                         .get(&canon_target)
                         .map(|r| r.type_params.clone())
                         .or_else(|| self.choices.get(&canon_target).map(|c| c.type_params.clone()))
                         .unwrap_or_default();
+                    let type_scope: Vec<String> = target_type_params
+                        .iter()
+                        .chain(impl_type_params.iter())
+                        .cloned()
+                        .collect();
                     let resolved_targs: Vec<Type> = target_args
                         .iter()
-                        .map(|a| self.resolve_type_expr(a, &target_type_params))
+                        .map(|a| self.resolve_type_expr(a, &type_scope))
                         .collect();
                     let target_subst: HashMap<String, Type> = target_type_params
                         .iter()
@@ -1302,12 +1337,13 @@ impl SemanticAnalyzer {
                     for m in methods {
                         seen_methods.insert(m.name.clone());
                         let mut mbounds = owner_bounds.clone();
+                        mbounds.extend(impl_generic_bounds.clone());
                         for (tp, bs) in &m.generic_bounds {
                             mbounds.push((tp.clone(), bs.clone()));
                         }
                         self.method_bounds
                             .insert((canon_target.clone(), m.name.clone()), mbounds);
-                        let mut sig = self.build_fn_sig(m, Some(&canon_target));
+                        let mut sig = self.build_fn_sig(m, Some(&canon_target), &impl_type_params);
                         if !target_subst.is_empty() {
                             sig.params = sig
                                 .params
@@ -1317,6 +1353,16 @@ impl SemanticAnalyzer {
                                 })
                                 .collect();
                             sig.ret = sig.ret.substitute(&target_subst);
+                        }
+                        if !impl_type_params.is_empty() {
+                            self.method_receiver_args.insert(
+                                (canon_target.clone(), m.name.clone()),
+                                (
+                                    impl_type_params.clone(),
+                                    resolved_targs.clone(),
+                                    impl_generic_bounds.clone(),
+                                ),
+                            );
                         }
                         if let std::collections::hash_map::Entry::Vacant(entry) =
                             self.methods.entry((canon_target.clone(), m.name.clone()))
@@ -1345,25 +1391,40 @@ impl SemanticAnalyzer {
                                 .map(|d| d.type_params.clone())
                                 .unwrap_or_default();
                             for (tp, ta) in trait_tparams.iter().zip(trait_args.iter()) {
-                                m.insert(tp.clone(), self.resolve_type_expr(ta, &target_type_params));
+                                m.insert(tp.clone(), self.resolve_type_expr(ta, &type_scope));
                             }
                             m
                         };
-                        let exact_identity = {
-                            let mut base = canon_tr.clone();
-                            if !trait_args.is_empty() {
-                                let mut parts: Vec<String> = Vec::new();
-                                for a in trait_args.iter() {
-                                    let arg_ty = self.resolve_type_expr(a, &target_type_params);
-                                    let subbed = arg_ty.substitute(&identity_subst);
-                                    parts.push(self.tctx.resolve(&subbed).to_string());
+                        if impl_type_params.is_empty() {
+                            let exact_identity = {
+                                let mut base = canon_tr.clone();
+                                if !trait_args.is_empty() {
+                                    let mut parts: Vec<String> = Vec::new();
+                                    for a in trait_args.iter() {
+                                        let arg_ty = self.resolve_type_expr(a, &type_scope);
+                                        let subbed = arg_ty.substitute(&identity_subst);
+                                        parts.push(self.tctx.resolve(&subbed).to_string());
+                                    }
+                                    base = format!("{}<{}>", canon_tr, parts.join(", "));
                                 }
-                                base = format!("{}<{}>", canon_tr, parts.join(", "));
-                            }
-                            base
-                        };
-                        self.trait_impl_identities
-                            .insert((canon_target.clone(), exact_identity.clone()));
+                                base
+                            };
+                            self.trait_impl_identities
+                                .insert((canon_target.clone(), exact_identity.clone()));
+                        } else {
+                            let trait_ident_args: Vec<Type> = trait_args
+                                .iter()
+                                .map(|a| self.resolve_type_expr(a, &type_scope))
+                                .collect();
+                            self.generic_trait_impls.push(GenericTraitImpl {
+                                target: canon_target.clone(),
+                                impl_params: impl_type_params.clone(),
+                                target_args: resolved_targs.clone(),
+                                trait_name: canon_tr.clone(),
+                                trait_args: trait_ident_args,
+                                bounds: impl_generic_bounds.clone(),
+                            });
+                        }
                         if !self.trait_impls.insert((canon_target.clone(), canon_tr.clone())) {
                             self.error(
                                 "E0226",
@@ -1386,7 +1447,7 @@ impl SemanticAnalyzer {
                                     for (tp, ta) in tr_def.type_params.iter().zip(trait_args.iter()) {
                                         subst.insert(
                                             tp.clone(),
-                                            self.resolve_type_expr(ta, &target_type_params),
+                                            self.resolve_type_expr(ta, &type_scope),
                                         );
                                     }
                                     let def_fn = FnDecl {
@@ -1416,6 +1477,16 @@ impl SemanticAnalyzer {
                                         .collect();
                                     concrete_sig.ret = req_sig.ret.substitute(&subst);
                                     let _ = def_fn;
+                                    if !impl_type_params.is_empty() {
+                                        self.method_receiver_args.insert(
+                                            (canon_target.clone(), dm_name.clone()),
+                                            (
+                                                impl_type_params.clone(),
+                                                resolved_targs.clone(),
+                                                impl_generic_bounds.clone(),
+                                            ),
+                                        );
+                                    }
                                     self.methods.insert((canon_target.clone(), dm_name.clone()), concrete_sig);
                                 }
                             }
@@ -1598,7 +1669,12 @@ impl SemanticAnalyzer {
         }
     }
 
-    fn build_fn_sig(&mut self, f: &FnDecl, self_record: Option<&str>) -> FnSig {
+    fn build_fn_sig(
+        &mut self,
+        f: &FnDecl,
+        self_record: Option<&str>,
+        impl_type_params: &[String],
+    ) -> FnSig {
         let owner_type_params: Vec<String> = self_record
             .and_then(|name| {
                 self.records
@@ -1608,6 +1684,11 @@ impl SemanticAnalyzer {
             })
             .unwrap_or_default();
         let mut all_type_params = owner_type_params.clone();
+        for tp in impl_type_params {
+            if !all_type_params.contains(tp) {
+                all_type_params.push(tp.clone());
+            }
+        }
         for tp in &f.type_params {
             if !all_type_params.contains(tp) {
                 all_type_params.push(tp.clone());
@@ -2092,6 +2173,8 @@ impl SemanticAnalyzer {
             }
 
             StmtKind::ImplBlock {
+                type_params,
+                generic_bounds,
                 trait_name,
                 trait_args,
                 target,
@@ -2100,6 +2183,8 @@ impl SemanticAnalyzer {
             } => {
                 let prev_fid = self.current_file_id;
                 self.current_file_id = stmt.span.file_id.0;
+                let impl_type_params: Vec<String> = type_params.clone();
+                let impl_generic_bounds: GenericBounds = generic_bounds.clone();
                 let canon_target = self.resolve_target_name_in_scope(target, stmt.span);
                 let target_type_params: Vec<String> = self
                     .records
@@ -2107,9 +2192,14 @@ impl SemanticAnalyzer {
                     .map(|r| r.type_params.clone())
                     .or_else(|| self.choices.get(&canon_target).map(|c| c.type_params.clone()))
                     .unwrap_or_default();
+                let type_scope: Vec<String> = target_type_params
+                    .iter()
+                    .chain(impl_type_params.iter())
+                    .cloned()
+                    .collect();
                 let resolved_targs: Vec<Type> = target_args
                     .iter()
-                    .map(|a| self.resolve_type_expr(a, &target_type_params))
+                    .map(|a| self.resolve_type_expr(a, &type_scope))
                     .collect();
                 let target_self_concrete = if target_args.is_empty() {
                     self.make_self_type_for_target(&canon_target)
@@ -2152,7 +2242,7 @@ impl SemanticAnalyzer {
                         for (tp, ta) in tr_def.type_params.iter().zip(trait_args.iter()) {
                             self_subst.insert(
                                 tp.clone(),
-                                self.resolve_type_expr(ta, &target_type_params),
+                                self.resolve_type_expr(ta, &type_scope),
                             );
                         }
 
@@ -2181,7 +2271,22 @@ impl SemanticAnalyzer {
                                             body: def_body.clone(),
                                             span: stmt.span,
                                         };
-                                        self.check_fn_body(&def_fn, &sig, &owner_bounds);
+                                        let mut def_bounds = owner_bounds.clone();
+                                        def_bounds.extend(impl_generic_bounds.clone());
+                                        let mut def_body_fn = def_fn.clone();
+                                        let mut def_tps = target_type_params.clone();
+                                        for tp in &impl_type_params {
+                                            if !def_tps.contains(tp) {
+                                                def_tps.push(tp.clone());
+                                            }
+                                        }
+                                        for tp in &sig.type_params {
+                                            if !def_tps.contains(tp) {
+                                                def_tps.push(tp.clone());
+                                            }
+                                        }
+                                        def_body_fn.type_params = def_tps;
+                                        self.check_fn_body(&def_body_fn, &sig, &def_bounds);
                                     }
                                 } else {
                                     self.error(
@@ -2288,10 +2393,13 @@ impl SemanticAnalyzer {
                 for m in methods {
                     if let Some(sig) = self.methods.get(&(canon_target.clone(), m.name.clone())).cloned() {
                         let mut combined_bounds = owner_bounds.clone();
+                        combined_bounds.extend(impl_generic_bounds.clone());
                         for (tp, bs) in &m.generic_bounds {
                             combined_bounds.push((tp.clone(), bs.clone()));
                         }
-                        self.check_fn_body(m, &sig, &combined_bounds);
+                        let mut body_fn = m.clone();
+                        body_fn.type_params = sig.type_params.clone();
+                        self.check_fn_body(&body_fn, &sig, &combined_bounds);
                     }
                 }
                 self.current_self_type = prev_self;
@@ -4079,6 +4187,23 @@ impl SemanticAnalyzer {
                 for tp in &sig.type_params {
                     subst.entry(tp.clone()).or_insert_with(|| self.tctx.fresh_var());
                 }
+                if let Some((iparams, pattern_args, impl_bounds)) = self
+                    .method_receiver_args
+                    .get(&(name.clone(), method.to_string()))
+                    .cloned()
+                {
+                    for (pat, act) in pattern_args.iter().zip(type_args.iter()) {
+                        let actual = self.tctx.resolve(act);
+                        self.unify_impl_pattern(pat, &actual, &iparams, &mut subst);
+                    }
+                    for (param, bs) in &impl_bounds {
+                        if bs.is_empty() {
+                            continue;
+                        }
+                        let synthetic = vec![(param.clone(), bs.clone())];
+                        self.verify_generic_bounds(&synthetic, &subst, span);
+                    }
+                }
 
                 // First param `self` is implicit
                 let explicit_params: Vec<_> = sig
@@ -5114,6 +5239,176 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// True when the receiver `target<type_args>` satisfies `identity`, either
+    /// through a concrete impl or through a generic `impl<T> ... for T<...>`.
+    fn target_satisfies_bound_ty(
+        &mut self,
+        target: &str,
+        type_args: &[Type],
+        identity: &str,
+    ) -> bool {
+        self.target_satisfies_bound_ty_depth(target, type_args, identity, 0)
+    }
+
+    fn target_satisfies_bound_ty_depth(
+        &mut self,
+        target: &str,
+        type_args: &[Type],
+        identity: &str,
+        depth: usize,
+    ) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        if self.target_satisfies_bound(target, identity) {
+            return true;
+        }
+        let impls: Vec<GenericTraitImpl> = self
+            .generic_trait_impls
+            .iter()
+            .filter(|g| g.target == target)
+            .cloned()
+            .collect();
+        for gi in impls {
+            if gi.target_args.len() != type_args.len() {
+                continue;
+            }
+            let mut subst: HashMap<String, Type> = HashMap::new();
+            let mut matched = true;
+            for (pat, act) in gi.target_args.iter().zip(type_args.iter()) {
+                if !self.unify_impl_pattern(pat, act, &gi.impl_params, &mut subst) {
+                    matched = false;
+                    break;
+                }
+            }
+            if !matched || !self.impl_param_bounds_hold(&gi, &subst, depth) {
+                continue;
+            }
+            let rendered = if gi.trait_args.is_empty() {
+                gi.trait_name.clone()
+            } else {
+                let parts: Vec<String> = gi
+                    .trait_args
+                    .iter()
+                    .map(|t| self.tctx.resolve(&t.substitute(&subst)).to_string())
+                    .collect();
+                format!("{}<{}>", gi.trait_name, parts.join(", "))
+            };
+            if rendered == identity {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Unify a generic impl's target-argument pattern against concrete
+    /// receiver type arguments, binding each impl type parameter.
+    fn unify_impl_pattern(
+        &self,
+        pat: &Type,
+        actual: &Type,
+        params: &[String],
+        subst: &mut HashMap<String, Type>,
+    ) -> bool {
+        match (pat, actual) {
+            (Type::GenericParam(p), _) if params.iter().any(|q| q == p) => {
+                match subst.get(p) {
+                    Some(prev) => prev == actual,
+                    None => {
+                        subst.insert(p.clone(), actual.clone());
+                        true
+                    }
+                }
+            }
+            (
+                Type::Record {
+                    name: n1,
+                    type_args: a1,
+                },
+                Type::Record {
+                    name: n2,
+                    type_args: a2,
+                },
+            )
+            | (
+                Type::Choice {
+                    name: n1,
+                    type_args: a1,
+                },
+                Type::Choice {
+                    name: n2,
+                    type_args: a2,
+                },
+            ) if n1 == n2 && a1.len() == a2.len() => a1
+                .iter()
+                .zip(a2.iter())
+                .all(|(p, a)| self.unify_impl_pattern(p, a, params, subst)),
+            (Type::List(a), Type::List(b))
+            | (Type::Set(a), Type::Set(b))
+            | (Type::Option(a), Type::Option(b))
+            | (Type::Task(a), Type::Task(b))
+            | (Type::Channel(a), Type::Channel(b))
+            | (Type::Signal(a), Type::Signal(b))
+            | (Type::Future(a), Type::Future(b)) => self.unify_impl_pattern(a, b, params, subst),
+            (Type::Map(a1, a2), Type::Map(b1, b2))
+            | (Type::Result(a1, a2), Type::Result(b1, b2)) => {
+                self.unify_impl_pattern(a1, b1, params, subst)
+                    && self.unify_impl_pattern(a2, b2, params, subst)
+            }
+            (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => a
+                .iter()
+                .zip(b.iter())
+                .all(|(p, a)| self.unify_impl_pattern(p, a, params, subst)),
+            _ => pat == actual,
+        }
+    }
+
+    /// Bounds declared on a generic impl's own type parameters must hold for
+    /// the concrete arguments that instantiate the impl.
+    fn impl_param_bounds_hold(
+        &mut self,
+        gi: &GenericTraitImpl,
+        subst: &HashMap<String, Type>,
+        depth: usize,
+    ) -> bool {
+        for (param, bounds) in gi.bounds.clone() {
+            let Some(actual) = subst.get(&param).cloned() else {
+                return false;
+            };
+            let actual = self.deref_type(&actual);
+            for bound in bounds {
+                let identity = self.exact_bound_identity(&bound.name, &bound.args, subst);
+                let holds = match &actual {
+                    Type::Record { name, type_args } | Type::Choice { name, type_args } => {
+                        self.target_satisfies_bound_ty_depth(
+                            name,
+                            type_args,
+                            &identity,
+                            depth + 1,
+                        )
+                    }
+                    Type::GenericParam(gp) => {
+                        let avail = self
+                            .current_generic_bounds
+                            .get(gp)
+                            .cloned()
+                            .unwrap_or_default();
+                        avail.contains(&identity)
+                            || (!identity.contains('<')
+                                && avail
+                                    .iter()
+                                    .any(|a| Self::bound_base_name(a) == identity.as_str()))
+                    }
+                    _ => false,
+                };
+                if !holds {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Identity substitution for one type parameter of the function being
     /// checked (used to canonicalize its declared bounds).
     fn fn_param_subst_for(&self, tp: &str) -> Option<HashMap<String, Type>> {
@@ -5176,10 +5471,10 @@ impl SemanticAnalyzer {
                         }
                     }
                 }
-                Type::Record { name, .. } | Type::Choice { name, .. } => {
+                Type::Record { name, type_args } | Type::Choice { name, type_args } => {
                     for bound in req_traits {
                         let identity = self.canon_bound_identity(bound, subst);
-                        if !self.target_satisfies_bound(name, &identity) {
+                        if !self.target_satisfies_bound_ty(name, type_args, &identity) {
                             self.error(
                                 "E0224",
                                 "Trait bound not satisfied",
@@ -5697,6 +5992,81 @@ let _v = r3.unwrap_or(0).
         // Tuple destructuring arity mismatch -> E0221
         let bad_tup_pat = check_src("Let (a, b, c) be (1, 2).\n");
         assert_eq!(bad_tup_pat.diagnostics[0].code, "E0221");
+    }
+
+    #[test]
+    fn generic_impl_blocks_substitute_and_enforce_bounds() {
+        // A generic impl block declares its own type parameters and satisfies
+        // a bound for every valid instantiation of the target type.
+        let ok = check_src(
+            "trait Container<T> { fn first(self) -> T. }\n\
+             Define record Box<T> with item: T End.\n\
+             impl<T> Container<T> for Box<T> { fn first(self) -> T { return self.item. } }\n\
+             fn get_first<C: Container<Integer>>(b: C) -> Integer { return b.first(). }\n\
+             b = Box { item: 42 }.\n\
+             let _a: Integer = b.first().\n\
+             let _b: Integer = get_first(b).\n\
+             s = Box { item: \"x\" }.\n\
+             let _c: String = s.first().\n",
+        );
+        assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
+        assert!(
+            ok.generic_trait_impls
+                .iter()
+                .any(|g| g.target == "Box" && g.trait_name == "Container" && g.impl_params == vec!["T".to_string()]),
+            "generic impl not recorded: {:?}",
+            ok.generic_trait_impls
+        );
+
+        // A generic impl for `Box<T>` does not satisfy `Container<Integer>`
+        // for `Box<String>`.
+        let wrong = check_src(
+            "trait Container<T> { fn first(self) -> T. }\n\
+             Define record Box<T> with item: T End.\n\
+             impl<T> Container<T> for Box<T> { fn first(self) -> T { return self.item. } }\n\
+             fn get_first<C: Container<Integer>>(b: C) -> Integer { return b.first(). }\n\
+             s = Box { item: \"x\" }.\n\
+             _r = get_first(s).\n",
+        );
+        assert!(
+            wrong
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0224" && d.message.contains("Container<Integer>")),
+            "{:?}",
+            wrong.diagnostics
+        );
+
+        // Bounds on the impl's own type parameters are enforced at method
+        // call sites, not only when the generic function bound is checked.
+        let bad_bound = check_src(
+            "trait Printable { fn show(self) -> String. }\n\
+             trait Container<T> { fn first(self) -> T. }\n\
+             Define record Box<T> with item: T End.\n\
+             impl<T: Printable> Container<T> for Box<T> { fn first(self) -> T { return self.item. } }\n\
+             b = Box { item: 7 }.\n\
+             let _x: Integer = b.first().\n",
+        );
+        assert!(
+            bad_bound
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0224" && d.message.contains("Printable")),
+            "{:?}",
+            bad_bound.diagnostics
+        );
+        let good_bound = check_src(
+            "trait Printable { fn show(self) -> String. }\n\
+             trait Container<T> { fn first(self) -> T. }\n\
+             Define record Box<T> with item: T End.\n\
+             Define record Named with name: String End.\n\
+             impl Printable for Named { fn show(self) -> String { return self.name. } }\n\
+             impl<T: Printable> Container<T> for Box<T> { fn first(self) -> T { return self.item. } }\n\
+             n = Named { name: \"ok\" }.\n\
+             b = Box { item: n }.\n\
+             let _s: String = b.first().show().\n",
+        );
+        assert!(good_bound.diagnostics.is_empty(), "{:?}", good_bound.diagnostics);
     }
 
     #[test]
