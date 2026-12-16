@@ -46,8 +46,7 @@ jobs:
           if printf '%s' "$VER" | grep -qi 'syle'; then
             echo "Refusing to package: binary reports legacy identity ($VER)"; exit 1
           fi
-          PY=python
-          command -v python3 >/dev/null 2>&1 && PY=python3
+          if python --version >/dev/null 2>&1; then PY=python; else PY=python3; fi
           "$PY" scripts/package-release.py --version "${{ github.ref_name }}"
           (cd dist/release && sha256sum -c *.sha256)
           ls -l dist/release/syla-*
@@ -69,6 +68,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Rust toolchain for the optional native backend check
+        uses: dtolnay/rust-toolchain@stable
+
       - uses: actions/download-artifact@v4
         with:
           name: release-${{ matrix.os }}
@@ -78,8 +80,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PY=python
-          command -v python3 >/dev/null 2>&1 && PY=python3
+          if python --version >/dev/null 2>&1; then PY=python; else PY=python3; fi
           "$PY" scripts/qualify-install.py incoming --version "${{ github.ref_name }}"
 
   package-vscode:

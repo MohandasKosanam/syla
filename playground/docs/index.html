@@ -165,7 +165,7 @@ syla repl</code></pre>
 
         <article data-searchable>
           <h2 id="self-hosting">Self-hosting</h2>
-          <p>The SYLA/0 compiler compiles itself: Stage 0 (Rust) → Stage 1 (native) → Stage 2 (C99 via Stage 1) → Stage 3 (repeat). In the last qualification, Stages 2 and 3 produced byte-identical C (3,467,015 bytes, SHA-256 <code>2f4ecef8…132e</code>), corpus conformance passed 84/84 at Stages 1, 2 and 3, and Stage 4 — built by Stage 3 alone with no Stage 0 on the path — reproduced the identical C. SYLA/0 is a documented subset; unsupported constructs fail with explicit diagnostics.</p>
+          <p>The SYLA/0 compiler compiles itself: Stage 0 (Rust) → Stage 1 (native) → Stage 2 (C99 via Stage 1) → Stage 3 (repeat). In the latest qualification, Stages 2 and 3 produced byte-identical C (3,517,701 bytes, SHA-256 <code>2ec4de25…f175</code>), corpus conformance passed 86/86 at Stages 2 and 3, and Stage 4 — built by Stage 3 alone with no Stage 0 on the path — reproduced the identical C. SYLA/0 is a documented subset; unsupported constructs fail with explicit diagnostics.</p>
           <div class="code-block">
             <div class="code-block-head"><span class="code-label">terminal</span></div>
             <pre data-highlight><code>bash scripts/bootstrap.sh all
