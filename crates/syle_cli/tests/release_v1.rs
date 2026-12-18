@@ -139,7 +139,9 @@ fn version_frozen_to_v1_and_docs_workflows_installers_complete() {
     let ci_yml = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
     assert!(ci_yml.contains("ubuntu-latest") && ci_yml.contains("windows-latest") && ci_yml.contains("macos-latest"));
     let pages_yml = fs::read_to_string(root.join(".github/workflows/pages.yml")).unwrap();
-    assert!(pages_yml.contains("--export-static dist/playground"));
+    // Historical main must never deploy the old Syle site over the current SYLA website.
+    assert!(pages_yml.contains("refuse-historical-main"));
+    assert!(!pages_yml.contains("deploy-pages"));
     let release_yml = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
     assert!(release_yml.contains("sha256") && release_yml.contains("package-vscode.js"));
 
