@@ -79,7 +79,8 @@ jobs:
           test -s app.wasm
           "$BIN" build main.syla --target c -o app.c
           test -s app.c
-          test "$("$BIN" build main.syla --target native-c -o app_c && ./app_c)" = "81"
+          "$BIN" build main.syla --target native-c -o app_c
+          test "$(./app_c)" = "81"
           test "$("$BIN" run generic.syla | tr '\n' ',')" = "42,42,text,"
           echo "PUBLIC_POSIX_INSTALL_PASS"
 
