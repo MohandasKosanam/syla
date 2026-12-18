@@ -204,3 +204,39 @@ Clean install from an empty temp directory outside the repository using
    installation evidence.
 3. No push, merge, tag, release or website redeploy was performed in this
    change; all commits are local.
+
+## 7. Final publication and public verification (2026-12-18)
+
+- `origin/main` corrected from historical `e7c8b19` to `d4406d5`:
+  - `99975c8` / `50a544f` — canonical SYLA rc.2 installers, README and Pages
+    guard that refuses deployment from historical `main`.
+  - `a1d20fe` — historical `release_v1` test aligned with the Pages guard.
+  - `1c3383c` / `d4406d5` — public installer verification workflow added; POSIX
+    `native-c` build and run split into separate steps.
+- Tag `v1.0.0-rc.2` created on development commit `dc80a57` and pushed.
+- Release workflow run `50318578256`: **success**. All build, clean-install
+  qualification and VSIX jobs passed on Windows, Ubuntu and macOS; the macOS
+  clean-install job was retried after hosted-runner capacity cancellations.
+- Prerelease `v1.0.0-rc.2` published (`isPrerelease: true`, `isDraft: false`)
+  with `syla-v1.0.0-rc.2-{x86_64-pc-windows-msvc.zip,x86_64-unknown-linux-gnu.tar.gz,aarch64-apple-darwin.tar.gz}`
+  and `syla-language.vsix`, each with a `.sha256` sidecar. Windows archive:
+  2,473,198 bytes, SHA-256
+  `c244dcc56e77434ea5d694f89c826fbaec4b2bfa3c8b95f5a824f52819fe3d72`,
+  independently re-downloaded and verified OK. Linux archive SHA-256
+  `b32a9448c0c858bfe958568571073202e03bcd25bb82a64e810d62650c44ff4d`.
+- Public installer run `50331020232` on `main` (`d4406d5`): **success** on
+  Ubuntu, macOS and Windows. Each job used the exact public one-line command
+  from `main`, verified `SYLA 1.0.0-rc.2 (Edition 2026)`, PATH setup, module VM
+  `81`, formatter idempotence, bytecode `81`, WASM/C artifacts, `native-c` `81`
+  and generic impl `42,42,text`.
+- `main` CI run `50330967157` on `d4406d5`: **success** on Ubuntu, Windows and
+  macOS.
+- Pages workflow run `50318981560` on `syle-autonomous-correction`: **success**.
+  Live https://mohandaskosanam.github.io/syla/ returns 200 with current SYLA
+  branding; live playground example 09 ran `144`, and after editing
+  `square_int(12)` to `square_int(22)` ran `484`, with no failed requests or
+  console errors (headless Chrome, 2026-12-18).
+- Historical tag `v1.0.0` and its `syle-*` assets remain unchanged.
+- Section 6 blockers are resolved: public installation is no longer blocked, and
+  Linux/macOS archive build and installer execution are verified on GitHub
+  runners. Local development checkpoint full gate: 407 tests passed, exit 0.

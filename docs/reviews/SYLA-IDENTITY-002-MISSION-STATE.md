@@ -92,3 +92,29 @@
 Continue SYLA-006 under the canonical identity. Next objective: mutable
 caller-owned output buffers for foreign calls, then opaque foreign-resource
 handles with ownership and cleanup.
+
+## 2026-12-18 — main correction pushed, rc.2 published, public install verified
+
+- `main` corrected from historical `e7c8b19` to `d4406d5`:
+  - `99975c8` / `50a544f` — canonical SYLA rc.2 installers, README, Pages guard
+    refusing deployment from historical `main`.
+  - `a1d20fe` — historical `release_v1` test aligned with the Pages guard.
+  - `1c3383c` / `d4406d5` — public installer verification workflow added; POSIX
+    `native-c` build and run split.
+- Tag `v1.0.0-rc.2` created on `dc80a57` and pushed. Release workflow run
+  `50318578256` **success**; prerelease `v1.0.0-rc.2` published with
+  `syla-v1.0.0-rc.2-x86_64-pc-windows-msvc.zip` (2,473,198 bytes, SHA-256
+  `c244dcc56e77434ea5d694f89c826fbaec4b2bfa3c8b95f5a824f52819fe3d72`),
+  `syla-v1.0.0-rc.2-x86_64-unknown-linux-gnu.tar.gz` (SHA-256
+  `b32a9448c0c858bfe958568571073202e03bcd25bb82a64e810d62650c44ff4d`),
+  `syla-v1.0.0-rc.2-aarch64-apple-darwin.tar.gz`, sidecars and
+  `syla-language.vsix`.
+- Public installer verification run `50331020232` **success** on Ubuntu, macOS
+  and Windows PowerShell 5.1 with the exact `main` one-line commands.
+- Main CI run `50330967157` **success** on Ubuntu, Windows and macOS.
+- Pages run `50318981560` **success**; live site and example 09 edit (`484`)
+  verified in headless Chrome.
+- Historical `v1.0.0` tag and assets unchanged. Records updated in
+  `SYLA-IDENTITY-002-REPORT.md`, `SYLA-E2E-001-FINAL-QUALIFICATION.md`,
+  `SYLA-E2E-001-DISTRIBUTION-REPORT.md`, `SYLA-E2E-001-DEFECT-REGISTER.md`
+  and `SYLA-GOD-001-MISSION-STATE.md`.

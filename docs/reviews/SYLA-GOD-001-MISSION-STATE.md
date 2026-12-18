@@ -569,3 +569,35 @@ for a program that retains every value.
   on `syle-autonomous-correction` (parent `dcfc2ac`). Working tree clean after
   this record commit. Local `main-identity-fix` remains `99975c8`; nothing
   pushed or published.
+
+## 2026-12-18 — SYLA-RELEASE-002 completion (rc.2 published, public installers corrected, site redeployed)
+
+- Development checkpoint `dc80a57` on `syle-autonomous-correction`: CI run
+  `49847819747` green on all five jobs including both self-host bootstrap jobs.
+  Local full gate on `dc80a57`: `cargo check --workspace --locked` exit 0;
+  clippy `-D warnings` exit 0; `SYLA_REQUIRE_CC=1 cargo test --workspace
+  --locked --no-fail-fast` **407 passed, 0 failed**, exit 0; release build
+  exit 0. Evidence in `dist/gate3.log` and `dist/gate3.exit`.
+- Formatter defects fixed: `syla fmt` parses only the requested source file; LSP
+  formatter preserves generic bounds and block tail expressions.
+  `formatter_roundtrip` passed 6/6.
+- Tag `v1.0.0-rc.2` created on `dc80a57`; release workflow run `50318578256`
+  **success** after macOS runner-capacity retries. Prerelease `v1.0.0-rc.2`
+  published with `syla-*` archives for Windows, Linux and macOS, each with a
+  `.sha256` sidecar, plus `syla-language.vsix`.
+- `origin/main` corrected from `e7c8b19` to `d4406d5`: canonical SYLA rc.2
+  installers, README, Pages guard refusing historical deployment, historical
+  `release_v1` test aligned with the guard, and public installer verification
+  workflow added. Main CI run `50330967157` **success** on Ubuntu, Windows and
+  macOS.
+- Public installer verification run `50331020232` **success** on Ubuntu, macOS
+  and Windows PowerShell 5.1 using the exact `main` one-line commands:
+  version `SYLA 1.0.0-rc.2 (Edition 2026)`, module VM `81`, formatter
+  idempotence, bytecode `81`, WASM/C artifacts, `native-c` `81`, generic impl
+  `42,42,text`.
+- Pages workflow run `50318981560` **success**; live site verified at
+  https://mohandaskosanam.github.io/syla/ (HTTP 200, current SYLA branding,
+  example 09 `144`, edited 22 → `484`, no console errors or failed requests).
+- Historical tag `v1.0.0` and its `syle-*` assets were not changed. No stable
+  release was made. E2E final classification remains
+  `SYLA_E2E_001_PARTIALLY_VERIFIED`.
